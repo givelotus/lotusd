@@ -99,7 +99,8 @@ struct RelayHarness {
     //! Owned by connman (deleted by ClearTestNodes)
     std::vector<CNode *> nodes;
 
-    RelayHarness(node::NodeContext &node_ctx, PeerManager::Options peer_opts)
+    RelayHarness(node::NodeContext &node_ctx, PeerManager::Options peer_opts,
+                 unsigned int send_buffer = 16 * 1024 * 1024)
         : config{node_ctx.chainman->GetConfig()} {
         connman = std::make_unique<ConnmanTestMsg>(config, 123, 456,
                                                    *node_ctx.addrman);
@@ -109,7 +110,7 @@ struct RelayHarness {
                                     nullptr, peer_opts);
         CConnman::Options opts;
         opts.m_msgproc = {peerman.get()};
-        opts.nSendBufferMaxSize = 16 * 1024 * 1024;
+        opts.nSendBufferMaxSize = send_buffer;
         connman->Init(opts);
     }
 
@@ -1536,6 +1537,105 @@ BOOST_AUTO_TEST_CASE(getshorttx_sends_each_transaction_once) {
     BOOST_REQUIRE_EQUAL(fetched.size(), txs.size());
     BOOST_CHECK(fetched[0] == txs[0]->GetId());
     BOOST_CHECK(fetched[1] == txs[1]->GetId());
+    chainman.ResetIbd();
+}
+
+BOOST_AUTO_TEST_CASE(getshorttx_reply_follows_the_send_buffer) {
+    // A getshorttx naming many large transactions is answered as the peer
+    // reads: replies stop once its send buffer is full and resume as it
+    // drains, so one small request cannot queue hundreds of megabytes. A
+    // request whose reply fits is answered at once, as before.
+    LOCK(NetEventsInterface::g_msgproc_mutex);
+    MockTick clock{5'700'000ms};
+    auto &chainman{static_cast<TestChainstateManager &>(*m_node.chainman)};
+    chainman.JumpOutOfIbd();
+    constexpr unsigned int SEND_BUFFER{1'000'000};
+    RelayHarness h{m_node, PeerManager::Options{}, SEND_BUFFER};
+    CNode &peer = h.AddPeer();
+    std::atomic<bool> interrupt{false};
+    DataStream offer{};
+    offer << txrelay::SENDINVSHORT_VERSION << uint64_t{txrelay::TXRELAY_INVSHORT};
+    h.peerman->ProcessMessage(h.config, peer, NetMsgType::SENDINVSHORT,
+                              offer, NodeClock::time_point{}, interrupt);
+    h.SendAll();
+
+    FastRandomContext rng{true};
+    const auto make_large{[&] {
+        CMutableTransaction mtx{*MakeTx(rng)};
+        mtx.vout[0].scriptPubKey =
+            CScript() << OP_RETURN << std::vector<uint8_t>(100'000, 0x42);
+        return MakeTransactionRef(std::move(mtx));
+    }};
+    // A full request of ordinary transactions, then one of 64 large ones
+    // among ordinary ones.
+    std::vector<CTransactionRef> small, mixed;
+    for (size_t i = 0; i < lotus::v2::net::ShortTxRequest::MAX_SHORT_IDS; ++i) {
+        small.push_back(MakeTx(rng));
+    }
+    for (size_t i = 0; i < 256; ++i) {
+        mixed.push_back(i % 4 == 0 ? make_large() : MakeTx(rng));
+    }
+    for (const auto *set : {&small, &mixed}) {
+        for (const auto &tx : *set) {
+            AddToMempool(m_node, tx);
+            h.peerman->RelayTransaction(tx->GetId());
+        }
+    }
+    clock.Set(5'700'010ms);
+    h.SendAll();
+    const auto tip{WITH_LOCK(::cs_main, return m_node.chainman->ActiveTip())};
+    const auto key{txrelay::MakeEpochKey(tip->GetBlockHash(), tip->nHeight)};
+    const auto ask{[&](const std::vector<CTransactionRef> &txs) {
+        lotus::v2::net::ShortTxRequest req;
+        req.scope = uint8_t(lotus::v2::net::ReconScope::LIVE_MEMPOOL);
+        req.context_id = key.epoch_id;
+        req.salt_k0 = key.k0;
+        req.salt_k1 = key.k1;
+        for (const auto &tx : txs) {
+            req.short_ids.push_back(
+                txrelay::ComputeShortId(key.k0, key.k1, tx->GetId()));
+        }
+        DataStream request{};
+        request << req;
+        h.peerman->ProcessMessage(h.config, peer, NetMsgType::GETSHORTTX,
+                                  request, NodeClock::time_point{}, interrupt);
+    }};
+    // What the socket would do: send everything queued.
+    const auto queued{[&] { return WITH_LOCK(peer.cs_vSend, return peer.nSendSize); }};
+    const auto sent{[&] {
+        auto txids{h.Drain(peer).shorttx_txids};
+        LOCK(peer.cs_vSend);
+        peer.nSendSize = 0;
+        peer.fPauseSend = false;
+        return txids;
+    }};
+    const auto ids{[](const std::vector<CTransactionRef> &txs) {
+        std::vector<TxId> out;
+        for (const auto &tx : txs) out.push_back(tx->GetId());
+        return out;
+    }};
+
+    ask(small);
+    BOOST_CHECK(sent() == ids(small));
+
+    ask(mixed);
+    std::vector<TxId> got;
+    size_t rounds{0};
+    while (got.size() < mixed.size() && rounds < 1000) {
+        // At most one reply past the buffer is queued at a time.
+        BOOST_CHECK_LE(queued(), SEND_BUFFER + MAX_PROTOCOL_MESSAGE_LENGTH +
+                                     CMessageHeader::HEADER_SIZE);
+        const auto batch{sent()};
+        got.insert(got.end(), batch.begin(), batch.end());
+        ++rounds;
+        h.peerman->ProcessMessages(h.config, &peer, interrupt);
+    }
+    BOOST_CHECK(got == ids(mixed));
+    BOOST_CHECK_GT(rounds, 2U);
+    // Nothing is sent twice.
+    BOOST_CHECK(sent().empty());
+    h.peerman->ProcessMessages(h.config, &peer, interrupt);
+    BOOST_CHECK(sent().empty());
     chainman.ResetIbd();
 }
 
