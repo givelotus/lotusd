@@ -15,7 +15,9 @@ node startup creates a new one.
 
 Pool jobs, workers and counters are in memory and reset on restart. The
 shares the pool has not paid are kept on disk, in `pool_unpaid_shares.dat` in
-the node's data directory (see "Who is paid").
+the node's data directory (see "Who is paid"). Each start draws a random salt
+that every job's coinbase carries with the job's id, so no job has the header
+of another, before a restart or after.
 
 A job's transactions come from the node's block template, and where that
 template comes from is one rule for the whole node
@@ -56,16 +58,28 @@ not add a legacy signing bridge or change consensus reward policy.
 
 A job is handed out to one worker, and only that worker's shares for it are
 taken. The pool keeps a job for two minutes after handing it out, and keeps a
-worker's eight newest jobs; a share for a job it no longer keeps, or for a job
-whose parent is no longer the chain's tip, is rejected `job-not-found`. The
-pool takes note of the tip when it hands out a job, when one of its blocks
-joins the chain and every second, so that taking a share never waits for the
-chain lock. Two
-minutes outlasts a long poll (at most 60 seconds) and a block interval, and
-eight jobs is several times what a miner that asks for a job every 5 seconds
-and with every share has in flight. How many workers there are does not
-matter: each keeps its own jobs. Kept jobs and the hashes of their shares
-may take 64 MiB at most; past that the oldest jobs are forgotten first.
+worker's eight newest jobs once it has an accepted share, and its newest
+alone before; a share for a job it no longer keeps, or for a job whose parent
+is no longer the chain's tip, is rejected `job-not-found`. A job takes 64
+shares; past that a share for it is rejected `job-not-found` too, and the
+miner asks for a new job, which comes with its worker's target as variable
+difficulty has moved it. The pool takes note of the tip, with the chain lock
+held, whenever it brings the unpaid shares in line with the chain (which
+every job does), when one of its blocks joins the chain and every second, so
+that taking a share never waits for the chain lock. Two minutes outlasts a
+long poll (at most 60 seconds) and a block interval, and eight jobs is
+several times what a miner that asks for a job every 5 seconds and with
+every share has in flight. How many workers there are does not matter: each
+keeps its own jobs.
+
+Kept jobs may take 64 MiB at most. Each is counted with room for its 64
+shares when it is made, so shares never take memory a job does not already
+hold. Past 64 MiB the pool forgets jobs in this order: first those of
+workers that have no accepted share, the oldest first; then those of the
+worker whose last accepted share is oldest. Asking for a job is free, and a
+job asked for that way never takes the place of a job of a worker that has
+done work: when there is no room for it, the request is answered
+`code: retry` (HTTP 503 with `Retry-After`) and nothing is kept.
 
 A share is judged against the share target the job was handed out with, not
 the worker's target when the share arrives, and weighs what that target
@@ -75,32 +89,44 @@ target is still a share. A job's share target is never harder than its
 network target, so a hash that is a block is always a share.
 
 An easier target that was handed out stays good for the two minutes its job
-is kept. That gains a miner nothing: a share's weight is its difficulty,
+is kept, and for its 64 shares. That gains a miner nothing: a share's weight is its difficulty,
 and an easier target finds shares as much more often as each weighs less,
 so the work paid per hash is the same at any target. All a miner gets from
 holding an old job is more shares to send, which it gets as well from a new
 worker id, whose target starts at the easiest.
 
 A share may set its time from its job's time to 60 seconds after it, and is
-rejected `time-out-of-range` otherwise. A job's time is at least the
-parent's median time past plus one, and never before the time of the job
-handed out before it.
+rejected `time-out-of-range` otherwise. A job's time is the node's adjusted
+time, or the parent's median time past plus one if that is later. The
+miners that use the pool (the `lotus-miner` pool mode and the browser
+wallets) never change the time; a miner that runs out of nonces asks for a
+new job.
 
-A hash is credited once, whichever job or worker sends it: jobs built from
-the same template and unpaid shares have the same header, so the same nonce
-and time on two of them are the same work, and the second is rejected
-`duplicate-share`, as is a nonce sent again for the same job. The pool
-remembers the hash until no job it keeps could take that share again: a
-share's time is at least its job's, and a later job's time is never earlier.
+A hash is credited once. Every job's coinbase names the job, so no two jobs
+have the same header and a share is work for its own job alone; the same
+nonce and time sent again for a job are rejected `duplicate-share`. The same
+nonce on another job, or on a job after a restart, is another hash: the
+pool's own work, worth one hash, as any nonce sent without searching is.
 
-The pool forgets a worker two minutes after it last asked for a job or sent
-a share, and remembers 16,384 workers at most, forgetting the one heard from
-least recently to make room. A worker id is at most 128 bytes, and a share
-never makes a worker. `active_workers` and `pool_hashrate` in `getpoolinfo`
-and `/pool/stats` count the workers heard from in the last two minutes. A
-worker that is forgotten keeps its unpaid shares, which are kept by payout
-address ("Who is paid"); its counters, its newsletter credits and its nonce
-prefix are not kept, and it is given a new prefix when it comes back.
+The pool keeps a worker while it has a kept job, so it forgets a worker two
+minutes after it last asked for a job, or sooner if the pool has forgotten
+its jobs for room. It remembers 16,384 workers at most. Past that a new
+worker takes the place of the worker without an accepted share that asked
+for its job least recently; when every worker has an accepted share there is
+no room, and the request is answered `code: retry`. A worker with an
+accepted share is never forgotten to make room for one without. A worker id
+is at most 128 bytes, and one that names no payee is refused before any job
+is built. A share never makes a worker. `active_workers` and
+`pool_hashrate` in `getpoolinfo` and `/pool/stats` count the workers the
+pool keeps. A worker that is forgotten keeps its unpaid shares, which are
+kept by payout address ("Who is paid"); its counters, its newsletter credits
+and its nonce prefix are not kept, and it is given a new prefix when it
+comes back.
+
+A worker that has not yet found a share cannot be told from a made-up id,
+so a flood of free job requests can delay a new worker's first job; it never
+touches a worker that has found shares. An operator who expects such floods
+should rate-limit `/pool/jobs` per client in front of the node.
 
 ## Fee
 
