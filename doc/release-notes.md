@@ -240,3 +240,8 @@ Lotus:
   answered with that transaction once. Before, one small request repeating
   a short id could make the node serialize and queue the same transaction
   thousands of times.
+- A `getshorttx` request for the live mempool is answered only under a
+  relay epoch, from the relay index, at the cost of the request. A request
+  without one is no longer answered from a copy of the whole mempool, which
+  any peer could make the node build, sort and hash for every message. This
+  node never sends such requests.

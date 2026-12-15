@@ -1506,7 +1506,7 @@ BOOST_AUTO_TEST_CASE(bursts_wait_for_the_relay_tick) {
     SetMockTime(0);
 }
 
-BOOST_AUTO_TEST_CASE(live_mempool_short_ids_only_serve_fetchable_txs) {
+BOOST_AUTO_TEST_CASE(live_mempool_short_ids_are_not_served_from_a_mempool_scan) {
     LOCK(NetEventsInterface::g_msgproc_mutex);
     MockRelayTick tick{std::chrono::milliseconds{13'000'001}};
     const Config &config = m_node.chainman->GetConfig();
@@ -1612,13 +1612,15 @@ BOOST_AUTO_TEST_CASE(live_mempool_short_ids_only_serve_fetchable_txs) {
     BOOST_CHECK(served(node).empty());
     BOOST_CHECK(request().empty());
 
-    // At the next relay tick it is announced, and from then on it can be
-    // fetched by short id just as by getdata.
+    // Announced at the next relay tick, it is still not served from a copy
+    // of the whole mempool, which every such request would cost: a peer
+    // fetches live-mempool bodies by short id under a relay epoch, at the
+    // cost of its request (ResolveRelayShortIds).
     tick.Set(std::chrono::milliseconds{13'000'020});
     BOOST_REQUIRE(peerman->SendMessages(config, &node));
     BOOST_REQUIRE(peerman->SendMessages(config, &blocks_only));
-    BOOST_CHECK_EQUAL(served(node).size(), 1U);
-    BOOST_CHECK(request() == std::vector<TxId>{tx->GetId()});
+    BOOST_CHECK(served(node).empty());
+    BOOST_CHECK(request().empty());
     BOOST_CHECK(served(blocks_only).empty());
 
     peerman->FinalizeNode(config, node);
