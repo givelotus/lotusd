@@ -250,6 +250,15 @@ SmtNodePtr SmtLoadUnloaded(const SmtNode &node) {
             }
         }
         if (!record) {
+            std::shared_lock<std::shared_mutex> lock(g_stores_mutex);
+            for (const UtxoTreeStore *store : g_stores) {
+                if (store->DroppedHeldView()) {
+                    throw UtxoTreeStaleReadError(
+                        "utxo tree node " + HexStr(node.digest) +
+                        " is no longer stored: the tree read is older than "
+                        "the node keeps for its readers");
+                }
+            }
             throw UtxoTreeStoreError("utxo tree store is corrupt: node " +
                                      HexStr(node.digest) + " is missing");
         }
@@ -261,6 +270,26 @@ SmtNodePtr SmtLoadUnloaded(const SmtNode &node) {
         ThrowCorrupt(node.digest, "does not have the sums its parent recorded");
     }
     return loaded;
+}
+
+SmtNodePtr SmtHeld(const SmtNodePtr &root) {
+    if (!root) {
+        return root;
+    }
+    struct Held {
+        SmtNodePtr root;
+        std::vector<std::shared_ptr<const void>> holds;
+    };
+    auto held = std::make_shared<Held>();
+    held->root = root;
+    {
+        std::shared_lock<std::shared_mutex> lock(g_stores_mutex);
+        for (const UtxoTreeStore *store : g_stores) {
+            held->holds.push_back(store->Hold());
+        }
+    }
+    const SmtNode *node = held->root.get();
+    return SmtNodePtr(std::move(held), node);
 }
 
 SmtNodePtr SmtUnloaded(const SmtNode &node) {

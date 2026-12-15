@@ -882,4 +882,79 @@ BOOST_AUTO_TEST_CASE(work_is_proportional_to_the_change) {
     }
 }
 
+// A reader that holds a tree (SmtHeld, as an RPC holds the published tip's)
+// reads it whole however many flushes delete its nodes meanwhile, up to the
+// bound; past it, the reader fails with a stale read, which is not taken for
+// a damaged store. A tree nobody holds stays readable for one flush after
+// the one that replaced it, as before, and a node missing from it then is a
+// store failure as any other.
+BOOST_AUTO_TEST_CASE(a_held_tree_stays_readable_across_flushes) {
+    using lotus::v2::UtxoTreeStaleReadError;
+    using lotus::v2::UtxoTreeStore;
+    FastRandomContext rng{uint256{31}};
+    TreeOnDisk disk(m_args.GetDataDirBase() / "tree_held_reader");
+    CoinMap coins;
+    SmtNodePtr root;
+    Apply(root, RandomChange(rng, coins, 0, 400), 0);
+    const size_t nodes = ResidentNodes(root).size();
+    SmtNodePtr live = disk.Flush(root);
+    const auto deleting_flush = [&] {
+        Apply(live, RandomChange(rng, coins, 50, 50), 0);
+        BlockStateFlushResult flushed;
+        live = disk.Flush(live, &flushed);
+        BOOST_REQUIRE_GT(flushed.nodes_deleted, 0U);
+        lotus::v2::SetSmtNodeCacheBytesForTest(
+            lotus::v2::SMT_NODE_CACHE_BYTES);
+    };
+    const auto is_stale = [](const UtxoTreeStoreError &e) {
+        return dynamic_cast<const UtxoTreeStaleReadError *>(&e) != nullptr;
+    };
+
+    // Held: readable through the bound's flushes and one more.
+    SmtNodePtr held = lotus::v2::SmtHeld(live);
+    BOOST_CHECK(held.get() == live.get());
+    for (size_t flush = 0; flush < 1 + UtxoTreeStore::MAX_HELD_VIEWS;
+         ++flush) {
+        deleting_flush();
+        BOOST_CHECK_EQUAL(ReadWholeTree(held), nodes);
+    }
+    BOOST_CHECK(!disk.store.Nodes().DroppedHeldView());
+    // The next lets go of its view: the reader fails, as a stale read.
+    deleting_flush();
+    BOOST_CHECK(disk.store.Nodes().DroppedHeldView());
+    BOOST_CHECK_EXCEPTION(ReadWholeTree(held), UtxoTreeStoreError, is_stale);
+    held.reset();
+    BOOST_CHECK(!disk.store.Nodes().DroppedHeldView());
+
+    // Not held: one flush later readable, two flushes later a store failure.
+    const SmtNodePtr unheld = live;
+    const size_t unheld_nodes = ReadWholeTree(unheld);
+    deleting_flush();
+    BOOST_CHECK_EQUAL(ReadWholeTree(unheld), unheld_nodes);
+    deleting_flush();
+    BOOST_CHECK_EXCEPTION(ReadWholeTree(unheld), UtxoTreeStoreError,
+                          [&](const UtxoTreeStoreError &e) {
+                              return !is_stale(e);
+                          });
+}
+
+// A hold may be let go of after its store is closed.
+BOOST_AUTO_TEST_CASE(a_hold_outlives_its_store) {
+    FastRandomContext rng{uint256{32}};
+    CoinMap coins;
+    SmtNodePtr root;
+    Apply(root, RandomChange(rng, coins, 0, 100), 0);
+    SmtNodePtr held;
+    {
+        TreeOnDisk disk(m_args.GetDataDirBase() / "tree_hold_outlives");
+        SmtNodePtr live = disk.Flush(root);
+        held = lotus::v2::SmtHeld(live);
+        Apply(live, RandomChange(rng, coins, 20, 20), 0);
+        live = disk.Flush(live);
+        Apply(live, RandomChange(rng, coins, 20, 20), 0);
+        live = disk.Flush(live);
+    }
+    held.reset();
+}
+
 BOOST_AUTO_TEST_SUITE_END()
