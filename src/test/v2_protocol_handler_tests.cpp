@@ -4050,16 +4050,18 @@ BOOST_AUTO_TEST_CASE(block_relay_tracker) {
     BOOST_CHECK(tracker.Connected(BlockHash{uint256{uint8_t(11)}}, t0));
 }
 
-// A tree store failure met while serving a peer stops the node, unless it
-// is a read of a tree older than the store keeps for its readers: that
-// fails the request alone.
-BOOST_AUTO_TEST_CASE(a_stale_tree_read_while_serving_fails_the_request_alone) {
+// Any tree store failure met while serving a peer stops the node, a stale
+// read included: serving reads hold the lock that flushes take and never
+// read a held tree, so a node gone from the store is damage there.
+BOOST_AUTO_TEST_CASE(a_tree_store_failure_while_serving_stops_the_node) {
     m_node.notifications->m_shutdown_on_fatal_error = false;
     lotus::v2::net::StopServingOnTreeStoreFailure(
         *m_node.notifications,
         lotus::v2::UtxoTreeStaleReadError("the tree read is old"),
         "getutxoshard");
-    BOOST_CHECK_EQUAL(m_node.exit_status.load(), EXIT_SUCCESS);
+    BOOST_CHECK_EQUAL(m_node.exit_status.load(), EXIT_FAILURE);
+    m_node.exit_status.store(EXIT_SUCCESS);
+    SetMiscWarning(Untranslated(""));
     lotus::v2::net::StopServingOnTreeStoreFailure(
         *m_node.notifications, lotus::v2::UtxoTreeStoreError("a node is missing"),
         "getutxoshard");
