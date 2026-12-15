@@ -1718,7 +1718,7 @@ BOOST_AUTO_TEST_CASE(native_signing_work_uses_common_executor_fallback) {
     BOOST_CHECK_EQUAL(visits.load(), 257U);
 }
 
-BOOST_AUTO_TEST_CASE(v2_nullfail_and_batch_sig_collector) {
+BOOST_AUTO_TEST_CASE(v2_data_signature_forms_and_batch_sig_collector) {
     using namespace lotus::v2;
     const VmProfile vm_profile{512, 8, 128, 16, 8, 256, 8, 100000};
     std::array<uint8_t, 32> secret{};
@@ -1727,7 +1727,8 @@ BOOST_AUTO_TEST_CASE(v2_nullfail_and_batch_sig_collector) {
     const auto pubkey = ParseHex(
         "f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9");
 
-    // 1. Verify mandatory NULLFAIL on OP_CHECKDATASIG (0xbd)
+    // 1. CHECKDATASIG (bd) pushes whether the signature verifies;
+    //    CHECKDATASIGVERIFY (c6) pushes nothing and fails when it does not.
     VmBytes alg0(16, 0);
     lotus::v2::Hash msg0{};
     msg0.fill(0x42);
@@ -1746,13 +1747,20 @@ BOOST_AUTO_TEST_CASE(v2_nullfail_and_batch_sig_collector) {
                            {VmBytes{}, msg_bytes, pubkey, alg0}, vm_profile)
                     .status == VmStatus::Success);
 
-    // Non-empty invalid signature immediately aborts with CHECKDATASIG NULLFAIL
+    // A 64-byte signature that fails pushes false too: CHECKDATASIG NOT
+    // succeeds, and CHECKDATASIGVERIFY fails.
     auto bad_sig = valid_sig;
     bad_sig[10] ^= 0x01;
+    BOOST_CHECK(EvaluateVm(ParseHex("bd9c"),
+                           {bad_sig, msg_bytes, pubkey, alg0}, vm_profile)
+                    .status == VmStatus::Success);
     const auto nf_res = EvaluateVm(
-        ParseHex("bd9c"), {bad_sig, msg_bytes, pubkey, alg0}, vm_profile);
+        ParseHex("c64e"), {bad_sig, msg_bytes, pubkey, alg0}, vm_profile);
     BOOST_CHECK(nf_res.status == VmStatus::Invalid);
-    BOOST_CHECK_EQUAL(nf_res.error, "CHECKDATASIG NULLFAIL");
+    BOOST_CHECK_EQUAL(nf_res.error, "CHECKDATASIGVERIFY false");
+    BOOST_CHECK(EvaluateVm(ParseHex("c64e"),
+                           {valid_sig, msg_bytes, pubkey, alg0}, vm_profile)
+                    .status == VmStatus::Success);
 
     // 2. Verify 256-signature BatchSigCollector multi-scalar batch verification
     //    and bisection pinpointing of single-bit-flip failures
@@ -1769,7 +1777,7 @@ BOOST_AUTO_TEST_CASE(v2_nullfail_and_batch_sig_collector) {
         aux[0] = uint8_t(i & 0xff);
         BOOST_REQUIRE(SignBip340Message(secret, msgs[i], 0, aux, sigs[i], err));
         VmBytes m(msgs[i].begin(), msgs[i].end());
-        BOOST_REQUIRE(EvaluateVm(ParseHex("bd"), {sigs[i], m, pubkey, alg0},
+        BOOST_REQUIRE(EvaluateVm(ParseHex("c64e"), {sigs[i], m, pubkey, alg0},
                                  vm_profile, 0, 0, &collector)
                           .status == VmStatus::Success);
     }

@@ -5,6 +5,7 @@
 #include "output_template.h"
 #include "tagged_hash.h"
 #include "vm_simulation.h"
+#include "batch_randomizers.h"
 #include "vendor/blake3/blake3.h"
 
 #include <openssl/bn.h>
@@ -56,8 +57,8 @@ namespace {
     };
 
     // Genesis allocation for C_account, byte for byte the P03 registry
-    // (docs/lotus-v2/tools/opcodes.json, sha256 recorded in
-    // vm_test/opcode_coverage.json): 227 assigned bytes, 29 OP_SUCCESS_N.
+    // (docs/lotus/tools/opcodes.json, sha256 recorded in
+    // vm_test/opcode_coverage.json): 229 assigned bytes, 27 OP_SUCCESS_N.
     // This is a pre-genesis reallocation (67/68 retired, new bytes added);
     // after genesis, only unassigned bytes may become assigned (soft fork).
     // 0x6c (EMITLOG) counts as assigned but the scan rejects it on-chain, and
@@ -66,7 +67,7 @@ namespace {
         return op <= 0x5d || (op >= 0x60 && op <= 0x66) ||
                (op >= 0x69 && op <= 0x6d) || (op >= 0x70 && op <= 0x81) ||
                (op >= 0x88 && op <= 0x94) || (op >= 0x98 && op <= 0xb4) ||
-               (op >= 0xb8 && op <= 0xc4) || (op >= 0xc8 && op <= 0xdf) ||
+               (op >= 0xb8 && op <= 0xc6) || (op >= 0xc8 && op <= 0xdf) ||
                (op >= 0xe0 && op <= 0xef) || (op >= 0xf0 && op <= 0xf6) ||
                op == 0xff;
     }
@@ -854,17 +855,31 @@ namespace {
         return square;
     }
 
-    // Profile 1: SEC1-compressed P-256 key; malformed keys are script errors.
-    // The message is the already-computed digest and is not hashed again.
-    bool VerifyP256Ecdsa(std::span<const uint8_t> key,
-                         std::span<const uint8_t> signature,
-                         std::span<const uint8_t> message) {
-        if (key.size() != 33 || (key[0] != 0x02 && key[0] != 0x03))
+    // The signature profiles of CHECKDATASIG and CHECKDATASIGVERIFY (P03).
+    // Each profile has a key check and a signature check. A key that is not
+    // well formed for the profile is a script error in both forms, and the
+    // key check runs before the signature is looked at. A signature check
+    // only answers whether the signature verifies: an operand of any size
+    // other than 64 bytes, the empty one included, does not, and costs no
+    // cryptography.
+
+    // Profile 1: SEC1-compressed P-256 key. Whether it is a point is decided
+    // by the node's own curve check; the curve's cofactor is one, so every
+    // point it accepts is a valid public key.
+    void CheckP256Key(std::span<const uint8_t> key) {
+        if (key.size() != 33 || (key[0] != 0x02 && key[0] != 0x03) ||
+            !P256XOnCurve(key.subspan<1, 32>()))
             throw VmFailure("CHECKDATASIG P-256 key encoding");
-        if (!signature.empty() && signature.size() != 64)
-            throw VmFailure("CHECKDATASIG signature width");
-        if (!P256XOnCurve(key.subspan<1, 32>()))
-            throw VmFailure("CHECKDATASIG P-256 key encoding");
+    }
+    // Profile 1 signature: r||s, strict low-S, over the already-computed
+    // digest `message`, which is not hashed again. `key` has passed
+    // CheckP256Key.
+    bool VerifyP256Signature(std::span<const uint8_t> key,
+                             std::span<const uint8_t> signature,
+                             std::span<const uint8_t> message) {
+        if (signature.size() != 64 ||
+            !StrictLowSRange(signature, P256_ORDER, P256_HALF_ORDER))
+            return false;
         char group[] = "prime256v1";
         VmBytes point(key.begin(), key.end());
         OSSL_PARAM params[] = {
@@ -881,8 +896,8 @@ namespace {
         if (!import || EVP_PKEY_fromdata_init(import.get()) != 1)
             throw VmFailure("CHECKDATASIG P-256 provider unavailable",
                             VmStatus::OperationalError);
-        // A key off the curve is refused above, by the node's own check. An
-        // import that still fails is the provider's failure, not the key's.
+        // The key is a point (CheckP256Key). An import or key check that
+        // still fails is the provider's failure, not the key's.
         if (EVP_PKEY_fromdata(import.get(), &raw, EVP_PKEY_PUBLIC_KEY,
                               params) != 1)
             throw VmFailure("CHECKDATASIG P-256 key import failed",
@@ -890,17 +905,9 @@ namespace {
         PkeyPtr pkey(raw);
         PkeyCtxPtr check(EVP_PKEY_CTX_new_from_pkey(nullptr, pkey.get(),
                                                     nullptr));
-        if (!check)
-            throw VmFailure("CHECKDATASIG P-256 check unavailable",
-                            VmStatus::OperationalError);
-        const int key_check = EVP_PKEY_public_check(check.get());
-        if (key_check < 0)
+        if (!check || EVP_PKEY_public_check(check.get()) != 1)
             throw VmFailure("CHECKDATASIG P-256 check failed",
                             VmStatus::OperationalError);
-        if (key_check == 0) throw VmFailure("CHECKDATASIG P-256 key encoding");
-        if (signature.empty()) return false;
-        if (!StrictLowSRange(signature, P256_ORDER, P256_HALF_ORDER))
-            return false;
         VmBytes der{0x30, 0};
         DerInteger(der, signature.data());
         DerInteger(der, signature.data() + 32);
@@ -920,19 +927,21 @@ namespace {
                             VmStatus::OperationalError);
         return verified == 1;
     }
-    // Profile 3: SEC1-compressed secp256k1 key, strict low-S r||s.
-    bool VerifySecp256k1Ecdsa(std::span<const uint8_t> key,
-                              std::span<const uint8_t> signature,
-                              std::span<const uint8_t> message) {
+    // Profile 3: SEC1-compressed secp256k1 key.
+    secp256k1_pubkey ParseSecp256k1Key(std::span<const uint8_t> key) {
         secp256k1_pubkey parsed;
         if (key.size() != 33 || (key[0] != 0x02 && key[0] != 0x03) ||
             !secp256k1_ec_pubkey_parse(secp256k1_context_static, &parsed,
                                        key.data(), key.size()))
             throw VmFailure("CHECKDATASIG secp256k1 key encoding");
-        if (signature.empty()) return false;
-        if (signature.size() != 64)
-            throw VmFailure("CHECKDATASIG signature width");
-        if (!StrictLowSRange(signature, SECP256K1_ORDER, SECP256K1_HALF_ORDER))
+        return parsed;
+    }
+    // Profile 3 signature: strict low-S r||s over the digest `message`.
+    bool VerifySecp256k1Signature(const secp256k1_pubkey &parsed,
+                                  std::span<const uint8_t> signature,
+                                  std::span<const uint8_t> message) {
+        if (signature.size() != 64 ||
+            !StrictLowSRange(signature, SECP256K1_ORDER, SECP256K1_HALF_ORDER))
             return false;
         secp256k1_ecdsa_signature sig;
         if (!secp256k1_ecdsa_signature_parse_compact(secp256k1_context_static,
@@ -941,27 +950,21 @@ namespace {
         return secp256k1_ecdsa_verify(secp256k1_context_static, &sig,
                                       message.data(), &parsed) == 1;
     }
-    // Profile 0: BIP340 over the exact 32 message bytes.
-    bool VerifyDataBip340(std::span<const uint8_t> key,
-                          std::span<const uint8_t> signature,
-                          std::span<const uint8_t> message,
-                          BatchSigCollector *batch_sigs) {
+    // Profile 0: 32-byte x-only key.
+    secp256k1_xonly_pubkey ParseDataXOnlyKey(std::span<const uint8_t> key) {
         secp256k1_xonly_pubkey parsed;
         if (key.size() != 32 ||
             !secp256k1_xonly_pubkey_parse(secp256k1_context_static, &parsed,
                                           key.data()))
             throw VmFailure("CHECKDATASIG x-only key encoding");
-        if (signature.empty()) return false;
-        if (signature.size() != 64)
-            throw VmFailure("CHECKDATASIG signature width");
-        if (batch_sigs) {
-            Hash msg_hash{};
-            std::copy_n(message.begin(), 32, msg_hash.begin());
-            if (!batch_sigs->Add(key, signature, msg_hash))
-                throw VmFailure("CHECKDATASIG x-only key encoding");
-            return true;
-        }
-        return secp256k1_schnorrsig_verify(secp256k1_context_static,
+        return parsed;
+    }
+    // Profile 0 signature: BIP340 over the exact 32 message bytes.
+    bool VerifyDataBip340Signature(const secp256k1_xonly_pubkey &parsed,
+                                   std::span<const uint8_t> signature,
+                                   std::span<const uint8_t> message) {
+        return signature.size() == 64 &&
+               secp256k1_schnorrsig_verify(secp256k1_context_static,
                                            signature.data(), message.data(),
                                            message.size(), &parsed) == 1;
     }
@@ -1140,29 +1143,46 @@ namespace {
             return IsIdentity(Scale(l.n, point));
         }
     };
-    bool VerifyEd25519(std::span<const uint8_t> key,
-                       std::span<const uint8_t> signature,
-                       std::span<const uint8_t> message) {
-        if (key.size() != 32)
-            throw VmFailure("CHECKDATASIG Ed25519 key encoding");
-        if (!signature.empty() && signature.size() != 64)
-            throw VmFailure("CHECKDATASIG signature width");
-        Ed25519 curve;
-        EdPoint public_key, commitment;
-        if (!curve.Decode(key, public_key))
-            throw VmFailure("CHECKDATASIG Ed25519 key encoding");
-        if (signature.empty()) return false;
-        // A canonical signature whose point, scalar, subgroup or equation
-        // check fails triggers NULLFAIL in caller.
-        if (!curve.Decode(std::span(signature.data(), 32), commitment))
-            return false;
-        EdBn scalar;
-        if (!BN_lebin2bn(signature.data() + 32, 32, scalar.n))
+    // The base point B.
+    EdPoint Ed25519Base(Ed25519 &curve) {
+        EdPoint base;
+        if (!BN_copy(base.x.n, curve.bx.n) || !BN_copy(base.y.n, curve.by.n) ||
+            BN_one(base.z.n) != 1)
             throw VmFailure("CHECKDATASIG Ed25519 arithmetic",
                             VmStatus::OperationalError);
-        if (BN_cmp(scalar.n, curve.l.n) >= 0 ||
+        base.t = curve.Mod(base.x.n, base.y.n);
+        return base;
+    }
+    // Profile 2 key: a canonical RFC 8032 point encoding. A key that decodes
+    // but is not in the prime-order subgroup is well formed; no signature
+    // verifies under it.
+    void CheckEd25519Key(Ed25519 &curve, std::span<const uint8_t> key,
+                         EdPoint &point) {
+        if (key.size() != 32 || !curve.Decode(key, point))
+            throw VmFailure("CHECKDATASIG Ed25519 key encoding");
+    }
+    // Everything the strict rule asks of one signature except its equation:
+    // a canonical R, S < L, A and R in the prime-order subgroup (neither the
+    // identity), and h = SHA512(R || A || message) mod L. False when any of
+    // them fails, so the signature does not verify. `public_key` is `key`
+    // decoded by CheckEd25519Key.
+    struct Ed25519Terms {
+        EdPoint commitment;
+        EdBn scalar, challenge;
+    };
+    bool Ed25519Prepare(Ed25519 &curve, const EdPoint &public_key,
+                        std::span<const uint8_t> key,
+                        std::span<const uint8_t> signature,
+                        std::span<const uint8_t> message, Ed25519Terms &out) {
+        if (signature.size() != 64 ||
+            !curve.Decode(std::span(signature.data(), 32), out.commitment))
+            return false;
+        if (!BN_lebin2bn(signature.data() + 32, 32, out.scalar.n))
+            throw VmFailure("CHECKDATASIG Ed25519 arithmetic",
+                            VmStatus::OperationalError);
+        if (BN_cmp(out.scalar.n, curve.l.n) >= 0 ||
             !curve.InPrimeSubgroup(public_key) ||
-            !curve.InPrimeSubgroup(commitment))
+            !curve.InPrimeSubgroup(out.commitment))
             return false;
         std::array<uint8_t, 64> digest{};
         unsigned int len = 0;
@@ -1176,21 +1196,143 @@ namespace {
             len != 64)
             throw VmFailure("CHECKDATASIG Ed25519 arithmetic",
                             VmStatus::OperationalError);
-        EdBn challenge;
-        if (!BN_lebin2bn(digest.data(), 64, challenge.n) ||
-            BN_mod(challenge.n, challenge.n, curve.l.n, curve.ctx) != 1)
+        if (!BN_lebin2bn(digest.data(), 64, out.challenge.n) ||
+            BN_mod(out.challenge.n, out.challenge.n, curve.l.n, curve.ctx) != 1)
             throw VmFailure("CHECKDATASIG Ed25519 arithmetic",
                             VmStatus::OperationalError);
-        EdPoint base;
-        if (!BN_copy(base.x.n, curve.bx.n) || !BN_copy(base.y.n, curve.by.n) ||
-            BN_one(base.z.n) != 1)
-            throw VmFailure("CHECKDATASIG Ed25519 arithmetic",
-                            VmStatus::OperationalError);
-        base.t = curve.Mod(base.x.n, base.y.n);
-        EdPoint left = curve.Scale(scalar.n, base);
-        EdPoint right =
-            curve.Combine(commitment, curve.Scale(challenge.n, public_key));
+        return true;
+    }
+    // Profile 2 signature, checked alone: the uncofactored [S]B = R + [h]A.
+    bool VerifyEd25519Signature(Ed25519 &curve, const EdPoint &public_key,
+                                std::span<const uint8_t> key,
+                                std::span<const uint8_t> signature,
+                                std::span<const uint8_t> message) {
+        Ed25519Terms terms;
+        if (!Ed25519Prepare(curve, public_key, key, signature, message, terms))
+            return false;
+        EdPoint left = curve.Scale(terms.scalar.n, Ed25519Base(curve));
+        EdPoint right = curve.Combine(
+            terms.commitment, curve.Scale(terms.challenge.n, public_key));
         return curve.Equal(left, right);
+    }
+    // Profile 2 signatures checked together. Each one first passes every
+    // check of Ed25519Prepare on its own, exactly as when it is checked
+    // alone; only the equations are combined. With weights z_i (z_0 = 1,
+    // the others 128-bit values drawn after the batch is fixed) the batch
+    // holds when
+    //     [sum z_i S_i mod L] B = sum [z_i] R_i + sum [z_i h_i mod L] A_i.
+    // Every point is then in the prime-order subgroup, a cyclic group of
+    // prime order L > 2^252, so each E_i = [S_i]B - R_i - [h_i]A_i is a
+    // multiple of B. If every E_i is the identity (every signature verifies
+    // alone) the sum is too: a valid batch is never refused. If some E_j is
+    // not, then for any fixed choice of the other weights at most one value
+    // of z_j mod L makes the sum the identity, and the 2^128 values z_j is
+    // drawn from are distinct mod L, so an invalid batch passes with
+    // probability at most 2^-128. This is the bound of BIP340 batch
+    // verification. A refused batch says nothing about which signature
+    // failed: callers check each signature alone to find it.
+    bool VerifyEd25519Batch(std::span<const DeferredSigItem *const> items) {
+        if (items.empty()) return true;
+        Ed25519 curve;
+        const auto weights =
+            GenerateBatchRandomizers(items.size(), "Lotus/ed25519-batch");
+        struct Term {
+            EdPoint point;
+            EdBn scalar;
+        };
+        std::vector<Term> terms;
+        terms.reserve(2 * items.size() + 1);
+        EdBn sum;
+        BN_zero(sum.n);
+        for (size_t i = 0; i < items.size(); ++i) {
+            const DeferredSigItem &item = *items[i];
+            const std::span<const uint8_t> key(item.key.data(), item.key_size);
+            const std::span<const uint8_t> signature(item.sig.data(), 64);
+            const std::span<const uint8_t> message(item.msg.data(), 32);
+            EdPoint public_key;
+            if (key.size() != 32 || !curve.Decode(key, public_key))
+                return false;
+            Ed25519Terms prepared;
+            if (!Ed25519Prepare(curve, public_key, key, signature, message,
+                                prepared))
+                return false;
+            EdBn weight;
+            if (i == 0) {
+                curve.Require(BN_one(weight.n) == 1);
+            } else {
+                curve.Require(BN_bin2bn(weights.data() + 32 * i, 16,
+                                        weight.n) != nullptr);
+            }
+            EdBn zs, zh;
+            curve.Require(BN_mod_mul(zs.n, weight.n, prepared.scalar.n,
+                                     curve.l.n, curve.ctx) == 1 &&
+                          BN_mod_add(sum.n, sum.n, zs.n, curve.l.n,
+                                     curve.ctx) == 1 &&
+                          BN_mod_mul(zh.n, weight.n, prepared.challenge.n,
+                                     curve.l.n, curve.ctx) == 1);
+            terms.push_back({std::move(prepared.commitment), std::move(weight)});
+            terms.push_back({std::move(public_key), std::move(zh)});
+        }
+        // -[sum]B = [L - sum]B, since B has order L.
+        EdBn negated;
+        curve.Require(BN_mod_sub(negated.n, curve.l.n, sum.n, curve.l.n,
+                                 curve.ctx) == 1);
+        terms.push_back({Ed25519Base(curve), std::move(negated)});
+        // Straus: one shared run of doublings over the widest scalar.
+        int bits = 0;
+        for (const auto &term : terms)
+            bits = std::max(bits, BN_num_bits(term.scalar.n));
+        EdPoint total = curve.Identity();
+        for (int bit = bits - 1; bit >= 0; --bit) {
+            total = curve.Combine(total, total);
+            for (const auto &term : terms)
+                if (BN_is_bit_set(term.scalar.n, bit))
+                    total = curve.Combine(total, term.point);
+        }
+        return curve.IsIdentity(total);
+    }
+
+    // Verifies data signatures CHECKDATASIGVERIFY left to the batch: profile
+    // 2 together (VerifyEd25519Batch), profiles 1 and 3 one by one. True
+    // only when every one verifies. A failure of the arithmetic counts as a
+    // failed check; the caller then checks each script alone.
+    bool VerifyDeferredDataSignatures(std::span<const DeferredSigItem> items) {
+        try {
+            std::vector<const DeferredSigItem *> ed25519;
+            for (const DeferredSigItem &item : items) {
+                const std::span<const uint8_t> key(item.key.data(),
+                                                   item.key_size);
+                const std::span<const uint8_t> signature(item.sig.data(), 64);
+                const std::span<const uint8_t> message(item.msg.data(), 32);
+                switch (item.algorithm) {
+                    case 1:
+                        // The VM has found the key on the curve; an import
+                        // that fails is a failed check.
+                        if (!VerifyP256Signature(key, signature, message))
+                            return false;
+                        break;
+                    case 2:
+                        ed25519.push_back(&item);
+                        break;
+                    case 3: {
+                        secp256k1_pubkey parsed;
+                        std::copy(item.parsed_key.begin(),
+                                  item.parsed_key.end(), parsed.data);
+                        if (!VerifySecp256k1Signature(parsed, signature,
+                                                      message))
+                            return false;
+                        break;
+                    }
+                    default:
+                        return false;
+                }
+            }
+            return VerifyEd25519Batch(ed25519);
+        } catch (const VmFailure &) {
+            return false;
+        } catch (const std::bad_alloc &) {
+            return false;
+        }
     }
 
 #include "vm_cost.inc"
@@ -1362,20 +1504,26 @@ namespace {
             return true;
         }
         // The one transaction-signature rule (P01), shared by CHECKSIG,
-        // CHECKSIGVERIFY and CHECKMULTISIG. The operand is exactly 64 bytes
-        // (mode 00) or 65 bytes ending in mode 01 or 02, which only a spend
-        // may use, and mode 02 needs the paired output. Every other
-        // operand, the empty one included, is a script error, as is a key
-        // that is not a 32-byte x-only point. A correctly formed signature
-        // that does not verify is False, which a script may observe.
-        // `false_rejects` says the caller rejects the script on False, so
-        // the check may be left to the batch collector (Deferred).
+        // CHECKSIGVERIFY, CHECKMULTISIG and CHECKMULTISIGVERIFY. A key that
+        // is not a 32-byte x-only point is a script error, checked before
+        // the signature. The signature verifies only if it is 64 bytes (mode
+        // 00) or 65 bytes ending in mode 01 or 02, which only a spend may
+        // use (mode 02 needs the paired output), and passes BIP340 over the
+        // mode's message. Any other operand, the empty one included, is
+        // False without a cryptographic check. `deferrable` says the caller
+        // rejects the script on False, so the check may be left to the
+        // batch collector (Deferred).
         enum class SigCheck { Valid, False, Deferred, Assumed };
         SigCheck CheckTransactionSignature(const VmBytes &key,
                                            const VmBytes &signature,
-                                           bool false_rejects) {
+                                           bool deferrable) {
             if (!context)
                 throw VmFailure("CHECKSIG needs authenticated context", true);
+            secp256k1_xonly_pubkey parsed;
+            if (key.size() != 32 ||
+                !secp256k1_xonly_pubkey_parse(secp256k1_context_static,
+                                              &parsed, key.data()))
+                throw VmFailure("CHECKSIG key encoding");
             const uint8_t mode =
                 signature.size() == 65 ? signature.back() : 0;
             const bool mint =
@@ -1385,12 +1533,7 @@ namespace {
                 (mode && mint) ||
                 (mode == 2 &&
                  context->input_index >= context->tx.outputs.size()))
-                throw VmFailure("CHECKSIG wire encoding");
-            secp256k1_xonly_pubkey parsed;
-            if (key.size() != 32 ||
-                !secp256k1_xonly_pubkey_parse(secp256k1_context_static,
-                                              &parsed, key.data()))
-                throw VmFailure("CHECKSIG wire encoding");
+                return SigCheck::False;
             Hash message;
             std::string error;
             if (!SigningMessage(*prepared_signing, context->input_index,
@@ -1402,22 +1545,91 @@ namespace {
                 simulation->SigningRequest(false, mode, key, message);
                 return SigCheck::Assumed;
             }
-            if (batch_sigs && false_rejects) {
-                if (!batch_sigs->Add(key, signature, message))
-                    throw VmFailure("CHECKSIG wire encoding");
+            if (batch_sigs && deferrable) {
+                batch_sigs->AddParsed(std::span<const uint8_t, 32>(key.data(), 32),
+                                      parsed.data, signature, message);
                 return SigCheck::Deferred;
             }
             const auto *verifier = context->signature_verifier;
-            const auto verified =
-                verifier && verifier->verify_bip340
-                    ? verifier->verify_bip340(verifier->opaque, key, signature,
-                                              message, mint)
-                    : VerifyBip340Signature(key, signature, message, mint);
-            if (verified == SignatureStatus::InvalidEncoding ||
-                verified == SignatureStatus::InvalidPublicKey)
-                throw VmFailure("CHECKSIG wire encoding");
-            return verified == SignatureStatus::Valid ? SigCheck::Valid
-                                                      : SigCheck::False;
+            if (verifier && verifier->verify_bip340)
+                return verifier->verify_bip340(verifier->opaque, key, signature,
+                                               message, mint) ==
+                               SignatureStatus::Valid
+                           ? SigCheck::Valid
+                           : SigCheck::False;
+            // The key is parsed above; the 64-byte prefix is the signature.
+            return secp256k1_schnorrsig_verify(secp256k1_context_static,
+                                               signature.data(), message.data(),
+                                               message.size(), &parsed) == 1
+                       ? SigCheck::Valid
+                       : SigCheck::False;
+        }
+        // CHECKDATASIG and CHECKDATASIGVERIFY after their algorithm and
+        // message checks: the profile's key check (a script error), then
+        // whether the signature verifies. `deferrable` (CHECKDATASIGVERIFY)
+        // lets the check go to the batch collector; the answer is then true
+        // and the batch rejects the transaction if it was not.
+        bool CheckDataSignature(uint8_t algorithm, const VmBytes &key,
+                                const VmBytes &message,
+                                const VmBytes &signature, bool deferrable) {
+            std::optional<secp256k1_xonly_pubkey> xonly;
+            std::optional<secp256k1_pubkey> k1;
+            std::optional<Ed25519> curve;
+            EdPoint ed_key;
+            switch (algorithm) {
+                case 0:
+                    xonly = ParseDataXOnlyKey(key);
+                    break;
+                case 1:
+                    CheckP256Key(key);
+                    break;
+                case 2:
+                    curve.emplace();
+                    CheckEd25519Key(*curve, key, ed_key);
+                    break;
+                default:
+                    k1 = ParseSecp256k1Key(key);
+                    break;
+            }
+            if (signature.size() != 64) return false;
+            if (simulation && simulation->AssumeSignatures()) {
+                Hash digest;
+                std::copy(message.begin(), message.end(), digest.begin());
+                simulation->SigningRequest(true, algorithm, key, digest);
+                return true;
+            }
+            if (deferrable && batch_sigs) {
+                Hash digest;
+                std::copy(message.begin(), message.end(), digest.begin());
+                if (algorithm == 0) {
+                    batch_sigs->AddParsed(
+                        std::span<const uint8_t, 32>(key.data(), 32),
+                        xonly->data, signature, digest);
+                    return true;
+                }
+                DeferredSigItem item;
+                item.algorithm = algorithm;
+                item.key_size = uint8_t(key.size());
+                std::copy(key.begin(), key.end(), item.key.begin());
+                if (k1)
+                    std::copy(std::begin(k1->data), std::end(k1->data),
+                              item.parsed_key.begin());
+                std::copy(signature.begin(), signature.end(), item.sig.begin());
+                item.msg = digest;
+                batch_sigs->AddDeferred(item, VerifyDeferredDataSignatures);
+                return true;
+            }
+            switch (algorithm) {
+                case 0:
+                    return VerifyDataBip340Signature(*xonly, signature, message);
+                case 1:
+                    return VerifyP256Signature(key, signature, message);
+                case 2:
+                    return VerifyEd25519Signature(*curve, ed_key, key,
+                                                  signature, message);
+                default:
+                    return VerifySecp256k1Signature(*k1, signature, message);
+            }
         }
         // 0=continue; positive value exits that many active loops.
         unsigned Execute(size_t begin, size_t end, unsigned active_loops) {
@@ -2004,7 +2216,9 @@ namespace {
                         Push(root.ToSignedBytes(raw_a.size()));
                         break;
                     }
-                    case 0xbd: {
+                    case 0xbd:   // CHECKDATASIG
+                    case 0xc6: { // CHECKDATASIGVERIFY
+                        // signature message key N(algorithm)
                         const Int algorithm = Numeric(Pop());
                         const auto key = Pop();
                         const auto message = Pop();
@@ -2014,28 +2228,13 @@ namespace {
                         step_selector = algorithm;
                         if (message.size() != 32)
                             throw VmFailure("CHECKDATASIG message width");
-                        if (simulation && simulation->AssumeSignatures() &&
-                            !signature.empty()) {
-                            Hash digest;
-                            std::copy(message.begin(), message.end(),
-                                      digest.begin());
-                            simulation->SigningRequest(true, uint8_t(algorithm),
-                                                       key, digest);
-                            Push(Number(1));
-                            break;
-                        }
-                        const bool valid =
-                            algorithm == 0
-                                ? VerifyDataBip340(key, signature, message,
-                                                   batch_sigs)
-                            : algorithm == 1
-                                ? VerifyP256Ecdsa(key, signature, message)
-                            : algorithm == 2
-                                ? VerifyEd25519(key, signature, message)
-                                : VerifySecp256k1Ecdsa(key, signature, message);
-                        if (!signature.empty() && !valid)
-                            throw VmFailure("CHECKDATASIG NULLFAIL");
-                        Push(Number(valid));
+                        const bool verified =
+                            CheckDataSignature(uint8_t(algorithm), key,
+                                               message, signature, op == 0xc6);
+                        if (op == 0xbd)
+                            Push(Number(verified));
+                        else if (!verified)
+                            throw VmFailure("CHECKDATASIGVERIFY false");
                         break;
                     }
                     case 0xb8:
@@ -2120,13 +2319,15 @@ namespace {
                         Push(VmBytes(message.begin(), message.end()));
                         break;
                     }
-                    case 0xbb:
-                    case 0xbc: {
+                    case 0xbb:   // CHECKSIG
+                    case 0xbc: { // CHECKSIGVERIFY
                         auto key = Pop(), signature = Pop();
-                        // Deferring the check to the batch is exact only
-                        // where false rejects anyway: in CHECKSIGVERIFY,
-                        // and in a CHECKSIG that is the script's last
-                        // instruction, whose result is the final stack.
+                        // CHECKSIGVERIFY's check may go to the batch. So may
+                        // a CHECKSIG that is the script's last instruction:
+                        // its result is the final stack, and false fails
+                        // the script there as surely as the batch does. The
+                        // result, the error class and the charge are those
+                        // of any CHECKSIG.
                         const SigCheck checked = CheckTransactionSignature(
                             key, signature,
                             op == 0xbc || i + 1 == code.size());
@@ -2138,12 +2339,17 @@ namespace {
                         }
                         break;
                     }
-                    case 0xc4: {
-                        // bitfield sig_1..sig_m key_1..key_n N(m) N(n)
-                        // -> Boolean. Bit i of the bitfield (byte i/8, bit
-                        // i%8) selects key_(i+1); the signatures answer the
-                        // selected keys in ascending key order. Each pair
-                        // goes through CHECKSIG's own check.
+                    case 0xc4:   // CHECKMULTISIG
+                    case 0xc5: { // CHECKMULTISIGVERIFY
+                        // bitfield sig_1..sig_m key_1..key_n N(m) N(n).
+                        // Bit i of the bitfield (byte i/8, bit i%8) selects
+                        // key_(i+1); the signatures answer the selected keys
+                        // in ascending key order. Each pair goes through
+                        // CHECKSIG's own check. CHECKMULTISIG pushes true
+                        // when all m verify and false otherwise;
+                        // CHECKMULTISIGVERIFY pushes nothing and fails the
+                        // script unless all m verify, so its checks may go
+                        // to the batch.
                         const Int n = Numeric(Pop());
                         const Int m = Numeric(Pop());
                         if (n < 1 || n > Int(VM_CHECKMULTISIG_MAX_KEYS) ||
@@ -2172,29 +2378,27 @@ namespace {
                         }
                         if (selected != signatures.size())
                             throw VmFailure("CHECKMULTISIG bitfield count");
-                        // Sixty-four zero bytes is the abstain value. If
-                        // every signature is that, the result is false;
-                        // otherwise every signature must verify, so each
-                        // check may be deferred to the batch.
-                        bool all_abstain = true;
-                        for (const auto &signature : signatures)
-                            all_abstain &=
-                                signature.size() == 64 &&
-                                std::all_of(signature.begin(), signature.end(),
-                                            [](uint8_t b) { return b == 0; });
+                        // Every selected pair is checked, so a malformed
+                        // selected key is a script error even after a
+                        // signature that does not verify. As for CHECKSIG,
+                        // a CHECKMULTISIG that is the script's last
+                        // instruction may leave its checks to the batch:
+                        // its result is the final stack.
+                        const bool deferrable =
+                            op == 0xc5 || i + 1 == code.size();
                         bool result = true;
                         size_t next = 0;
                         for (size_t k = 0; k < keys.size(); ++k) {
                             if (!((bitfield[k / 8] >> (k % 8)) & 1)) continue;
                             if (CheckTransactionSignature(
-                                    keys[k], signatures[next++],
-                                    !all_abstain) != SigCheck::False)
-                                continue;
-                            if (!all_abstain)
-                                throw VmFailure("CHECKMULTISIG signature");
-                            result = false;
+                                    keys[k], signatures[next++], deferrable) ==
+                                SigCheck::False)
+                                result = false;
                         }
-                        Push(Number(result ? 1 : 0));
+                        if (op == 0xc4)
+                            Push(Number(result ? 1 : 0));
+                        else if (!result)
+                            throw VmFailure("CHECKMULTISIGVERIFY false");
                         break;
                     }
                     case 0xc3: { // STATEHASH: item_1..item_k N(k) -> Hash32
@@ -3292,14 +3496,18 @@ VmCostProfile ApprovedVmCostProfile(VmCostUnits max_invocation_cost) {
     c.opcode[0xbf] = {3, 0, 0};    // NODEHASH
     c.opcode[0xc2] = {4, 0, 1};    // SIGHASH
     c.opcode[0xc3] = {2, 11, 0};   // STATEHASH
-    // One charge per signature check, key parsing and preimage included.
+    // One charge per signature check, key parsing and preimage included:
+    // a plain form checks at once, a VERIFY form in the batch.
     c.opcode[0xbb] = {uint64_t(APPROVED_SIG_BIP340), 0, 0}; // CHECKSIG
-    c.opcode[0xbc] = {uint64_t(APPROVED_SIG_BIP340), 0, 0}; // CHECKSIGVERIFY
-    // CHECKMULTISIG: this price for each of its m signatures.
+    c.opcode[0xbc] = {uint64_t(APPROVED_SIG_BIP340_VERIFY), 0, 0};
+    // CHECKMULTISIG and CHECKMULTISIGVERIFY: this price for each of their
+    // m signatures.
     c.opcode[0xc4] = {uint64_t(APPROVED_SIG_BIP340), 0, 0};
-    // CHECKDATASIG and the Merkle opcodes are priced by selector; these
-    // entries only mark the opcodes as priced.
+    c.opcode[0xc5] = {uint64_t(APPROVED_SIG_BIP340_VERIFY), 0, 0};
+    // CHECKDATASIG, CHECKDATASIGVERIFY and the Merkle opcodes are priced by
+    // selector; these entries only mark the opcodes as priced.
     c.opcode[0xbd] = {uint64_t(APPROVED_SIG_ED25519), 0, 0};
+    c.opcode[0xc6] = {uint64_t(APPROVED_SIG_ED25519_VERIFY), 0, 0};
     c.opcode[0xc0] = {uint64_t(APPROVED_MERKLE_BASE), 0, 0};
     c.opcode[0xc1] = {uint64_t(APPROVED_MERKLE_BASE), 0, 0};
     return c;
