@@ -5,12 +5,15 @@
 #include <rpc/blockchain.h>
 #include <rpc/client.h>
 #include <rpc/server.h>
+#include <rpc/server_util.h>
 #include <rpc/util.h>
 
 #include <chainparams.h>
 #include <common/args.h>
 #include <config.h>
 #include <interfaces/chain.h>
+#include <lotus_v2/utxo_tree_store.h>
+#include <lotus_v2/vm.h>
 #include <logging.h>
 #include <node/context.h>
 #include <node/kernel_notifications.h>
@@ -1145,6 +1148,22 @@ BOOST_AUTO_TEST_CASE(logging_flushes_queued_records) {
     LogInstance().Flush();
     LogInstance().DeleteCallback(callback);
     LogInstance().PauseForTesting(false);
+}
+
+// A request handler that met a failure of the tree store stops the node,
+// except when the failure is that the tree it read, held from a snapshot, is
+// older than the store keeps: that fails the request alone.
+BOOST_AUTO_TEST_CASE(a_stale_tree_read_fails_the_request_not_the_node) {
+    m_node.notifications->m_shutdown_on_fatal_error = false;
+    const std::any context{&m_node};
+    StopOnTreeStoreFailure(
+        context, lotus::v2::UtxoTreeStaleReadError("the tree read is old"));
+    BOOST_CHECK_EQUAL(m_node.exit_status.load(), EXIT_SUCCESS);
+    StopOnTreeStoreFailure(context,
+                           lotus::v2::UtxoTreeStoreError("a node is missing"));
+    BOOST_CHECK_EQUAL(m_node.exit_status.load(), EXIT_FAILURE);
+    m_node.exit_status.store(EXIT_SUCCESS);
+    SetMiscWarning(Untranslated(""));
 }
 
 BOOST_AUTO_TEST_SUITE_END()

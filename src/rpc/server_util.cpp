@@ -6,6 +6,7 @@
 
 #include <avalanche/processor.h>
 #include <common/args.h>
+#include <lotus_v2/utxo_tree_store.h>
 #include <net_processing.h>
 #include <node/context.h>
 #include <node/kernel_notifications.h>
@@ -89,6 +90,11 @@ avalanche::Processor &EnsureAvalanche(const NodeContext &node) {
 
 void StopOnTreeStoreFailure(const std::any &context,
                             const lotus::v2::UtxoTreeStoreError &failure) {
+    // A request that read a tree older than the store still keeps for it
+    // fails alone: the store is sound.
+    if (dynamic_cast<const lotus::v2::UtxoTreeStaleReadError *>(&failure)) {
+        return;
+    }
     // The dispatcher sees the node's context also for a wallet's request
     // (the wallet swaps in its own only for its handler). A request with no
     // node behind it (a test's) has none.
