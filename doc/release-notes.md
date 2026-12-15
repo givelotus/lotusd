@@ -302,3 +302,9 @@ Lotus:
 - Bytes a peer sends on a closed WebTransport session's CONNECT stream are
   no longer buffered while the session lingers before the connection
   closes.
+- `getshorttx` replies are queued as the peer reads them: once its send
+  buffer is full the rest wait, and the peer's next message is read after
+  they are all queued, as for `getdata`. Before, one request of 32 KiB
+  naming 4,096 large mempool transactions queued all of them (hundreds of
+  megabytes) at once. Every transaction is still sent, once and in request
+  order.
