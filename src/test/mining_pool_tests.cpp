@@ -2121,6 +2121,41 @@ BOOST_FIXTURE_TEST_CASE(rtt_block_the_policy_allows_is_submitted_at_once,
     BOOST_CHECK_EQUAL(pool->GetUnpaid().applied.size(), 1U);
 }
 
+// The node looks at held blocks every second, on a thread of its own. A
+// block that thread submits for a worker is still the worker's find: the
+// worker who sent it is told it is a block.
+BOOST_FIXTURE_TEST_CASE(rtt_a_block_is_reported_to_its_finder_whoever_submits,
+                        MiningPoolRttSetup) {
+    std::atomic<bool> done{false};
+    std::thread scheduler([&] {
+        while (!done) pool->ReleaseHeldBlock(m_node);
+    });
+    constexpr int BLOCKS = 100;
+    int reported = 0;
+    int joined = 0;
+    for (int i = 0; i < BLOCKS; ++i) {
+        SetMockTime(GetTime() + 600);
+        const Work work = NewWork();
+        const auto [nonce, hash] =
+            NonceWhere(work, [&](const BlockHash &h, bool block) {
+                return block && PolicyAllows(h, work.block_time, GetTime());
+            });
+        const auto result = Submit(work, nonce);
+        reported += result.block_found && result.block_hash == hash;
+        // Whichever thread submitted it, the block is on the chain soon.
+        for (int wait = 0; wait < 1000 && Tip()->GetBlockHash() != hash;
+             ++wait) {
+            UninterruptibleSleep(std::chrono::milliseconds{1});
+        }
+        joined += Tip()->GetBlockHash() == hash;
+    }
+    done = true;
+    scheduler.join();
+    BOOST_CHECK_EQUAL(joined, BLOCKS);
+    BOOST_CHECK_EQUAL(reported, BLOCKS);
+    BOOST_CHECK_EQUAL(BlocksFound(), uint64_t(BLOCKS));
+}
+
 // Of the blocks found too soon on a tip the pool keeps the one with the
 // lowest hash, whichever came first: it is the first the target reaches.
 // Any share submitted when it does releases it.
