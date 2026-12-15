@@ -331,3 +331,7 @@ Lotus:
   itself, as the P2P WebSocket TLS check does, and honours a trusted
   proxy's PROXY header TLS flag. Before, a client whose address a trusted
   L4 proxy forwarded could claim https.
+- A block that connects while a Snowstorm mempool capture is due (after the
+  journal of mempool changes overflowed) keeps the frozen batches it leaves,
+  as any other block of the first batches does. Before, the capture's reset
+  kept nothing, and those batches were voted again.
