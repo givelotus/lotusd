@@ -232,6 +232,42 @@ BOOST_AUTO_TEST_CASE(stateverify_is_charged_for_its_root) {
     BOOST_CHECK_EQUAL(uint64_t(argument.charge), 3U);
 }
 
+// A witness with more arguments than the stack holds never runs, so it is
+// not priced: it pays for its script bytes, as a script over the framing
+// limits does. A mint's delta counts as one more item.
+BOOST_AUTO_TEST_CASE(witness_over_the_stack_cap_pays_its_bytes) {
+    static const VmCostProfile cost = ApprovedVmCostProfile(kInvocationCap);
+    const Bytes script(100, 0x60); // 100 NOPs
+    auto price = [&](uint8_t flags, size_t arguments) {
+        Transaction tx;
+        Input input;
+        input.flags = flags;
+        input.prev_txid.fill(0x11);
+        input.sequence = UINT32_MAX;
+        input.witnesses.push_back(
+            BranchWitness{script, {}, std::vector<Bytes>(arguments)});
+        tx.inputs.push_back(input);
+        Output created;
+        created.value = 1000;
+        created.branches = {Hash32{}};
+        created.branches[0].fill(0x44);
+        created.paths = {{0}};
+        tx.outputs.push_back(created);
+        VmCostUnits total = 0;
+        std::string error;
+        BOOST_REQUIRE(TransactionStaticInvocationCost(
+            tx, DefaultTxProfile, kProfile, cost, total, error));
+        return uint64_t(total);
+    };
+    const size_t cap = kProfile.max_stack_items;
+    // 100 bytes, and 100 NOPs at 1 each.
+    BOOST_CHECK_EQUAL(price(1, cap), 200U);
+    BOOST_CHECK_EQUAL(price(1, cap + 1), 100U);
+    BOOST_CHECK_EQUAL(price(1, 65535), 100U);
+    BOOST_CHECK_EQUAL(price(3, cap - 1), 200U);
+    BOOST_CHECK_EQUAL(price(3, cap), 100U);
+}
+
 // One charge: what a transaction is charged for its scripts is the sum of
 // what each script is charged when it runs, whatever the scripts read.
 BOOST_AUTO_TEST_CASE(the_transaction_charge_is_the_sum_of_its_scripts) {
