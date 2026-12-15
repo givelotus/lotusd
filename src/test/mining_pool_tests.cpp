@@ -2201,7 +2201,11 @@ BOOST_FIXTURE_TEST_CASE(rtt_a_held_block_is_not_submitted_by_the_scheduler,
     m_node.validation_signals->UnregisterSharedValidationInterface(checked);
     BOOST_REQUIRE(submitted);
     BOOST_CHECK(where.get() != scheduler_id);
-    for (int wait = 0; wait < 5000 && Tip()->GetBlockHash() != hash; ++wait) {
+    // The pool's thread connects the block and counts it afterwards, so the
+    // tip can move before the count does: wait for both.
+    for (int wait = 0;
+         wait < 5000 && (Tip()->GetBlockHash() != hash || BlocksFound() == 0);
+         ++wait) {
         UninterruptibleSleep(std::chrono::milliseconds{1});
     }
     BOOST_CHECK(Tip()->GetBlockHash() == hash);
