@@ -1743,6 +1743,14 @@ lotus::v2::RentRate V2RentRateAfter(const BlockHash &parentHash,
     }
 }
 
+uint64_t V2DustLimitOf(const lotus::v2::MonetaryState &parent) {
+    try {
+        return lotus::v2::IndexedDustLimit(NodeV2MonetaryProfile(), parent);
+    } catch (const std::invalid_argument &failure) {
+        throw std::runtime_error(failure.what());
+    }
+}
+
 uint64_t V2DustLimitAfter(const BlockHash &parentHash,
                           uint64_t nParentHeight) {
     const lotus::v2::MonetaryProfile &profile = NodeV2MonetaryProfile();
@@ -1766,12 +1774,7 @@ uint64_t V2DustLimitAfter(const BlockHash &parentHash,
         throw std::runtime_error(
             "monetary state to derive the dust limit is unavailable");
     }
-    uint64_t limit;
-    try {
-        limit = lotus::v2::IndexedDustLimit(profile, parent);
-    } catch (const std::invalid_argument &failure) {
-        throw std::runtime_error(failure.what());
-    }
+    const uint64_t limit = V2DustLimitOf(parent);
     std::lock_guard<std::mutex> lock(cache_mutex);
     if (cache.size() >= 64) {
         cache.clear();
