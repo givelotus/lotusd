@@ -257,3 +257,17 @@ Lotus:
   now found through an index, so the same work takes about 3 seconds at a
   million coins, and a peel step about 10 seconds. The roots computed are
   unchanged.
+- A fresh node syncs from its seed when the seed is the only node it can
+  find. A seed name with no seeder records (as `testnet.lotus.net`) is now
+  kept as the node's address and dialed as an ordinary outbound peer, which
+  syncs from it and asks it for addresses. Before, the node only fetched
+  addresses from it and left; a seed with none to give left the node with
+  no peer and no blocks, and `addnode=testnet.lotus.net:11605` was needed.
+  A node that reaches itself at such a name (the seed itself) does not dial
+  it again.
+- The `rtt` object of `getblocktemplate` and `getrawunsolvedblock` is
+  computed for the node's own clock (`gettime`'s `local`), the clock the
+  real time target policy reads receive times from, instead of the
+  adjusted time. `rtt.nodetime` changes accordingly. With a time offset
+  from peers the reported `nexttarget` no longer differs from the target
+  the policy holds the block to.
