@@ -380,3 +380,7 @@ Lotus:
 - A wallet backup (`backupwallet`) that fails no longer leaves an empty or
   partial file at its destination. A file that was there before is left
   as it was.
+- A job request is answered `code: retry` when the bits of the block
+  template give no proof-of-work target. Before, the pool went on with a
+  network target of zero. The bits come from the tip's header, so this is
+  not expected to happen.
