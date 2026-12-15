@@ -350,6 +350,8 @@ struct JobRelay {
  */
 struct JobDropLoser {
     BlockHash tip;
+    //! The owner's tip generation: the same tip again after a change is stale
+    uint64_t tip_generation;
     //! The frozen bodies resident only in holding
     std::vector<CTransactionRef> winners;
     //! A mempool body on the way down, and the last of its children visited
@@ -3200,7 +3202,7 @@ void SnowstormHost::HandleFrozen(ss::Frozen &frozen) {
     if (m_shadow_held > only_held.size()) EvictableRoom();
     if (!only_held.empty()) {
         ++m_loser_jobs;
-        if (!PushJob(JobDropLoser{m_tip, std::move(only_held), {}, 0, {}})) {
+        if (!PushJob(JobDropLoser{m_tip, m_tip_generation.load(), std::move(only_held), {}, 0, {}})) {
             ++m_loser_jobs_lost;
             m_loser_job_lost.store(true);
         }
@@ -3486,7 +3488,7 @@ void SnowstormHost::FillAbsent(const ss::TxKey &key, const ShadowEntry &entry) {
     // Its losers are dropped from the mempool now that its inputs are known.
     if (entry.held) {
         ++m_loser_jobs;
-        if (!PushJob(JobDropLoser{m_tip, {tx}, {}, 0, {}})) {
+        if (!PushJob(JobDropLoser{m_tip, m_tip_generation.load(), {tx}, {}, 0, {}})) {
             ++m_loser_jobs_lost;
             m_loser_job_lost.store(true);
         }
@@ -4527,7 +4529,9 @@ void SnowstormHost::CheckMapIfAsked() {
 bool SnowstormHost::RunDropStep(JobDropLoser &job) {
     LOCK(cs_main);
     const CBlockIndex *tip{m_chainman.ActiveTip()};
-    if (!tip || tip->GetBlockHash() != job.tip) {
+    // The same tip after a change back to it is another tip's freeze.
+    if (!tip || tip->GetBlockHash() != job.tip ||
+        job.tip_generation != m_tip_generation.load()) {
         ++m_loser_jobs_stale;
         return true;
     }
@@ -4987,7 +4991,7 @@ void SnowstormHost::RetryLostLoserJob() {
     }
     if (only_held.empty()) return;
     ++m_loser_jobs;
-    if (!PushJob(JobDropLoser{m_tip, std::move(only_held), {}, 0, {}})) {
+    if (!PushJob(JobDropLoser{m_tip, m_tip_generation.load(), std::move(only_held), {}, 0, {}})) {
         ++m_loser_jobs_lost;
         m_loser_job_lost.store(true);
     }
