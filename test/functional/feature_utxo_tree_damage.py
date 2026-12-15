@@ -19,7 +19,8 @@ Each time exactly one of these may happen:
   peer's, the peer accepts a block it mines and it accepts the peer's.
 
 When the node meets the damage while it answers a peer's request for the
-coin set, the request goes unanswered and the peer is not blamed.
+coin set, it stops as anywhere else, and the peer is not blamed; a request
+for a state the node does not hold is no failure and goes unanswered.
 
 It may never run with another tree than the peer's (it would mine a block the
 peer rejects for its state root), and never call a block of the peer invalid
@@ -34,7 +35,7 @@ import shutil
 import struct
 
 from p2p_v2_fast_sync_and_reverse_peel import FastSyncPeer, block_hash_to_v2_id
-from test_framework.messages import msg_getutxoroots
+from test_framework.messages import msg_getutxoroots, msg_getutxoshard
 from test_framework.authproxy import JSONRPCException
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.test_node import FailedToStartError
@@ -513,28 +514,32 @@ class UtxoTreeDamageTest(BitcoinTestFramework):
         # Damage only the coin's leaf record, not interior nodes that also
         # carry its key in a child summary: startup inserts the tip's pending
         # coinbase and loads interior nodes along that path, never leaves, so
-        # the damage is met only when getutxoroots reads every leaf.
+        # the damage is met only when a reply reads the coin's leaf: the
+        # shard that holds it.
         self.flip([place + 36 for place in self.leaf_records(coin)])
         offset = os.path.getsize(self.victim.debug_log_path)
         self.start_node(0)
         asker = self.victim.add_p2p_connection(FastSyncPeer())
-        # The whole coin set of the tip: the node reads every coin's record.
-        asker.send_and_ping(
-            msg_getutxoroots(block_hash_to_v2_id(self.victim.getbestblockhash()))
-        )
-        self.wait_until(
-            lambda: "HandleGetUtxoRoots: utxo tree" in self.log_since(offset)
-        )
-        # No answer, and nothing held against the peer that asked.
-        asker.sync_with_ping()
+        # A state the node does not hold is not a failure: a request for a
+        # block it does not know goes unanswered and the node runs on.
+        asker.send_and_ping(msg_getutxoroots(bytes(32)))
         assert asker.last_utxoroots is None
-        assert asker.is_connected
-        assert_equal(len(self.victim.getpeerinfo()), 1)
         assert_equal(self.victim.getbestblockhash(), self.peer.getbestblockhash())
-        assert not REJECTED.search(self.log_since(offset))
-        self.victim.disconnect_p2ps()
-        self.stop_node(0)
-        self.log.info("  the request went unanswered, the peer was kept, the node ran on")
+        # Every depth-8 shard of the tip, so that the node reads every coin's
+        # leaf: it meets the damage in the coin's shard and stops, naming the
+        # store, as it does wherever it meets it. The peer is not blamed.
+        tip_id = block_hash_to_v2_id(self.victim.getbestblockhash())
+        for prefix in range(256):
+            try:
+                asker.send_without_ping(msg_getutxoshard(tip_id, 8, prefix))
+            except IOError:
+                break  # It has stopped.
+        outcome, said = self.stopped(offset)
+        # The coin's shard was not answered.
+        assert len(asker.utxoshards) < 256, len(asker.utxoshards)
+        assert not REJECTED.search(said)
+        assert "Misbehaving" not in said and "Discouraging" not in said, said
+        self.log.info(f"  answering a peer: {outcome}")
         self.heal()
 
         self.log.info("The file cut short")
