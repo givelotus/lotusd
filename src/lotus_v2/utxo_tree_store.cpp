@@ -339,8 +339,45 @@ private:
     MDBX_txn *m_txn;
 };
 
+struct UtxoTreeStore::Views {
+    std::mutex mutex;
+    // Generations that have ended and still keep their view, oldest first.
+    std::vector<Generation *> ended;
+    // Generations alive whose view a flush let go of.
+    size_t dropped_held{0};
+    // The number the next generation gets.
+    uint64_t next_number{0};
+};
+
+struct UtxoTreeStore::Generation {
+    explicit Generation(std::shared_ptr<Views> views_in)
+        : views(std::move(views_in)), number(views->next_number++) {}
+    ~Generation() {
+        std::lock_guard<std::mutex> lock(views->mutex);
+        std::erase(views->ended, this);
+        if (txn) {
+            mdbx_txn_abort(txn);
+        }
+        if (dropped) {
+            --views->dropped_held;
+        }
+    }
+    Generation(const Generation &) = delete;
+    Generation &operator=(const Generation &) = delete;
+
+    const std::shared_ptr<Views> views;
+    // Generations are numbered in order, one per flush that deletes nodes.
+    const uint64_t number;
+    // The nodes as they were when the generation ended; nullptr while it
+    // lasts, and once it is let go of. Guarded by views->mutex.
+    MDBX_txn *txn{nullptr};
+    bool dropped{false};
+};
+
 UtxoTreeStore::UtxoTreeStore(const std::filesystem::path &dir,
-                             const Hash &chain_id) {
+                             const Hash &chain_id)
+    : m_views(std::make_shared<Views>()),
+      m_generation(std::make_shared<Generation>(m_views)) {
     try {
         Open(dir, chain_id);
     } catch (...) {
@@ -530,9 +567,14 @@ void UtxoTreeStore::Close() noexcept {
         mdbx_txn_abort(txn);
     }
     m_read_txn_pool.clear();
-    if (m_previous_view) {
-        mdbx_txn_abort(m_previous_view);
-        m_previous_view = nullptr;
+    {
+        // A hold may outlive the store: its views end with the environment.
+        std::lock_guard<std::mutex> lock(m_views->mutex);
+        for (Generation *generation : m_views->ended) {
+            mdbx_txn_abort(generation->txn);
+            generation->txn = nullptr;
+        }
+        m_views->ended.clear();
     }
     if (m_env) {
         mdbx_env_close_ex(m_env, false);
@@ -541,20 +583,22 @@ void UtxoTreeStore::Close() noexcept {
 }
 
 MDBX_txn *UtxoTreeStore::AcquireReadTxn() const {
+    MDBX_txn *txn = nullptr;
     {
         std::lock_guard<std::mutex> lock(m_read_txn_mutex);
         if (!m_read_txn_pool.empty()) {
-            MDBX_txn *txn = m_read_txn_pool.back();
+            txn = m_read_txn_pool.back();
             m_read_txn_pool.pop_back();
-            const int rc = mdbx_txn_renew(txn);
-            if (rc == MDBX_SUCCESS) {
-                return txn;
-            }
-            mdbx_txn_abort(txn);
-            ThrowMdbx(rc, "renew read transaction");
         }
     }
-    MDBX_txn *txn = nullptr;
+    if (txn) {
+        const int rc = mdbx_txn_renew(txn);
+        if (rc == MDBX_SUCCESS) {
+            return txn;
+        }
+        mdbx_txn_abort(txn);
+        ThrowMdbx(rc, "renew read transaction");
+    }
     Check(mdbx_txn_begin(m_env, nullptr, MDBX_TXN_RDONLY, &txn),
           "begin read transaction");
     return txn;
@@ -589,13 +633,32 @@ UtxoTreeStore::ReadNode(const Hash &hash) const {
             return record();
         }
     }
-    // A tree from before the last flush may name a node that flush deleted.
-    std::lock_guard<std::mutex> lock(m_previous_view_mutex);
-    if (m_previous_view &&
-        Get(m_previous_view, m_nodes, Val(hash), value, "read node")) {
-        return record();
+    // A tree from before the last flush may name a node that flush deleted,
+    // and a held tree one that an earlier flush deleted. Newest view first.
+    std::lock_guard<std::mutex> lock(m_views->mutex);
+    for (auto it = m_views->ended.rbegin(); it != m_views->ended.rend(); ++it) {
+        if (Get((*it)->txn, m_nodes, Val(hash), value, "read node")) {
+            return record();
+        }
     }
     return std::nullopt;
+}
+
+std::shared_ptr<const void> UtxoTreeStore::Hold() const {
+    struct Held {
+        std::shared_ptr<Generation> generation;
+        std::shared_ptr<Generation> previous;
+    };
+    auto held = std::make_shared<Held>();
+    std::lock_guard<std::mutex> lock(m_views->mutex);
+    held->generation = m_generation;
+    held->previous = m_previous;
+    return held;
+}
+
+bool UtxoTreeStore::DroppedHeldView() const {
+    std::lock_guard<std::mutex> lock(m_views->mutex);
+    return m_views->dropped_held != 0;
 }
 
 std::optional<Hash> UtxoTreeStore::FlushedBlock() const {
@@ -752,21 +815,52 @@ void UtxoTreeStore::Flush::Commit(const Hash &block) {
             ThrowMdbx(rc, "keep the view before the flush");
         }
     }
+    // Publish the fallback before a reader can observe the deletions.
+    // Allocate first so a successful commit cannot lose the previous view
+    // if allocating the next generation fails.
+    Views &views = *m_store.m_views;
+    std::shared_ptr<Generation> next;
+    if (before) {
+        try {
+            std::lock_guard<std::mutex> lock(views.mutex);
+            views.ended.reserve(views.ended.size() + 1);
+            next = std::make_shared<Generation>(m_store.m_views);
+            m_store.m_generation->txn = before;
+            views.ended.push_back(m_store.m_generation.get());
+        } catch (...) {
+            mdbx_txn_abort(before);
+            throw;
+        }
+    }
     // A failed commit has already ended the transaction.
     MDBX_txn *ending = std::exchange(m_txn, nullptr);
     const int rc = mdbx_txn_commit(ending);
     if (rc != MDBX_SUCCESS) {
         if (before) {
+            std::lock_guard<std::mutex> lock(views.mutex);
+            std::erase(views.ended, m_store.m_generation.get());
+            m_store.m_generation->txn = nullptr;
+            --views.next_number;
             mdbx_txn_abort(before);
         }
         ThrowMdbx(rc, "commit flush");
     }
     if (before) {
-        std::lock_guard<std::mutex> lock(m_store.m_previous_view_mutex);
-        if (m_store.m_previous_view) {
-            mdbx_txn_abort(m_store.m_previous_view);
+        // Release the previous generation outside the lock. Its destructor
+        // removes it from the list unless a reader still holds it.
+        std::shared_ptr<Generation> released;
+        std::unique_lock<std::mutex> lock(views.mutex);
+        released = std::exchange(m_store.m_previous,
+                                 std::exchange(m_store.m_generation, next));
+        const uint64_t newest = m_store.m_previous->number;
+        while (newest - views.ended.front()->number > MAX_HELD_VIEWS) {
+            Generation *oldest = views.ended.front();
+            views.ended.erase(views.ended.begin());
+            mdbx_txn_abort(oldest->txn);
+            oldest->txn = nullptr;
+            oldest->dropped = true;
+            ++views.dropped_held;
         }
-        m_store.m_previous_view = before;
     }
 }
 
