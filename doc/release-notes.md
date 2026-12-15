@@ -221,13 +221,20 @@ Lotus:
   `job-not-found`. A share is judged against, and weighs, the share target
   its job was handed out with, so a share in flight when the worker's target
   tightened is still a share; a job's share target is never harder than the
-  network target. A hash is credited once, whichever job or worker sends it
-  (`duplicate-share`), and a share's time may be from its job's time to 60
-  seconds after it (`time-out-of-range` otherwise). `active_workers` and
-  `pool_hashrate` count the workers heard from in the last two minutes. A
-  worker is forgotten two minutes after it was last heard from, keeping its
-  unpaid shares; at most 16,384 workers with ids of at most 128 bytes are
-  kept, and a share never makes a worker. See doc/mining-pool.md.
+  network target. Every job's coinbase names the job and a salt drawn when
+  the node starts, so no two jobs have the same header, before a restart or
+  after, and a hash is credited once (`duplicate-share`). A share's time may
+  be from its job's time to 60 seconds after it (`time-out-of-range`
+  otherwise), and a job's time follows the node's clock, back as well as
+  forward. A job takes 64 shares, and is counted with room for them, so
+  shares never push jobs out of memory; past 64 a share for it is rejected
+  `job-not-found` and the miner asks for a new job. A worker is kept while
+  it has a kept job, keeping its unpaid shares when it is forgotten; at most
+  16,384 workers with ids of at most 128 bytes are kept, and a share never
+  makes a worker. A job asked for without work never takes the place of a
+  worker, or of a job, of a worker with an accepted share: when there is no
+  room the request is answered `code: retry`. `active_workers` and
+  `pool_hashrate` count the workers kept. See doc/mining-pool.md.
 - A WebSocket peer's frames are decoded about one message at a time. Before,
   one read decoded every frame it held, so a peer (even before the version
   handshake) could pack thousands of small compressed frames, each expanding
