@@ -214,19 +214,6 @@ public:
     bool IsLegacy() const { return vBranches.empty(); }
 
     /**
-     * Whether the output carries a token (HAS_TOKEN, flags 0x01). Its nValue
-     * is then a quantity of that token, not native atoms.
-     */
-    bool HasToken() const { return (nFlags & 0x01) != 0; }
-
-    /**
-     * The native atoms of this output, or of the coin it becomes: nValue,
-     * or zero for a token output. Every native total of a transaction or a
-     * block (its value out, fee, inputs) adds this and nothing else.
-     */
-    Amount NativeValue() const { return HasToken() ? Amount::zero() : nValue; }
-
-    /**
      * Whether the output becomes a coin when its transaction confirms. A
      * burn output (IS_BURN, or a legacy unspendable script) does not: its
      * value is destroyed and nothing is stored for it.
@@ -277,14 +264,6 @@ void CheckLegacyTransactionFields(const CMutableTransaction &tx);
  * serialized, so no script can silently drop out of it.
  */
 void CheckV7TransactionFields(const CMutableTransaction &tx);
-
-/**
- * The decode error of a version 7 output amount from 2^63, which no signed
- * amount holds. Every amount is at most MAX_MONEY (C16a), so callers may
- * report it as the range rejection bad-txns-vout-toolarge.
- */
-inline constexpr const char *OUTPUT_AMOUNT_RANGE_ERROR =
-    "output amount above MAX_MONEY";
 
 /**
  * Transaction serialization. The version selects the grammar: 1 or 2 is the
@@ -471,11 +450,9 @@ inline void UnserializeTransaction(TxType &tx, Stream &s) {
             if ((out.flags & 0xf8) || (out.HasState() && out.IsBurn())) {
                 throw std::ios_base::failure("invalid output flags");
             }
-            // CTxOut holds the value as a signed amount, so a value from 2^63
-            // cannot be decoded. Every amount is at most MAX_MONEY = 2^62
-            // (C16a), so such a value is out of range; the error says so.
+            // CTxOut holds the value as a signed amount.
             if (out.value > uint64_t(std::numeric_limits<int64_t>::max())) {
-                throw std::ios_base::failure(OUTPUT_AMOUNT_RANGE_ERROR);
+                throw std::ios_base::failure("invalid output value");
             }
             if (out.HasToken()) {
                 if (has_coinbase) {

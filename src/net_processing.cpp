@@ -4,7 +4,6 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <net/relay_inventory_queue.h>
-#include <net/netsize_gossip.h>
 #include <net/txrelay_index.h>
 #include <net/v2_protocol_handler.h>
 #include <net_processing.h>
@@ -89,8 +88,8 @@
 #include <utility>
 
 /**
- * How long an avalanche proof has to be known before it can unconditionally
- * be relayed.
+ * How long a transaction has to be in the mempool before it can
+ * unconditionally be relayed.
  */
 static constexpr auto UNCONDITIONAL_RELAY_DELAY = 2min;
 /** Most transactions the admission thread takes into one staged batch. */
@@ -98,12 +97,6 @@ static constexpr size_t TX_ADMISSION_MAX_BATCH{256};
 /** How long the idle admission thread waits before checking for shutdown. */
 static constexpr auto TX_ADMISSION_IDLE_WAIT{100ms};
 static constexpr auto MAX_BLOCK_SYNC_DEFERRAL{1s};
-/**
- * How long transaction announcements to a peer that advertises short-id relay
- * wait for its sendinvshort after the handshake. An honest peer sends it at
- * once; this bounds what one that never does can delay.
- */
-static constexpr auto TXRELAY_FEATURES_WAIT{2s};
 /**
  * Headers download timeout.
  * Timeout = base + per_header * (expected number of headers)
@@ -185,13 +178,6 @@ static constexpr DataRequestParameters SHORTID_REQUEST_PARAMS{
     .getdata_interval = 2s,
     .bypass_request_limits_permissions = NetPermissionFlags::Relay,
 };
-/**
- * How long a short-id request to a transaction's only announcer stays valid.
- * The short getdata_interval above only decides when another announcer may be
- * asked; with none, the request waits as long as a getdata for a transaction.
- */
-static constexpr auto SHORTID_SOLE_ANNOUNCER_INTERVAL{
-    node::TX_REQUEST_PARAMS.getdata_interval};
 
 static constexpr DataRequestParameters PROOF_REQUEST_PARAMS{
     .max_peer_request_in_flight = 100,
@@ -258,9 +244,11 @@ static constexpr auto AVG_LOCAL_ADDRESS_BROADCAST_INTERVAL{24h};
 static constexpr auto AVG_ADDRESS_BROADCAST_INTERVAL{30s};
 /** Delay between rotating the peers we relay a particular address to */
 static constexpr auto ROTATE_ADDR_RELAY_DEST_INTERVAL{24h};
-
-/** The number of most recently announced proofs a peer can request. */
-static constexpr unsigned int PROOF_INVENTORY_MAX_RECENT_RELAY = 3500;
+// INVENTORY_MAX_RECENT_RELAY no longer covers UNCONDITIONAL_RELAY_DELAY at
+// the (configurable) maximum announcement rate: at sustained rates above
+// INVENTORY_MAX_RECENT_RELAY / UNCONDITIONAL_RELAY_DELAY per peer, a
+// getdata arriving long after the announcement may get NOTFOUND. Peers that
+// negotiate short-id announcements fetch through getshorttx instead.
 
 /**
  * Average delay between feefilter broadcasts
@@ -423,14 +411,6 @@ struct Peer {
      * sendinvshort that we also support: we may use them towards it.
      */
     std::atomic<uint64_t> m_txrelay_features{0};
-    /**
-     * Until when (relay tick clock) transaction announcements to this peer
-     * wait for its sendinvshort, or zero when none is awaited. The peer sends
-     * it in answer to our verack, so it is behind the handshake by a message:
-     * what is announced in between would go out as full inventory to a peer
-     * about to ask for short ids.
-     */
-    std::atomic<std::chrono::microseconds> m_txrelay_features_wait_until{0us};
     /** Whether the Snowstorm host has been told about this peer */
     std::atomic<bool> m_snowstorm_announced{false};
     /** What this peer last said in ssstate */
@@ -470,6 +450,11 @@ struct Peer {
             m_bloom_filter PT_GUARDED_BY(m_bloom_filter_mutex)
                 GUARDED_BY(m_bloom_filter_mutex){nullptr};
 
+        /** A rolling bloom filter of all announced tx CInvs to this peer. */
+        CRollingBloomFilter m_recently_announced_invs GUARDED_BY(
+            NetEventsInterface::g_msgproc_mutex){INVENTORY_MAX_RECENT_RELAY,
+                                                 0.000001};
+
         mutable RecursiveMutex m_tx_inventory_mutex;
         /**
          * A filter of all the txids that the peer has announced to us or we
@@ -489,6 +474,8 @@ struct Peer {
          * See BIP35.
          */
         bool m_send_mempool GUARDED_BY(m_tx_inventory_mutex){false};
+        /** The last time a BIP35 `mempool` request was serviced. */
+        std::atomic<std::chrono::seconds> m_last_mempool_req{0s};
         /**
          * Whether transactions may be queued for announcement to this peer.
          * Set by the first SendMessages after the version handshake, so
@@ -502,12 +489,6 @@ struct Peer {
          */
         std::chrono::microseconds
             m_next_tx_tick GUARDED_BY(m_tx_inventory_mutex){0};
-        /**
-         * The mempool sequence num at which we sent the last `inv` message to
-         * this peer. Can relay txs with lower sequence numbers than this (see
-         * CTxMempool::info_for_relay).
-         */
-        uint64_t m_last_inv_sequence GUARDED_BY(m_tx_inventory_mutex){1};
 
         /**
          * Minimum fee rate with which to filter transaction announcements to
@@ -550,21 +531,10 @@ struct Peer {
             GUARDED_BY(m_proof_inventory_mutex){10000, 0.000001};
         /**
          * A rolling bloom filter of all announced Proofs CInvs to this peer.
-         * Allocated when the first proof is announced to the peer, so peers
-         * that are never sent a proof do not pay for it.
          */
-        std::unique_ptr<CRollingBloomFilter> m_recently_announced_proofs
-            GUARDED_BY(NetEventsInterface::g_msgproc_mutex);
-
-        void AddRecentlyAnnouncedProof(const avalanche::ProofId &proofid)
-            EXCLUSIVE_LOCKS_REQUIRED(NetEventsInterface::g_msgproc_mutex) {
-            if (!m_recently_announced_proofs) {
-                m_recently_announced_proofs =
-                    std::make_unique<CRollingBloomFilter>(
-                        PROOF_INVENTORY_MAX_RECENT_RELAY, 0.000001);
-            }
-            m_recently_announced_proofs->insert(proofid);
-        }
+        CRollingBloomFilter m_recently_announced_proofs GUARDED_BY(
+            NetEventsInterface::g_msgproc_mutex){INVENTORY_MAX_RECENT_RELAY,
+                                                 0.000001};
         std::chrono::microseconds m_next_inv_send_time{0};
 
         /**
@@ -734,6 +704,15 @@ struct Peer {
      * nonzero, the peer's other messages wait (m_tx_admission_held_msg), so
      * they are handled after its transactions, as with serial admission.
      */
+    /**
+     * The last transactions this node refused from the peer, by reject key
+     * (node::TxRejectKey), to tell a peer that sends one of them again.
+     */
+    std::array<uint256, 16> m_refused_txs GUARDED_BY(
+        NetEventsInterface::g_msgproc_mutex){};
+    size_t m_refused_txs_next GUARDED_BY(NetEventsInterface::g_msgproc_mutex){
+        0};
+
     size_t m_tx_admission_pending
         GUARDED_BY(NetEventsInterface::g_msgproc_mutex){0};
     /** A non-transaction message read while transactions were pending. */
@@ -998,15 +977,6 @@ public:
     lotus::v2::net::V2PeerProtocolHandler *GetV2ProtocolHandler() override {
         return &m_v2_protocol_handler;
     }
-    void FilterFetchableTxs(NodeId peer_id,
-                            std::vector<CTransactionRef> &txs) const override
-        EXCLUSIVE_LOCKS_REQUIRED(!m_peer_mutex);
-    /**
-     * The mempool sequence below which peer_id may fetch transactions
-     * (0, nothing, without transaction relay)
-     */
-    uint64_t FetchableSequence(NodeId peer_id) const
-        EXCLUSIVE_LOCKS_REQUIRED(!m_peer_mutex);
     void MarkPeerKnownTx(NodeId peer_id, const TxId &txid) override
         EXCLUSIVE_LOCKS_REQUIRED(!m_peer_mutex);
     void MarkPeerKnownTxBatch(NodeId peer_id,
@@ -1983,9 +1953,12 @@ private:
      * Determine whether or not a peer can request a transaction, and return it
      * (or nullptr if not found or not allowed).
      */
-    CTransactionRef FindTxForGetData(const Peer &peer, const TxId &txid)
+    CTransactionRef FindTxForGetData(const Peer &peer, const TxId &txid,
+                                     const std::chrono::seconds mempool_req,
+                                     const std::chrono::seconds now)
         LOCKS_EXCLUDED(cs_main)
-            EXCLUSIVE_LOCKS_REQUIRED(!m_most_recent_block_mutex);
+            EXCLUSIVE_LOCKS_REQUIRED(!m_most_recent_block_mutex,
+                                     NetEventsInterface::g_msgproc_mutex);
 
     void ProcessGetData(const Config &config, CNode &pfrom, Peer &peer,
                         const std::atomic<bool> &interruptMsgProc)
@@ -2787,11 +2760,6 @@ void PeerManagerImpl::AddShortIdAnnouncement(
         preferred, bypass_limits);
     m_shortid_request.ReceivedInv(node.GetId(), request_key, preferred,
                                   request_time);
-    // Another announcer now exists: a request made to the only announcer
-    // waits for its answer at most the short interval from here.
-    m_shortid_request.CapRequestExpiry(
-        request_key, node.GetId(),
-        current_time + SHORTID_REQUEST_PARAMS.getdata_interval);
 }
 
 void PeerManagerImpl::AddProofAnnouncement(
@@ -2826,6 +2794,7 @@ void PeerManagerImpl::UpdateLastBlockAnnounceTime(NodeId node,
 void PeerManagerImpl::InitializeNode(const Config &config, CNode &node,
                                      ServiceFlags our_services) {
     NodeId nodeid = node.GetId();
+    if (auto *snowstorm{node::GetSnowstorm()}) snowstorm->OnPeerGone(nodeid);
     m_v2_protocol_handler.RemovePeer(nodeid);
     {
         LOCK(cs_main); // For m_node_states
@@ -3070,8 +3039,6 @@ void PeerManagerImpl::MaybeSendSnowstormState(CNode &node, Peer &peer) {
 
 void PeerManagerImpl::FinalizeNode(const Config &config, const CNode &node) {
     NodeId nodeid = node.GetId();
-    if (auto *snowstorm{node::GetSnowstorm()}) snowstorm->OnPeerGone(nodeid);
-    if (auto *gossip{netsize::GetGossip()}) gossip->RemovePeer(nodeid);
     m_v2_protocol_handler.RemovePeer(nodeid);
     {
         LOCK(cs_main);
@@ -3211,9 +3178,6 @@ bool PeerManagerImpl::GetNodeStateStats(NodeId nodeid,
         stats.m_relay_txs = WITH_LOCK(tx_relay->m_bloom_filter_mutex,
                                       return tx_relay->m_relay_txs);
         stats.m_fee_filter_received = tx_relay->m_fee_filter_received.load();
-        LOCK(tx_relay->m_tx_inventory_mutex);
-        stats.m_last_inv_seq = tx_relay->m_last_inv_sequence;
-        stats.m_inv_to_send = tx_relay->m_tx_inventory_to_send.Size();
     } else {
         stats.m_relay_txs = false;
         stats.m_fee_filter_received = Amount::zero();
@@ -3467,17 +3431,8 @@ PeerManagerImpl::PeerManagerImpl(CConnman &connman, AddrMan &addrman,
         m_tx_admission_queue = std::make_unique<node::TxAdmissionQueue>(
             node::TxAdmissionQueue::Limits{});
         m_tx_admission_running = true;
-        m_tx_admission_thread =
-            std::thread(&util::TraceThread, "txadmit", [this] {
-                try {
-                    ThreadTxAdmission();
-                } catch (const V2StateCacheError &failure) {
-                    // Admission met a failure of the tree store: the node
-                    // stops, and admits nothing more.
-                    StopOnTreeStoreFailure(m_chainman.GetNotifications(),
-                                           failure);
-                }
-            });
+        m_tx_admission_thread = std::thread(&util::TraceThread, "txadmit",
+                                            [this] { ThreadTxAdmission(); });
     }
 }
 
@@ -3785,7 +3740,6 @@ void PeerManagerImpl::BlockConnected(
     if (role == ChainstateRole::BACKGROUND) {
         return;
     }
-    m_v2_protocol_handler.NoteBlockConnected(pindex->GetBlockHash());
     LOCK(m_tx_download_mutex);
     m_txdownloadman.BlockConnected(pblock);
 }
@@ -3909,17 +3863,6 @@ void PeerManagerImpl::UpdatedBlockTip(const CBlockIndex *pindexNew,
     // Don't relay inventory during initial block download.
     if (fInitialDownload) {
         return;
-    }
-
-    // The network-size window follows the tip. At the front: no better
-    // header known, so this block is new to the network as well (a header
-    // that arrived since makes it look behind, which only costs a block).
-    if (auto *gossip{netsize::GetGossip()}) {
-        const bool at_front{WITH_LOCK(::cs_main, {
-            const CBlockIndex *best{m_chainman.m_best_header};
-            return !best || best->nChainWork <= pindexNew->nChainWork;
-        })};
-        gossip->OnTip(*pindexNew, at_front);
     }
 
     // A new tip is a new short-id epoch (new key).
@@ -4228,37 +4171,9 @@ uint64_t PeerManagerImpl::ShortIdFor(const Peer &peer, const TxId &txid,
     return m_txrelay_index.ShortId(epoch, txid);
 }
 
-uint64_t PeerManagerImpl::FetchableSequence(NodeId peer_id) const {
-    const PeerRef peer = GetPeerRef(peer_id);
-    if (!peer) {
-        return 0;
-    }
-    const auto *tx_relay = peer->GetTxRelay();
-    if (!tx_relay) {
-        return 0;
-    }
-    return WITH_LOCK(tx_relay->m_tx_inventory_mutex,
-                     return tx_relay->m_last_inv_sequence);
-}
-
-void PeerManagerImpl::FilterFetchableTxs(
-    NodeId peer_id, std::vector<CTransactionRef> &txs) const {
-    const uint64_t fetchable{FetchableSequence(peer_id)};
-    RCULock lock;
-    std::erase_if(txs, [&](const CTransactionRef &tx) {
-        bool may_fetch{false};
-        m_mempool.withEntry(tx->GetId(), [&](const CTxMemPoolEntry &entry) {
-            may_fetch = entry.GetSequence() < fetchable;
-        });
-        return !may_fetch;
-    });
-}
-
 std::vector<CTransactionRef> PeerManagerImpl::ResolveRelayShortIds(
     NodeId peer_id, const uint256 &context_id,
     const std::vector<uint64_t> &short_ids) const {
-    // Only what this peer could fetch by getdata (see FilterFetchableTxs).
-    const uint64_t fetchable{FetchableSequence(peer_id)};
     std::vector<TxId> txids;
     txids.reserve(short_ids.size());
     for (const uint64_t short_id : short_ids) {
@@ -4270,9 +4185,7 @@ std::vector<CTransactionRef> PeerManagerImpl::ResolveRelayShortIds(
         RCULock lock;
         for (const TxId &txid : txids) {
             m_mempool.withEntry(txid, [&](const CTxMemPoolEntry &entry) {
-                if (entry.GetSequence() < fetchable) {
-                    txs.push_back(entry.GetSharedTx());
-                }
+                txs.push_back(entry.GetSharedTx());
             });
         }
     }
@@ -4315,13 +4228,12 @@ std::vector<CTransactionRef> PeerManagerImpl::FilterRequestedShortTxResponse(
     selected.reserve(txs.size());
     // A wire response is bounded to 4096 bodies by the handler. Lookup is
     // O(log(requests)) per body; no growing request/window scan or copy.
-    // A body this peer was asked for is taken whether or not its request
-    // has expired: expiry only lets another announcer be asked.
     LOCK(m_shortid_request_mutex);
+    const auto now{GetTime<std::chrono::microseconds>()};
     for (const auto &tx : txs) {
         const auto short_id{m_txrelay_index.ShortId(*epoch, tx->GetId())};
-        if (m_shortid_request.WasRequested(
-                peer_id, txrelay::ShortIdRequestKey(epoch_id, short_id))) {
+        if (m_shortid_request.IsRequested(
+                peer_id, txrelay::ShortIdRequestKey(epoch_id, short_id), now)) {
             selected.push_back(tx);
         }
     }
@@ -5082,34 +4994,48 @@ void PeerManagerImpl::ProcessGetBlockData(const Config &config, CNode &pfrom,
     }
 }
 
-CTransactionRef PeerManagerImpl::FindTxForGetData(const Peer &peer,
-                                                  const TxId &txid) {
-    // If a tx was in the mempool prior to the last INV for this peer, permit
-    // the request.
-    const auto *tx_relay = Assume(peer.GetTxRelay());
-    auto txinfo = m_mempool.info_for_relay(
-        txid, WITH_LOCK(tx_relay->m_tx_inventory_mutex,
-                        return tx_relay->m_last_inv_sequence));
+CTransactionRef
+PeerManagerImpl::FindTxForGetData(const Peer &peer, const TxId &txid,
+                                  const std::chrono::seconds mempool_req,
+                                  const std::chrono::seconds now) {
+    auto txinfo = m_mempool.info(txid);
     if (txinfo.tx) {
-        return std::move(txinfo.tx);
+        // If a TX could have been INVed in reply to a MEMPOOL request,
+        // or is older than UNCONDITIONAL_RELAY_DELAY, permit the request
+        // unconditionally.
+        if ((mempool_req.count() && txinfo.m_time <= mempool_req) ||
+            txinfo.m_time <= now - UNCONDITIONAL_RELAY_DELAY) {
+            return std::move(txinfo.tx);
+        }
     }
 
-    // Or it might be from the most recent block
     {
-        LOCK(m_most_recent_block_mutex);
-        if (m_most_recent_block_txs == nullptr &&
-            m_most_recent_block != nullptr) {
-            auto most_recent_block_txs =
-                std::make_unique<std::map<TxId, CTransactionRef>>();
-            for (const auto &tx : m_most_recent_block->vtx) {
-                most_recent_block_txs->emplace(tx->GetId(), tx);
-            }
-            m_most_recent_block_txs = std::move(most_recent_block_txs);
+        LOCK(cs_main);
+
+        // Otherwise, the transaction might have been announced recently.
+        bool recent =
+            Assume(peer.GetTxRelay())->m_recently_announced_invs.contains(txid);
+        if (recent && txinfo.tx) {
+            return std::move(txinfo.tx);
         }
-        if (m_most_recent_block_txs != nullptr) {
-            auto it = m_most_recent_block_txs->find(txid);
-            if (it != m_most_recent_block_txs->end()) {
-                return it->second;
+
+        // Or it might be from the most recent block
+        {
+            LOCK(m_most_recent_block_mutex);
+            if (m_most_recent_block_txs == nullptr &&
+                m_most_recent_block != nullptr) {
+                auto most_recent_block_txs =
+                    std::make_unique<std::map<TxId, CTransactionRef>>();
+                for (const auto &tx : m_most_recent_block->vtx) {
+                    most_recent_block_txs->emplace(tx->GetId(), tx);
+                }
+                m_most_recent_block_txs = std::move(most_recent_block_txs);
+            }
+            if (m_most_recent_block_txs != nullptr) {
+                auto it = m_most_recent_block_txs->find(txid);
+                if (it != m_most_recent_block_txs->end()) {
+                    return it->second;
+                }
             }
         }
     }
@@ -5156,8 +5082,7 @@ PeerManagerImpl::FindProofForGetData(const Peer &peer,
     }
 
     // Otherwise, the proofs must have been announced recently.
-    if (peer.m_proof_relay->m_recently_announced_proofs &&
-        peer.m_proof_relay->m_recently_announced_proofs->contains(proofid)) {
+    if (peer.m_proof_relay->m_recently_announced_proofs.contains(proofid)) {
         return proof;
     }
 
@@ -5175,6 +5100,10 @@ void PeerManagerImpl::ProcessGetData(
     std::vector<CInv> vNotFound;
 
     const auto now{GetTime<std::chrono::seconds>()};
+    // Get last mempool request time
+    const auto mempool_req = tx_relay != nullptr
+                                 ? tx_relay->m_last_mempool_req.load()
+                                 : std::chrono::seconds::min();
 
     // Process as many TX or AVA_PROOF items from the front of the getdata
     // queue as possible, since they're common and it's efficient to batch
@@ -5220,10 +5149,39 @@ void PeerManagerImpl::ProcessGetData(
             }
 
             const TxId txid(inv.hash);
-            CTransactionRef tx = FindTxForGetData(peer, txid);
+            CTransactionRef tx = FindTxForGetData(peer, txid, mempool_req, now);
             if (tx) {
                 MakeAndPushMessage(pfrom, NetMsgType::TX, *tx);
                 m_mempool.RemoveUnbroadcastTx(txid);
+                // As we're going to send tx, make sure its unconfirmed parents
+                // are made requestable.
+                std::vector<TxId> parent_ids_to_add;
+                {
+                    LOCK(m_mempool.cs);
+                    auto tx_iter = m_mempool.GetIter(tx->GetId());
+                    if (tx_iter) {
+                        auto &pentry = *tx_iter;
+                        const CTxMemPoolEntry::Parents &parents =
+                            (*pentry)->GetMemPoolParentsConst();
+                        parent_ids_to_add.reserve(parents.size());
+                        for (const auto &parent : parents) {
+                            if (parent.get()->GetTime() >
+                                now - UNCONDITIONAL_RELAY_DELAY) {
+                                parent_ids_to_add.push_back(
+                                    parent.get()->GetTx().GetId());
+                            }
+                        }
+                    }
+                }
+                for (const TxId &parent_txid : parent_ids_to_add) {
+                    // Relaying a transaction with a recent but unconfirmed
+                    // parent.
+                    if (WITH_LOCK(tx_relay->m_tx_inventory_mutex,
+                                  return !tx_relay->m_tx_inventory_known_filter
+                                              .contains(parent_txid))) {
+                        tx_relay->m_recently_announced_invs.insert(parent_txid);
+                    }
+                }
             } else {
                 vNotFound.push_back(inv);
             }
@@ -5881,6 +5839,11 @@ PeerManagerImpl::ProcessInvalidTx(NodeId nodeid, const CTransactionRef &ptx,
         return std::nullopt;
     }
 
+    if (peer && first_time_failure) {
+        peer->m_refused_txs[peer->m_refused_txs_next++ %
+                            peer->m_refused_txs.size()] =
+            node::TxRejectKey(*ptx);
+    }
     const auto &[add_extra_compact_tx, unique_parents, package_to_validate] =
         m_txdownloadman.MempoolRejectedTx(ptx, state, nodeid,
                                           first_time_failure);
@@ -5960,12 +5923,17 @@ bool PeerManagerImpl::PrepareTxAdmission(CNode &pfrom,
     // Whichever way it came, it answers this peer's announcements of its short
     // id. Other peers' stay registered until the transaction is accepted: this
     // copy may never get a verdict, or may fail where another would not.
+    const auto now{GetTime<std::chrono::microseconds>()};
+    bool solicited{
+        m_txdownloadman.GetTxRequestRef().IsRequested(pfrom.GetId(), txid, now)};
     {
         LOCK(m_shortid_request_mutex);
         ForEachRelayEpoch([&](const txrelay::EpochKey &epoch)
                               EXCLUSIVE_LOCKS_REQUIRED(m_shortid_request_mutex) {
             const uint256 key{txrelay::ShortIdRequestKey(
                 epoch.epoch_id, m_txrelay_index.ShortId(epoch, txid))};
+            solicited |=
+                m_shortid_request.IsRequested(pfrom.GetId(), key, now);
             m_shortid_request.ReceivedResponse(pfrom.GetId(), key);
         });
     }
@@ -5981,12 +5949,17 @@ bool PeerManagerImpl::PrepareTxAdmission(CNode &pfrom,
         }
     }
     if (!should_validate) {
-        // Already known: in the mempool, an orphan, recently confirmed, or
-        // refused since the tip last changed (the reject filters are reset
-        // then, so a block that makes it valid lets it in again). Dropped
-        // before validation, a copy sent again costs a lookup, and its sender
-        // is not punished: an honest peer sends one too, answering a request
-        // that timed out or another peer's copy cleared.
+        // A peer sends a transaction once, or when asked. One that sends
+        // again, unasked, the bytes this node refused from it is not
+        // relaying. A peer the operator trusted to force relay is left to
+        // the handling of that permission below.
+        if (const PeerRef peer{GetPeerRef(pfrom.GetId())};
+            peer && !solicited && !m_mempool.exists(txid) &&
+            !pfrom.HasPermission(NetPermissionFlags::ForceRelay) &&
+            std::find(peer->m_refused_txs.begin(), peer->m_refused_txs.end(),
+                      node::TxRejectKey(tx)) != peer->m_refused_txs.end()) {
+            Misbehaving(*peer, "refused transaction sent again");
+        }
         if (pfrom.HasPermission(NetPermissionFlags::ForceRelay)) {
             // Always relay transactions received from peers with
             // forcerelay permission, even if they were already in the
@@ -6455,15 +6428,6 @@ void PeerManagerImpl::ProcessGetCFCheckPt(CNode &node, Peer &peer,
 
     MakeAndPushMessage(node, NetMsgType::CFCHECKPT, filter_type_ser,
                        stop_index->GetBlockHash(), headers);
-}
-
-/**
- * A peer whose network-size claims are heard and that is sent ours: a
- * full-relay peer that advertised NODE_NETWORK_SIZE. The one rule for both.
- */
-static bool IsNetsizePeer(const CNode &node, const Peer &peer) {
-    return (peer.m_their_services & NODE_NETWORK_SIZE) &&
-           !node.IsBlockOnlyConn() && !node.IsFeelerConn();
 }
 
 bool IsAvalancheMessageType(const std::string &msg_type) {
@@ -7320,11 +7284,6 @@ void PeerManagerImpl::ProcessMessage(
             MakeAndPushMessage(pfrom, NetMsgType::SENDINVSHORT,
                                txrelay::SENDINVSHORT_VERSION,
                                OurTxRelayFeatures());
-            // A peer with this service bit answers our verack with its own
-            // sendinvshort. One that never does is announced to the stock
-            // way once the wait is over.
-            peer->m_txrelay_features_wait_until =
-                RelayTickNow() + TXRELAY_FEATURES_WAIT;
         }
 
         if (m_avalanche) {
@@ -7336,7 +7295,7 @@ void PeerManagerImpl::ProcessMessage(
                     // Add our proof id to the list or the recently announced
                     // proof INVs to this peer. This is used for filtering which
                     // INV can be requested for download.
-                    peer->m_proof_relay->AddRecentlyAnnouncedProof(
+                    peer->m_proof_relay->m_recently_announced_proofs.insert(
                         localProof->getId());
                 }
             }
@@ -7374,11 +7333,6 @@ void PeerManagerImpl::ProcessMessage(
                                                   pfrom.MetricTransport()));
         }
         pfrom.fSuccessfullyConnected = true;
-        // Network-size claims, to full-relay peers that understand them
-        if (auto *gossip{netsize::GetGossip()};
-            gossip && IsNetsizePeer(pfrom, *peer)) {
-            gossip->AddPeer(pfrom.GetId(), pfrom.IsInboundConn());
-        }
         return;
     }
 
@@ -7407,26 +7361,6 @@ void PeerManagerImpl::ProcessMessage(
         }
         if (auto reason{snowstorm->OnMessage(pfrom.GetId(), msg_type, vRecv)}) {
             Misbehaving(*peer, *reason);
-        }
-        return;
-    }
-    if (msg_type == NetMsgType::NETSIZE) {
-        auto *gossip{netsize::GetGossip()};
-        if (!gossip) return;
-        // From a peer that didn't advertise the service: ignored, as an
-        // invshort from a peer that didn't negotiate it is (the gossip, which
-        // added only the peers this rule admits, ignores it too).
-        if (!IsNetsizePeer(pfrom, *peer)) {
-            LogDebug(BCLog::NET, "unexpected netsize from peer=%d\n",
-                     pfrom.GetId());
-            return;
-        }
-        netsize::Claim claim;
-        vRecv >> claim;
-        if (gossip->OnClaim(pfrom.GetId(), claim) ==
-            netsize::ClaimResult::BAD_PROOF) {
-            Misbehaving(*peer, node::MisbehaviorReason::NETSIZE,
-                        "netsize claim with a bad proof");
         }
         return;
     }
@@ -7591,7 +7525,6 @@ void PeerManagerImpl::ProcessMessage(
             peer->GetTxRelay() && !pfrom.IsBlockOnlyConn()
                 ? flags & OurTxRelayFeatures()
                 : 0;
-        peer->m_txrelay_features_wait_until = 0us;
         MaybeAnnounceSnowstormPeer(pfrom, *peer);
         // Local opt-in, compact-block negotiation and permissions cannot prove
         // that the remote peer understands our private block/transaction wire.
@@ -8206,7 +8139,6 @@ void PeerManagerImpl::ProcessMessage(
             return;
         }
 
-        const uint64_t message_bytes{vRecv.size()};
         CBlockHeaderAndShortTxIDs cmpctblock;
         try {
             vRecv >> cmpctblock;
@@ -8218,9 +8150,6 @@ void PeerManagerImpl::ProcessMessage(
 
         bool received_new_header = false;
         const auto blockhash = cmpctblock.header.GetHash();
-        m_v2_protocol_handler.NoteBlockRelayPart(
-            blockhash, lotus::v2::net::BlockRelayTracker::Part::COMPACT,
-            message_bytes);
 
         {
             LOCK(cs_main);
@@ -8423,8 +8352,6 @@ void PeerManagerImpl::ProcessMessage(
                         // We will try to round-trip any compact blocks we get
                         // on failure, as long as it's first...
                         req.blockhash = pindex->GetBlockHash();
-                        m_v2_protocol_handler.NoteBlockRelayMissing(
-                            req.blockhash, req.indices.size());
                         MakeAndPushMessage(pfrom, NetMsgType::GETBLOCKTXN, req);
                     } else if (pfrom.m_bip152_highbandwidth_to &&
                                (!pfrom.IsInboundConn() ||
@@ -8438,8 +8365,6 @@ void PeerManagerImpl::ProcessMessage(
                         // - it's not the final parallel download slot (which we
                         // may reserve for first outbound)
                         req.blockhash = pindex->GetBlockHash();
-                        m_v2_protocol_handler.NoteBlockRelayMissing(
-                            req.blockhash, req.indices.size());
                         MakeAndPushMessage(pfrom, NetMsgType::GETBLOCKTXN, req);
                     } else {
                         // Give up for this peer and wait for other peer(s)
@@ -8540,12 +8465,8 @@ void PeerManagerImpl::ProcessMessage(
             return;
         }
 
-        const uint64_t message_bytes{vRecv.size()};
         BlockTransactions resp;
         vRecv >> resp;
-        m_v2_protocol_handler.NoteBlockRelayPart(
-            resp.blockhash, lotus::v2::net::BlockRelayTracker::Part::TXNS,
-            message_bytes);
 
         return ProcessCompactBlockTxns(config, pfrom, *peer, resp);
     }
@@ -8610,12 +8531,8 @@ void PeerManagerImpl::ProcessMessage(
             return;
         }
 
-        const uint64_t message_bytes{vRecv.size()};
         std::shared_ptr<CBlock> pblock = std::make_shared<CBlock>();
         vRecv >> *pblock;
-        m_v2_protocol_handler.NoteBlockRelayPart(
-            pblock->GetHash(), lotus::v2::net::BlockRelayTracker::Part::FULL,
-            message_bytes);
 
         LogEvent(BCLog::NET, "peer_block_received",
                  "received block {block_hash} peer={peer_id}")
@@ -9377,11 +9294,6 @@ void PeerManagerImpl::ProcessMessage(
                     logVoteUpdate(u, "tx", txid);
                 }
 
-                // Conflicting txs moved into the mempool below. Their orphan
-                // children are reconsidered once the locks are released, as
-                // for any transaction entering the mempool.
-                std::vector<CTransactionRef> entered_mempool;
-
                 switch (status) {
                     case avalanche::VoteStatus::Invalid: // Fallthrough
                     case avalanche::VoteStatus::Rejected: {
@@ -9425,10 +9337,7 @@ void PeerManagerImpl::ProcessMessage(
                                 // they can be re-downloaded if needed.
                                 auto result = m_chainman.ProcessTransaction(
                                     conflictingTxs[0]);
-                                if (result.m_state.IsValid()) {
-                                    entered_mempool.push_back(
-                                        conflictingTxs[0]);
-                                } else {
+                                if (!result.m_state.IsValid()) {
                                     LogDebug(
                                         BCLog::AVALANCHE,
                                         "Attempting to pull a now invalid "
@@ -9506,7 +9415,6 @@ void PeerManagerImpl::ProcessMessage(
                                              result.m_state.ToString());
                                     break;
                                 }
-                                entered_mempool.push_back(tx);
 
                                 m_mempool.withConflicting(
                                     [&txid, &mempool_conflicting_txs](
@@ -9630,13 +9538,6 @@ void PeerManagerImpl::ProcessMessage(
                         break;
                     }
                 }
-
-                if (!entered_mempool.empty()) {
-                    LOCK(m_tx_download_mutex);
-                    for (const CTransactionRef &entered : entered_mempool) {
-                        m_txdownloadman.MempoolAcceptedTx(entered);
-                    }
-                }
             }
         }
 
@@ -9666,9 +9567,7 @@ void PeerManagerImpl::ProcessMessage(
     }
 
     if (msg_type == NetMsgType::AVABATCH) {
-        // A mempool batch is Avalanche deciding transactions, which
-        // Snowstorm does on a node that runs it.
-        if (!m_avalanche || node::SnowstormDecidesTransactions(gArgs)) {
+        if (!m_avalanche) {
             return;
         }
         avalanche::MempoolBatchAnnouncement announcement;
@@ -9738,9 +9637,7 @@ void PeerManagerImpl::ProcessMessage(
     }
 
     if (msg_type == NetMsgType::AVABATCH) {
-        // A mempool batch is Avalanche deciding transactions, which
-        // Snowstorm does on a node that runs it.
-        if (!m_avalanche || node::SnowstormDecidesTransactions(gArgs)) {
+        if (!m_avalanche) {
             return;
         }
         avalanche::MempoolBatchAnnouncement announcement;
@@ -10797,7 +10694,7 @@ bool PeerManagerImpl::ProcessMessages(const Config &config, CNode *pfrom,
     } catch (const V2StateCacheError &e) {
         // This node's own storage failed while it handled the message. The
         // peer is not at fault, and the node cannot go on validating.
-        StopOnTreeStoreFailure(m_chainman.GetNotifications(), e);
+        m_chainman.GetNotifications().fatalError(e.what());
     } catch (const std::exception &e) {
         LogDebug(BCLog::NET, "%s(%s, %u bytes): Exception '%s' (%s) caught\n",
                  __func__, SanitizeString(msg.m_type), msg.m_message_size,
@@ -11768,7 +11665,8 @@ bool PeerManagerImpl::SendMessages(const Config &config, CNode *pto) {
                     peer->m_proof_relay->m_proof_inventory_known_filter.insert(
                         proofid);
                     addInvAndMaybeFlush(MSG_AVA_PROOF, proofid);
-                    peer->m_proof_relay->AddRecentlyAnnouncedProof(proofid);
+                    peer->m_proof_relay->m_recently_announced_proofs.insert(
+                        proofid);
                 }
             }
         }
@@ -11806,15 +11704,7 @@ bool PeerManagerImpl::SendMessages(const Config &config, CNode *pto) {
                 tx_relay->m_next_tx_tick =
                     NextRelayTick(tick_now, m_opts.txrelay_tick);
             }
-            // Nothing is announced before the peer has said how it takes
-            // announcements (see m_txrelay_features_wait_until). What is
-            // queued meanwhile stays queued, and the tick comes back for it.
-            const auto features_wait{
-                peer->m_txrelay_features_wait_until.load()};
-            const bool awaiting_features =
-                features_wait != 0us && tick_now < features_wait;
-            const bool fSendTrickle =
-                tick_now >= tx_relay->m_next_tx_tick && !awaiting_features;
+            const bool fSendTrickle = tick_now >= tx_relay->m_next_tx_tick;
             if (fSendTrickle) {
                 tx_relay->m_next_tx_tick =
                     NextRelayTick(tick_now, m_opts.txrelay_tick);
@@ -11852,8 +11742,13 @@ bool PeerManagerImpl::SendMessages(const Config &config, CNode *pto) {
                         continue;
                     }
                     tx_relay->m_tx_inventory_known_filter.insert(txid);
+                    // Responses to MEMPOOL requests bypass the
+                    // m_recently_announced_invs filter.
                     addInvAndMaybeFlush(MSG_TX, txid);
                 }
+                tx_relay->m_last_mempool_req =
+                    std::chrono::duration_cast<std::chrono::seconds>(
+                        current_time);
             }
 
             // Determine transactions to relay
@@ -11957,6 +11852,7 @@ bool PeerManagerImpl::SendMessages(const Config &config, CNode *pto) {
                                 *txinfo.tx)) {
                             continue;
                         }
+                        tx_relay->m_recently_announced_invs.insert(txid);
                         vRelayTxs.emplace_back(txid, std::move(txinfo.tx));
                         ++nRelayedTransactions;
                         tx_relay->m_avalanche_stalled_txids.erase(txid);
@@ -12010,11 +11906,6 @@ bool PeerManagerImpl::SendMessages(const Config &config, CNode *pto) {
                             size_t(node::TxRelayKind::FULL), vRelayTxs.size());
                     }
                 }
-
-                // Ensure we'll respond to GETDATA requests for anything we've
-                // just announced
-                LOCK(m_mempool.cs);
-                tx_relay->m_last_inv_sequence = m_mempool.GetSequence();
             }
             if (!tx_relay->m_tx_inventory_to_send.Empty()) {
                 // Left over (rate cap, or not yet this peer's tick): come
@@ -12273,7 +12164,6 @@ bool PeerManagerImpl::SendMessages(const Config &config, CNode *pto) {
     std::vector<std::pair<txrelay::EpochKey, std::vector<uint64_t>>> short_requests;
     {
         LOCK(m_shortid_request_mutex);
-        std::vector<NodeId> announcers;
         for (const uint256 &key : m_shortid_request.GetRequestable(
                  pto->GetId(), current_time, nullptr)) {
             std::optional<uint64_t> short_id;
@@ -12306,14 +12196,9 @@ bool PeerManagerImpl::SendMessages(const Config &config, CNode *pto) {
                                                std::vector<uint64_t>{});
             }
             group->second.push_back(*short_id);
-            // The short interval when another announcer can be asked.
-            announcers.clear();
-            m_shortid_request.GetCandidatePeers(key, announcers);
             m_shortid_request.RequestedData(
                 pto->GetId(), key,
-                current_time + (announcers.size() > 1
-                                    ? SHORTID_REQUEST_PARAMS.getdata_interval
-                                    : SHORTID_SOLE_ANNOUNCER_INTERVAL));
+                current_time + SHORTID_REQUEST_PARAMS.getdata_interval);
         }
 
     }

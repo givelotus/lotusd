@@ -5,15 +5,11 @@
 #ifndef CHRONIK_NATIVE_HOSTS_ABC_ABC_SUBSCRIBER_H
 #define CHRONIK_NATIVE_HOSTS_ABC_ABC_SUBSCRIBER_H
 
-#include <chronik/native/types.h>
-
 #include <memory>
-#include <vector>
 
 namespace node {
 struct NodeContext;
 } // namespace node
-struct TemplateLayer;
 
 namespace chronik::native {
 class Service;
@@ -22,21 +18,6 @@ class Service;
 namespace chronik::native::abc {
 
 class AbcHost;
-
-/** What a change of the frozen set means for each tx. */
-struct FrozenChange {
-    /** Frozen now and not before. */
-    std::vector<TxId> frozen;
-    /** Frozen before and not now. */
-    std::vector<TxId> unfrozen;
-};
-/**
- * The change between two frozen sets, each the members of a complete layer
- * chain (ValidationSignals::FrozenSetChanged). A chain that extends `before`
- * costs a walk of its new layers; any other, one pass over both.
- */
-FrozenChange DiffFrozen(const std::shared_ptr<const TemplateLayer> &before,
-                        const std::shared_ptr<const TemplateLayer> &after);
 
 /**
  * Register the validation-interface subscriber feeding `service`. Port of

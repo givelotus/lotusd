@@ -340,7 +340,7 @@ class LaunchIssuanceTest(BitcoinTestFramework):
         from test_framework.messages import V2_REGTEST_CHAIN_ID
         assert_equal(
             node.getblockheader(node.getblockhash(0))["stateroot"],
-            state_root(V2_REGTEST_CHAIN_ID, 0, empty_utxo_root(), self.states[0]).hex())
+            state_root(V2_REGTEST_CHAIN_ID, 0, empty_utxo_root(), self.states[0])[::-1].hex())
         assert_equal(len(self.states[0].to_bytes()), 92)
 
         self.log.info("Mine past coinbase maturity; every coinbase is the model's claim")

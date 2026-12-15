@@ -43,4 +43,5 @@ inline std::uint64_t seed_with_lower_first(std::uint64_t seed) {
     while (!(key_of(make_body(seed)) < key_of(make_conflict(seed + 1, make_body(seed))))) seed += 10;
     return seed;
 }
+inline void k_is(Config &config, std::uint32_t k) { config.sample_size = k; }
 } // namespace snowstorm::v2::test::rounds

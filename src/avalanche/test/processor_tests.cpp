@@ -12,8 +12,6 @@
 #include <avalanche/rewardrankcomparator.h>
 #include <avalanche/voterecord.h>
 #include <chain.h>
-#include <chainparams.h>
-#include <common/args.h>
 #include <config.h>
 #include <core_io.h>
 #include <key_io.h>
@@ -3084,40 +3082,16 @@ BOOST_AUTO_TEST_CASE(stake_contenders) {
     }
     BOOST_CHECK_EQUAL(winners.size(), numAccepted);
 
-    // Whether a proof's contender ranks first at a block among it and the
-    // flaky proofs' contenders. Rank is a draw weighted by score, so even a
-    // proof with ~164 times the score of each other proof ranks first only
-    // ~95% of the time: the checks below make sure it does.
-    const auto ranksFirst = [&](const BlockHash &blockhash,
-                                const ProofRef &candidate) {
-        const StakeContenderId candidateId(blockhash, candidate->getId());
-        const double candidateRank =
-            candidateId.ComputeProofRewardRank(candidate->getScore());
-        for (const auto &other : proofs) {
-            const StakeContenderId otherId(blockhash, other->getId());
-            if (RewardRankComparator()(
-                    otherId, otherId.ComputeProofRewardRank(other->getScore()),
-                    other->getId(), candidateId, candidateRank,
-                    candidate->getId())) {
-                return false;
-            }
-        }
-        return true;
-    };
-
     // Check that a highest ranking contender that was not selected as local
     // winner is still accepted.
     block = CreateAndProcessBlock({}, CScript());
     chaintip =
         WITH_LOCK(cs_main, return Assert(m_node.chainman)
                                ->m_blockman.LookupBlockIndex(block.GetHash()));
-    ProofRef bestproof;
-    do {
-        bestproof = buildRandomProof(
-            active_chainstate,
-            // Subtract some score so totalPeersScore doesn't overflow
-            std::numeric_limits<uint32_t>::max() - MIN_VALID_PROOF_SCORE * 8);
-    } while (!ranksFirst(chaintip->GetBlockHash(), bestproof));
+    auto bestproof = buildRandomProof(
+        active_chainstate,
+        // Subtract some score so totalPeersScore doesn't overflow
+        std::numeric_limits<uint32_t>::max() - MIN_VALID_PROOF_SCORE * 8);
     m_node.avalanche->withPeerManager(
         [&](avalanche::PeerManager &pm) { pm.addStakeContender(bestproof); });
     AvalancheTest::updatedBlockTip(*m_node.avalanche);
@@ -3148,20 +3122,13 @@ BOOST_AUTO_TEST_CASE(stake_contenders) {
         pm.saveRemoteProof(bestproof->getId(), 1, false);
     });
 
-    // Mine until bestproof's contender ranks first at the new tip
-    for (int attempt = 0; attempt < 10; attempt++) {
-        block = CreateAndProcessBlock({}, CScript());
-        chaintip = WITH_LOCK(
-            cs_main, return Assert(m_node.chainman)
-                         ->m_blockman.LookupBlockIndex(block.GetHash()));
-        AvalancheTest::updatedBlockTip(*m_node.avalanche);
-        AvalancheTest::setFinalizationTip(*m_node.avalanche, chaintip);
-        m_node.avalanche->cleanupStakingRewards(chaintip->nHeight);
-        if (ranksFirst(chaintip->GetBlockHash(), bestproof)) {
-            break;
-        }
-    }
-    BOOST_REQUIRE(ranksFirst(chaintip->GetBlockHash(), bestproof));
+    block = CreateAndProcessBlock({}, CScript());
+    chaintip =
+        WITH_LOCK(cs_main, return Assert(m_node.chainman)
+                               ->m_blockman.LookupBlockIndex(block.GetHash()));
+    AvalancheTest::updatedBlockTip(*m_node.avalanche);
+    AvalancheTest::setFinalizationTip(*m_node.avalanche, chaintip);
+    m_node.avalanche->cleanupStakingRewards(chaintip->nHeight);
 
     // Make bestproof dangling since it has no nodes attached
     now += 15min + 1s;
@@ -3468,62 +3435,6 @@ BOOST_AUTO_TEST_CASE(quorum_node_count_and_circulating_supply_gate) {
     }
 }
 
-// A quorum needs 15 connected avalanche nodes on testnet and 8 on mainnet
-// and regtest. The count is the network's parameter unless -avaminquorumnodes
-// replaces it.
-BOOST_AUTO_TEST_CASE(quorum_node_count_per_network) {
-    const auto mainnet = CreateChainParams(ArgsManager{}, ChainType::MAIN);
-    const auto testnet = CreateChainParams(ArgsManager{}, ChainType::TESTNET);
-    const auto regtest = CreateChainParams(ArgsManager{}, ChainType::REGTEST);
-    BOOST_CHECK_EQUAL(mainnet->GetConsensus().avalancheMinQuorumNodes, 8U);
-    BOOST_CHECK_EQUAL(testnet->GetConsensus().avalancheMinQuorumNodes, 15U);
-    BOOST_CHECK_EQUAL(regtest->GetConsensus().avalancheMinQuorumNodes, 8U);
 
-    setArg("-persistavapeers", "0");
-    setArg("-avaminquorumsupplypermille", "0");
-    ChainstateManager &chainman = *Assert(m_node.chainman);
-    Chainstate &active_chainstate = chainman.ActiveChainstate();
-
-    // Whether a new processor with this many connected nodes has a quorum.
-    const auto quorum_with = [&](size_t nodes) {
-        bilingual_str error;
-        auto processor = Processor::MakeProcessor(
-            *m_node.args, *m_node.chain, m_node.connman.get(), chainman,
-            m_node.mempool.get(), *m_node.scheduler, error);
-        BOOST_REQUIRE(processor != nullptr);
-        auto proof =
-            buildRandomProof(active_chainstate, MIN_VALID_PROOF_SCORE * 10);
-        processor->withPeerManager([&](avalanche::PeerManager &pm) {
-            BOOST_CHECK(pm.registerProof(proof));
-            for (NodeId n = 0; n < NodeId(nodes); n++) {
-                BOOST_CHECK(pm.addNode(n, proof->getId(),
-                                       DEFAULT_AVALANCHE_MAX_ELEMENT_POLL));
-            }
-        });
-        return processor->isQuorumEstablished();
-    };
-
-    // With no override the processor takes the count of the network it runs
-    // on, here regtest.
-    BOOST_REQUIRE(!m_node.args->IsArgSet("-avaminquorumnodes"));
-    BOOST_CHECK_EQUAL(&chainman.GetConsensus(),
-                      &config.GetChainParams().GetConsensus());
-    BOOST_CHECK_EQUAL(chainman.GetConsensus().avalancheMinQuorumNodes,
-                      regtest->GetConsensus().avalancheMinQuorumNodes);
-    BOOST_CHECK(!quorum_with(7));
-    BOOST_CHECK(quorum_with(8));
-
-    // The quorum check with testnet's count: 14 nodes are not a quorum, 15
-    // are.
-    setArg("-avaminquorumnodes",
-           ToString(testnet->GetConsensus().avalancheMinQuorumNodes));
-    BOOST_CHECK(!quorum_with(14));
-    BOOST_CHECK(quorum_with(15));
-
-    // The option still replaces the network's count.
-    setArg("-avaminquorumnodes", "3");
-    BOOST_CHECK(!quorum_with(2));
-    BOOST_CHECK(quorum_with(3));
-}
 
 BOOST_AUTO_TEST_SUITE_END()

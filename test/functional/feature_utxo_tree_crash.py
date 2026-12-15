@@ -228,14 +228,7 @@ class UtxoTreeCrashTest(BitcoinTestFramework):
         coins_file = os.path.join(
             self.victim.datadir, self.chain, "chainstate", "mdbx.dat"
         )
-        # The kill has to land between two writes, which on a fast disk it
-        # often does not: go on past the first 12 kills until one does.
-        kills = 0
-        while kills < 12 or (
-            kills < 60
-            and not self.paths["between coins and tree"].get("brought forward")
-        ):
-            kills += 1
+        for _ in range(12):
             self.mine(3)
             self.sync_blocks()
             written = os.stat(coins_file).st_mtime_ns
@@ -252,7 +245,7 @@ class UtxoTreeCrashTest(BitcoinTestFramework):
             self.recover("between coins and tree")
         hit = self.paths["between coins and tree"].get("brought forward", 0)
         self.log.info(
-            f"  {hit} of {kills} kills left the tree behind the coins; the tree was "
+            f"  {hit} of 12 kills left the tree behind the coins; the tree was "
             f"then brought forward over {self.brought_forward} blocks"
         )
         assert hit > 0

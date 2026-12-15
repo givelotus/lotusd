@@ -440,22 +440,21 @@ unsigned int CCoinsViewCache::GetCacheSize() const {
     return cacheCoins.size();
 }
 
-bool HaveInputs(const CTransaction &tx,
-                const std::function<bool(const COutPoint &)> &have) {
+bool CCoinsViewCache::HaveInputs(const CTransaction &tx) const {
     if (tx.IsCoinBase()) {
         return true;
     }
-    for (const CTxIn &in : tx.vin) {
-        if (in.nFlags != 3 && !have(in.prevout)) {
+
+    for (size_t i = 0; i < tx.vin.size(); i++) {
+        if (tx.vin[i].nFlags == 3) {
+            continue;
+        }
+        if (!HaveCoin(tx.vin[i].prevout)) {
             return false;
         }
     }
-    return true;
-}
 
-bool CCoinsViewCache::HaveInputs(const CTransaction &tx) const {
-    return ::HaveInputs(
-        tx, [this](const COutPoint &outpoint) { return HaveCoin(outpoint); });
+    return true;
 }
 
 void CCoinsViewCache::ReallocateCache() {

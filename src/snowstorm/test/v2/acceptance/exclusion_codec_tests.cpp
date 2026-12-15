@@ -153,8 +153,8 @@ BOOST_AUTO_TEST_CASE(T22_exclusion_shapes_every_valid_encoding_votes_alike_at_a_
                     }
                     BOOST_TEST(host.ledger(node).reports.empty());
                     const auto stats = host.stats(node);
-                    // K=37: 37 alike votes reach FINAL-in's gate of 31 and OUT's a=23, so each is a success for its side
-                    // (§8.3).
+                    // K=7 and success_threshold(7,1/5)=5, by hand: Pr[Bin(7,3/5)>=4]=0.710 and
+                    // Pr[..>=5]=0.420. Seven alike votes are a success for that side.
                     for (const auto id : round.polls[0].a_cap) {
                         const auto *item = find_item(stats, id);
                         BOOST_TEST_REQUIRE(item != nullptr);

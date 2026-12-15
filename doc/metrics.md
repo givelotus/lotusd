@@ -103,11 +103,11 @@ one `_bucket` per bound plus `+Inf`, a `_sum` and a `_count`.
 | `fullnode_peers` | gauge | `direction` (2), `transport` (`tcp`, `ws`, `wss`), `peer_network` (8) | 48 | Connected peers. |
 | `fullnode_p2p_connections_total` | counter | `direction` (2), `transport` (3) | 6 | Connections established. |
 | `fullnode_p2p_websocket_peers` | gauge | `compression` (4), `tls` (2) | 8 | Connected P2P WebSocket peers. |
-| `fullnode_p2p_received_bytes_total` | counter | `type` (57 message types + `other`) | 58 | Bytes received (header and payload). |
-| `fullnode_p2p_sent_bytes_total` | counter | `type` | 58 | Bytes queued for sending. |
-| `fullnode_p2p_received_messages_total` | counter | `type` | 58 | Messages received. |
-| `fullnode_p2p_sent_messages_total` | counter | `type` | 58 | Messages queued for sending. |
-| `fullnode_p2p_message_handling_seconds` | histogram | `type` | 58 | Time to process a received message (1 in 16 sampled; `_count` is a sample). |
+| `fullnode_p2p_received_bytes_total` | counter | `type` (55 message types + `other`) | 56 | Bytes received (header and payload). |
+| `fullnode_p2p_sent_bytes_total` | counter | `type` | 56 | Bytes queued for sending. |
+| `fullnode_p2p_received_messages_total` | counter | `type` | 56 | Messages received. |
+| `fullnode_p2p_sent_messages_total` | counter | `type` | 56 | Messages queued for sending. |
+| `fullnode_p2p_message_handling_seconds` | histogram | `type` | 56 | Time to process a received message (1 in 16 sampled; `_count` is a sample). |
 
 ### P2P health
 
@@ -119,43 +119,7 @@ one `_bucket` per bound plus `+Inf`, a `_sum` and a `_count`.
 | `fullnode_p2p_bans_total` | counter | | 1 | Subnets banned. |
 | `fullnode_p2p_banned_subnets` | gauge | | 1 | Subnets on the ban list. |
 | `fullnode_p2p_discouragements_total` | counter | `outcome` (`discouraged`, `disconnected_local`, `exempt_noban`, `exempt_manual`) | 4 | Peers punished for misbehaving, by what happened. |
-| `fullnode_p2p_misbehavior_total` | counter | `reason` (11) | 11 | Misbehavior events by class: `handshake`, `oversized_message`, `invalid_header`, `invalid_block`, `invalid_compact_block`, `invalid_tx`, `bloom_filter`, `avalanche`, `avalanche_proof`, `netsize` (a claim with a bad proof; the peer is discouraged), `other`. |
-| `fullnode_estimated_network_size` | gauge | | 1 | Estimated number of nodes that speak the `netsize` message ([p2p-network-size.md](p2p-network-size.md)): from the median of the smallest ids of the settled recent blocks this node saw arrive at the tip (`seen_at_tip` in `getnetworksizeinfo`). Absent while fewer than 16 of those have a smallest id, or they are not more than half of the settled blocks seen at the tip. Informational only: keys are free, so a peer can try many and make the network look larger, and peers that withhold their ids make it look smaller. Nothing in the node acts on it; Snowstorm's rounds open by a fixed minimum of polled peers, not by this estimate. |
-| `fullnode_estimated_network_size_blocks` | gauge | | 1 | Settled blocks behind the estimate: seen at the tip, with a smallest id (0 to 61). |
-| `fullnode_netsize_claims_sent_total` | counter | | 1 | `netsize` claims sent, this node's own (only a node that runs Snowstorm and listens makes claims) and those it relays, one per message (`getnetworksizeinfo` `sent`). Bytes and messages per type are `fullnode_p2p_sent_bytes_total{type="netsize"}` and its siblings; their share of all P2P bytes is that over the sum over `type`. |
-| `fullnode_netsize_claims_received_total` | counter | `check` (`unverified`, `verified`, `bad_proof`) | 3 | Claims received from peers that advertise the service (a claim from any other is ignored and not counted), by what checking took: dropped before the proof check because they name a block outside the window, or improve nothing and their sender has already delivered a checked claim (`unverified`); proof good (`verified`: an improvement, or a claim from a peer not yet a source, checked whether or not it improves); proof bad (`bad_proof`; see `fullnode_p2p_misbehavior_total{reason="netsize"}`). They add up to `getnetworksizeinfo` `received`; each series is its field there. |
-| `fullnode_netsize_minimum_changes_total` | counter | | 1 | Times a block's smallest id changed on this node: its own claims and improvements received (`minimum_changes`). Per block: its rate over the block rate. |
-| `fullnode_netsize_verify_seconds_total` | counter | | 1 | Wall time spent checking received claims' proofs on the message handler thread (`verify_ns`). |
-| `fullnode_netsize_peers` | gauge | `direction` (2) | 2 | Connected full-relay peers that advertise the `netsize` service (`peers_inbound`, `peers_outbound`). |
-| `fullnode_netsize_sources` | gauge | | 1 | Of those, the ones that have delivered a claim whose proof checked (`sources`): a block counts in the estimate only if it arrived at the tip while one was connected. |
-
-### Snowstorm
-
-The counters are the host's and the core's own (`getsnowstorminfo`),
-copied once per owner pass into a record that a scrape reads under a leaf
-mutex; the histograms are recorded on the owner thread where the event
-happens. Labels by number polled `n` bucket it: `1` to `6` (every peer
-polled, all must agree), `7-14`, `15-36`, `37+` (`polled`, 9 values). All
-are zero, or absent for histograms, with `-snowstorm=0`.
-
-| Name | Type | Labels | Max series | Meaning |
-|---|---|---|---|---|
-| `fullnode_snowstorm_pollable_peers` | gauge | | 1 | D: outbound Snowstorm peers past initial block download (`host.pollable_peers`). |
-| `fullnode_snowstorm_polled_peers` | gauge | | 1 | Peers a round polls now, min(D, K) (`host.polled_per_round`). |
-| `fullnode_snowstorm_tip_polled_peers` | histogram | | 1 | Number polled at each tip reset, min(D, sample size); the `le="0"` bucket counts tips with no pollable peer. |
-| `fullnode_snowstorm_tips_total` | counter | `state` (`on`, `no_peer`, `refused`) | 3 | Tip resets seen by the host (`host.tips`, `host.tips_on`, `host.tips_refused`); blocks connected together count once. `no_peer`: no pollable peer, which includes the node's own initial block download (see `fullnode_initial_block_download`). `refused`: peers to poll, but fewer than the minimum, which is the sample size outside regtest (`snowstorm::v2::rounds_may_open`). |
-| `fullnode_snowstorm_rounds_may_open` | gauge | | 1 | 1 while rounds may open, else 0: off for the tip, or paused within it while fewer than the minimum peers can be polled (`host.rounds_may_open`; `host.rounds_closed` says why). The minimum is the sample size, 37 on mainnet and 15 on testnet; only regtest can lower it (`-snowstormminpolled`). |
-| `fullnode_snowstorm_freeze_rounds` | histogram | `polled` (9) | 9 | Per frozen batch: rounds opened in its epoch, by the number polled by the round that froze it. |
-| `fullnode_snowstorm_freeze_seconds` | histogram | `polled` (9) | 9 | Per frozen batch: time from the cut that started the epoch to the freeze. |
-| `fullnode_snowstorm_frozen_batches_total` | counter | | 1 | Batches frozen (`frozen.batches`). |
-| `fullnode_snowstorm_frozen_transactions_total` | counter | | 1 | Transactions frozen (`frozen.bodies`). |
-| `fullnode_snowstorm_rounds_total` | counter | `polled` (9), `result` (4) | 36 | Rounds ended (`core.rounds`): `succeeded` (root success), `failed_silent` (a polled peer had not answered at the deadline), `failed_abstained` (none silent, one abstained), `failed_other` (disagreement, or the working set moved). |
-| `fullnode_snowstorm_run_resets_total` | counter | | 1 | Rounds that cleared a running root or item run because they polled a different number of peers (`core.run_resets_polled_change`). |
-| `fullnode_snowstorm_contested_bounds_total` | counter | | 1 | Conflict sets still split at the contested bound (`core.contested_bounds_reached`). |
-| `fullnode_snowstorm_prefix_isolated_rounds_total` | counter | | 1 | Rounds in which more polled peers held a different epoch prefix than the round could lose and still succeed: this node was on another epoch than its peers, behind or ahead (`core.prefix_isolated_rounds`). |
-| `fullnode_snowstorm_repairs_total` | counter | `outcome` (`started`, `completed`, `aborted`, `short_of_reporters`) | 4 | Body repair sessions started, completed (no range left differing), aborted; and failed rounds with same-ID reporters, but fewer than the max(2, ceil(n/8)) a repair needs (`core.repairs_*`). |
-| `fullnode_snowstorm_frames_total` | counter | `direction` (`sent`, `received`), `kind` (`poll`, `match`, `reply`, `diff`, `abstain`, `other`) | 12 | Core frames (`diag.sent`, `diag.received`): sent covers this node's polls and its answers to others' polls. |
-| `fullnode_snowstorm_bytes_total` | counter | `direction` (2), `kind` (6) | 12 | Payload bytes of those frames. |
+| `fullnode_p2p_misbehavior_total` | counter | `reason` (10) | 10 | Misbehavior events by class: `handshake`, `oversized_message`, `invalid_header`, `invalid_block`, `invalid_compact_block`, `invalid_tx`, `bloom_filter`, `avalanche`, `avalanche_proof`, `other`. |
 
 ### Chain
 
@@ -235,13 +199,6 @@ work, under this naming scheme; they are not listed here.
 | Name | Type | Labels | Max series | Meaning |
 |---|---|---|---|---|
 | `fullnode_sealed_headers_total` | counter | `outcome` (`rebuilt`, `already_have`, `fallback`, `invalid`, `rejected`, `not_requested`) | 6 | Sealed headers received: block rebuilt from the mempool overlay, already had its data, fell back to requesting the compact block, malformed, header/coinbase refused, or a valid header whose block was not requested from this peer (already being downloaded, no download slot left, or not near the tip). |
-| `fullnode_block_rebuilds_total` | counter | `source` (8), `parent_frozen` (`false`, `true`) | 16 | Sealed headers that reached the rebuild, by how the block was rebuilt: `frozen_newest` (this node's newest complete frozen Snowstorm overlay on the parent), `frozen_older` (an older one), `avalanche_epoch` (a frozen Avalanche pre-consensus epoch layer), `announced` (a set a peer announced), `mempool` (the whole mempool: its speculative Merklix overlay, or a scan), `empty` (any of these holding no transaction but the coinbase); or not: `fallback` (compact block requested), `not_requested` (left to the block downloader). `parent_frozen`: whether this node had a frozen overlay on the parent at all. The rebuilt sources add up to `fullnode_sealed_headers_total{outcome="rebuilt"}`, `fallback` and `not_requested` to those outcomes. |
-| `fullnode_block_rebuild_layers_back` | histogram | | 1 | Per block rebuilt from a frozen overlay: layers below the newest complete one (0 for the newest; 64 are searched). |
-| `fullnode_block_relay_seconds` | histogram | `source` (8) | 8 | Time from a block's first sealed header to its connection, as notified to the P2P layer, by that header's source. |
-| `fullnode_block_relay_received_bytes` | histogram | `source` (8) | 8 | Per connected block: payload bytes (without message framing) of the `sealedheader`, `cmpctblock`, `blocktxn` and `block` messages received for it. |
-| `fullnode_block_relay_block_bytes_total` | counter | `source` (8) | 8 | The declared sizes of those blocks: `block_relay_received_bytes_sum` over this is the share of a block that its relay cost. |
-| `fullnode_block_rebuild_fallback_fetches_total` | counter | `fetched` (`compact_block`, `missing_transactions`, `full_block`, `none`) | 4 | Fallback blocks at their connection, by the most received for them. |
-| `fullnode_block_rebuild_missing_transactions` | histogram | | 1 | Per fallback block: transactions asked for by `getblocktxn`. |
 | `fullnode_merklix_rounds_total` | counter | `round` (`summary`, `bucket`), `result` (`matched`, `differences`) | 4 | Merklix reconciliation rounds received (merklixsync, merklixbuck). |
 | `fullnode_merklix_difference_size` | histogram | `round` (2) | 2 | Short ids found missing per round that decoded some. |
 | `fullnode_merklix_overflows_total` | counter | | 1 | Sub-buckets with more differences than their sketch decodes. |
@@ -265,21 +222,6 @@ work, under this naming scheme; they are not listed here.
 | `fullnode_chronik_ws_subscriptions` | gauge | | 1 | Active WebSocket subscriptions over all connections. |
 | `fullnode_chronik_indexed_height` | gauge | | 1 | Height of the last block Chronik indexed (0 without Chronik). |
 | `fullnode_chronik_lag_blocks` | gauge | | 1 | Blocks the index is behind the chain tip, at scrape time. |
-| `fullnode_chronik_queue_events_total` | counter | | 1 | Events (transactions, blocks, finalizations) Chronik's queue accepted from the validation event thread. |
-| `fullnode_chronik_queue_lock_wait_seconds_total` | counter | | 1 | Time that thread waited for the queue's lock. |
-| `fullnode_chronik_queue_full_waits_total` | counter | | 1 | Events that found the queue full, so that the thread waited for Chronik. |
-| `fullnode_chronik_queue_full_wait_seconds_total` | counter | | 1 | Time that thread waited for room in the full queue. |
-| `fullnode_chronik_queue_depth` | gauge | | 1 | Events in the queue, waiting or being indexed, at scrape time. |
-| `fullnode_chronik_queue_depth_peak` | gauge | | 1 | Most events the queue held at once. |
-| `fullnode_chronik_queue_depth_at_enqueue_total` | counter | | 1 | Sum of the depth just after each accepted event; over `events_total`, the average depth. |
-| `fullnode_chronik_queue_tasks_total` | counter | | 1 | Events Chronik finished indexing. |
-| `fullnode_chronik_queue_task_seconds_total` | counter | | 1 | Time Chronik's worker spent indexing them; over `tasks_total`, the time per event. |
-
-The queue counters separate the cost of handing events to Chronik (lock and
-full-queue waits on the validation event thread) from the cost of indexing
-them (task time on Chronik's worker). They are relaxed atomics that the queue
-updates where it already holds its lock or runs a task, and the lock wait reads
-the clock only when the lock was contended.
 
 
 ### Native Chronik observation boundaries

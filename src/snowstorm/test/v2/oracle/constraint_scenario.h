@@ -56,12 +56,12 @@ struct Entry {
 };
 /** How often each rule decided something, so a suite can show what it reached. */
 struct Coverage {
-    u64 rounds{}, conflict_blocked{}, dependency_blocked{}, won_by_final{}, won_by_margin{}, won_by_order{};
+    u64 rounds{}, conflict_blocked{}, dependency_blocked{}, won_by_final{}, won_by_margin{}, won_by_key{};
     u64 double_final{}, final_in{}, final_out{}, unblocked{}, in_run_cleared{}, row_two{}, deferred_at_cut{}, stopped{};
     u64 active_out_at_cut{}, preferred_stored_out{}, contested{};
     void add(const Coverage &o) {
         rounds += o.rounds; conflict_blocked += o.conflict_blocked; dependency_blocked += o.dependency_blocked;
-        won_by_final += o.won_by_final; won_by_margin += o.won_by_margin; won_by_order += o.won_by_order;
+        won_by_final += o.won_by_final; won_by_margin += o.won_by_margin; won_by_key += o.won_by_key;
         double_final += o.double_final; final_in += o.final_in; final_out += o.final_out; unblocked += o.unblocked;
         in_run_cleared += o.in_run_cleared; row_two += o.row_two; deferred_at_cut += o.deferred_at_cut; stopped += o.stopped;
         active_out_at_cut += o.active_out_at_cut; preferred_stored_out += o.preferred_stored_out; contested += o.contested;
@@ -69,23 +69,13 @@ struct Coverage {
 };
 class Scenario {
 public:
-    /** Bodies are all live at the epoch's first cut, with empty prefix. `contested_bound` is §8.5's default,
-     * flat 30 from v5.37. These scenarios run at K=37, the only K (§8.1). */
-    Scenario(u32 k, vote::RunLaw law, std::vector<Body> bodies, u32 contested_bound = 30)
+    /** Bodies are all live at the epoch's first cut, with empty prefix. `contested_bound` is §8.5's default
+     * at K=8, the K these scenarios run at. */
+    Scenario(u32 k, vote::RunLaw law, std::vector<Body> bodies, u32 contested_bound = 43)
         : k_(k), law_(std::move(law)), marks_(contested_bound) {
-        // v5.41 §8.5: the bodies are tracked first, lower incarnation then lower TxKey (event 1), so the cut
-        // visits each incumbent ahead of its rivals (§5.4), and the bodies it makes active arrive (events 1, 2).
-        std::vector<Key> all;
-        for (const auto &body : bodies) all.push_back(body.key);
-        {
-            constraint::Standing tracked;
-            tracked.outside = bodies;
-            incumbents_.arrive(tracked, all, {}, std::set<Key>(all.begin(), all.end()));
-        }
-        const auto cut = cut::select(bodies, {}, {}, {}, incumbents_.keys());
+        const auto cut = cut::select(bodies, {});
         const std::set<Key> selected(cut.selected.begin(), cut.selected.end());
         const std::set<Key> active_out(cut.active_out.begin(), cut.active_out.end());
-        std::vector<Key> made_active;
         for (auto &body : bodies) {
             Entry entry;
             const bool out = active_out.contains(body.key);
@@ -94,11 +84,9 @@ public:
             entry.item.stored_in = !out;
             coverage_.active_out_at_cut += out ? 1 : 0;
             coverage_.deferred_at_cut += entry.cls == Class::open ? 1 : 0;
-            if (entry.cls == Class::active) made_active.push_back(body.key);
             entry.body = std::move(body);
             entries_.push_back(std::move(entry));
         }
-        store_out(incumbents_.arrive(standing(), made_active, std::set<Key>(made_active.begin(), made_active.end())));
         evaluate();
     }
     /** §7.1 row 2 at reply time: an open body with support becomes active stored OUT, before step 2 reads
@@ -114,11 +102,7 @@ public:
             ++coverage_.row_two;
             activated.insert(entry.body.key);
         }
-        if (!activated.empty()) {
-            // v5.41 §8.5: a body a disclosure makes active arrives.
-            store_out(incumbents_.arrive(standing(), std::vector<Key>(activated.begin(), activated.end()), activated));
-            evaluate();
-        }
+        if (!activated.empty()) evaluate();
         return activated;
     }
     /** One round where all K peers reply: `support[id]` of them assert the ID. Returns false if stopped. */
@@ -148,7 +132,7 @@ public:
             if (entry.cls != Class::active || entry.item.final_side != vote::Side::none || activated.contains(entry.body.key)) continue;
             const auto yes = yes_of(entry.body.id);
             const bool blocked = is_blocked(before, entry.body.key);
-            const vote::RoundContext context{in_a_set(sets_before, entry.body.key)};
+            const vote::RoundContext context{in_a_set(sets_before, entry.body.key), false};
             auto counters_only = entry.item;
             counters_only.update_counters(k_, yes, k_ - yes, law_.a, context);
             entry.item.round(k_, yes, k_ - yes, law_, context);
@@ -175,8 +159,6 @@ public:
             final_in.insert(entry.body.key);
             if (!final_before.contains(entry.body.key)) newly_final_in.push_back(entry.body);
         }
-        // v5.41 §8.5 event 3: after the round's tally and before W is computed.
-        store_out(incumbents_.round_end(standing()));
         const auto contested_before = marks_.contested_among(tracked).size();
         marks_.round_end(tracked, newly_final_in, final_in);
         const auto contested_after = marks_.contested_among(tracked).size();
@@ -209,8 +191,6 @@ public:
     }
     const std::vector<Entry> &entries() const { return entries_; }
     const constraint::Result &result() const { return result_; }
-    /** v5.41 §8.5: the incumbents the last evaluation read. */
-    const std::set<Key> &evaluated_with() const { return evaluated_with_; }
     const Coverage &coverage() const { return coverage_; }
     const std::string &stop_reason() const { return stop_reason_; }
     u64 double_final_pairs() const { return result_.double_final_in.size(); }
@@ -238,11 +218,12 @@ private:
         ++coverage_.stopped;
         return false;
     }
-    constraint::Standing standing() const {
-        constraint::Standing s;
+    void evaluate() {
+        std::vector<constraint::Active> active;
+        std::vector<Body> outside;
         for (const auto &entry : entries_) {
             if (entry.cls != Class::active) {
-                s.outside.push_back(entry.body);
+                outside.push_back(entry.body);
                 continue;
             }
             constraint::Active value;
@@ -252,25 +233,13 @@ private:
             value.count_in = entry.item.count_in;
             value.count_out = entry.item.count_out;
             value.contested = marks_.contested(entry.body);
-            s.active.push_back(std::move(value));
+            active.push_back(std::move(value));
         }
-        return s;
-    }
-    /** v5.41 §8.5: "A displaced body is stored OUT". */
-    void store_out(const std::vector<Key> &displaced) {
-        for (auto &entry : entries_) {
-            if (std::find(displaced.begin(), displaced.end(), entry.body.key) != displaced.end()) entry.item.stored_in = false;
-        }
-    }
-    void evaluate() {
-        const auto s = standing();
-        const auto &active = s.active;
-        // v5.41 §8.5: the incumbent orders a tie, ahead of the lower incarnation. A computation of W reads
-        // incumbency and changes none of it.
         constraint::Context context;
-        context.incumbents = incumbents_.keys();
-        evaluated_with_ = context.incumbents;
-        result_ = constraint::evaluate(active, {}, s.outside, 16, context);
+        for (const auto &entry : entries_) {
+            if (entry.cls == Class::retired) context.retired.insert(entry.body.key);
+        }
+        result_ = constraint::evaluate(active, {}, outside, 16, context);
         coverage_.preferred_stored_out += result_.preferred_stored_out.size();
         coverage_.conflict_blocked += result_.blocked_by_conflict.size();
         coverage_.dependency_blocked += result_.blocked_by_dependency.size();
@@ -299,7 +268,7 @@ private:
                 const auto margin = [](const constraint::Active &a) { return static_cast<__int128>(a.count_in) - a.count_out; };
                 if ((winner.finality == constraint::Final::in) != (loser.finality == constraint::Final::in)) ++coverage_.won_by_final;
                 else if (margin(winner) != margin(loser)) ++coverage_.won_by_margin;
-                else ++coverage_.won_by_order; // v5.41 §8.5: the incumbent, then the lower incarnation.
+                else ++coverage_.won_by_key;
             }
         }
     }
@@ -307,28 +276,25 @@ private:
     vote::RunLaw law_;
     std::vector<Entry> entries_;
     constraint::Result result_;
-    constraint::Incumbents incumbents_;
-    std::set<Key> evaluated_with_;
     Coverage coverage_;
     std::string stop_reason_;
     constraint::MarkStore marks_;
 };
-/** Vote targets: each round's support for an item at K=37 (a=23, t_in=24, t_out=19, gate 31; §§8.2, 8.3), with every
- * other voter NO. K is odd, so a full sample always has a majority. Only y=37 reaches FINAL in three rounds. */
+/** Vote targets: each round's support for an item, K=8 (a=6, t_in=6, gate 7, and only y=8 can reach FINAL fast). */
 enum class Target : u8 { in_strong, in_weak, out, final_in, final_out, late_in, late_from_out };
 inline constexpr std::array<Target, 5> ALL_TARGETS{Target::in_strong, Target::in_weak, Target::out, Target::final_in, Target::final_out};
 /** Adds the pair of scripts that reach FINAL-in in one round, for §8.5's double FINAL-in: five
- * rounds with a NO majority and no run (n of 19 and 22, below a), then six unanimous. */
+ * rounds with no run (one with no majority, one with a NO majority), then six unanimous. */
 inline constexpr std::array<Target, 7> ALL_TARGETS_WITH_LATE{Target::in_strong, Target::in_weak, Target::out, Target::final_in, Target::final_out, Target::late_in, Target::late_from_out};
 inline u32 support_for(Target target, u32 round) {
     switch (target) {
-    case Target::in_strong: return 31; // The gate: an IN run, FINAL-in at the fifth round (5*146>=721).
-    case Target::in_weak: return round % 2 == 0 ? 31 : 18; // 18 of 37: a NO majority, and OUT if stored IN.
-    case Target::out: return 9;
-    case Target::final_in: return 37;
+    case Target::in_strong: return 7;
+    case Target::in_weak: return round % 2 == 0 ? 7 : 4; // 4 of 8: no majority, and OUT if stored IN.
+    case Target::out: return 2;
+    case Target::final_in: return 8;
     case Target::final_out: return 0;
-    case Target::late_in: return round < 5 ? 18 : 37;
-    case Target::late_from_out: return round < 5 ? 15 : 37;
+    case Target::late_in: return round < 5 ? 4 : 8;
+    case Target::late_from_out: return round < 5 ? 3 : 8;
     }
     return 0;
 }

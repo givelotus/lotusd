@@ -138,7 +138,7 @@ Service::Start(const Host &host, ServiceParams params,
                       });
     for (const auto &ext : indexer.Extensions()) {
         // (WS script types are registered by the indexer at startup.)
-        ext->RegisterRoutes(*impl->router, &indexer);
+        ext->RegisterRoutes(*impl->router);
     }
 
     impl->pool =
@@ -285,12 +285,6 @@ void Service::HandleTxFinalized(const TxId &txid) {
     m_impl->host.Log(LogLevel::Debug, "Chronik: transaction " +
                                           HashToHex(txid) +
                                           " finalized by pre-consensus\n");
-}
-
-void Service::HandleTxsFrozenChanged(const std::vector<TxId> &txids,
-                                     bool frozen) {
-    m_impl->BlockIfPaused();
-    m_impl->indexer->OnTxsFrozenChanged(txids, frozen);
 }
 
 void Service::HandleTxInvalidated(TxRef tx) {

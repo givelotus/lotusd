@@ -5,9 +5,6 @@
 #include <snowstorm/v2/events.h>
 #include <snowstorm/v2/limits.h>
 #include <snowstorm/v2/wire.h>
-
-#include <array>
-#include <cstddef>
 /** @defgroup snowstorm_v2_stats Snowstorm contract v4 observation
  * CONTRACT ONLY. §10. Values are caller-owned copies from a const call. They let an
  * independent harness recompute the core's sets and votes. They are never core inputs.
@@ -139,8 +136,6 @@ struct CallObservation {
     bool candidate_changed{};
     bool root_run_cleared{};
 };
-/** Round counts by number polled are kept up to this many; more count here. */
-inline constexpr std::size_t MAX_POLLED_COUNTED{63};
 /** §§10,11.5: monotone counters. Each discarded input is counted, not penalized. */
 struct Counters {
     std::uint64_t stale_journal_events{};
@@ -158,16 +153,6 @@ struct Counters {
     std::uint64_t peel_contradictions{};
     std::uint64_t reconstruction_mismatches{};
     std::uint64_t same_ids_different_root{};
-    /** §8.3 [v5.44]: batches frozen by adoption, a quorum's other root that this node's own bodies
-     * hash to. */
-    std::uint64_t batches_adopted{};
-    /** §8.3 [v5.44]: polls at another root's prefix sent as a freeze by adoption's proof, and the
-     * answers that confirmed (a vote there, not an abstention). */
-    std::uint64_t adoption_proof_polls{};
-    std::uint64_t adoption_proofs{};
-    /** §8.3 [v5.44]: proof attempts that adopted nothing by the next round end, each ending the run's
-     * attempt so a whole qualifying run comes before the next. */
-    std::uint64_t adoption_retries{};
     std::uint64_t responder_budget_abstentions{};
     std::uint64_t recovery_records_refused{};
     std::uint64_t prefix_isolated_rounds{};
@@ -196,23 +181,6 @@ struct Counters {
     std::uint64_t fallback_undecoded{};
     /** §§6.7,10: retained replies a rescue peel finished decoding. */
     std::uint64_t rescue_completions{};
-    /** §10: round ends, indexed by the number polled (63 at most), by result: a root success,
-     * or a failure in which some polled peer was silent at the deadline, else one in which
-     * some polled peer abstained, else any other failure (disagreement, W moving). */
-    std::array<std::uint64_t, MAX_POLLED_COUNTED + 1> rounds_succeeded{};
-    std::array<std::uint64_t, MAX_POLLED_COUNTED + 1> rounds_failed_silent{};
-    std::array<std::uint64_t, MAX_POLLED_COUNTED + 1> rounds_failed_abstained{};
-    std::array<std::uint64_t, MAX_POLLED_COUNTED + 1> rounds_failed_other{};
-    /** §8.6: rounds that cleared a nonempty root or item run because they polled a different
-     * number of peers than the runs were scored at. */
-    std::uint64_t run_resets_polled_change{};
-    /** §8.5: conflict sets that reached the contested bound (a subset of contested_sets, which
-     * also counts hold-limit marks). */
-    std::uint64_t contested_bounds_reached{};
-    /** §6.12: repair sessions that ended with no range left differing, and failed rounds whose
-     * same-ID reporters were at least one but fewer than the trigger requires. */
-    std::uint64_t repairs_completed{};
-    std::uint64_t repairs_short_of_reporters{};
 };
 /** §10: complete read-only observation. */
 struct Stats {
@@ -235,8 +203,6 @@ struct Stats {
     JournalSeq last_journal_seq{};
     std::uint64_t root_run_length{};
     std::uint64_t root_run_score{};
-    /** §8.3 [v5.44]: the run on another root that a freeze by adoption needs. */
-    std::uint64_t adoption_run_length{};
     /** §8.3: identity of the run table in use. */
     std::array<Byte, 32> run_table_digest{};
     /** §§6.8,10: the SizingModel's digest; all zero for a model with no table. */

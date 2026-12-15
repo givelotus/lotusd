@@ -371,24 +371,6 @@ extern const char *SENDINVSHORT;
  * fetched with getshorttx (scope LIVE_MEMPOOL, context_id = epoch_id).
  */
 extern const char *INVSHORT;
-/**
- * Snowstorm frames (node/snowstorm.h): a reconciliation frame of the core, a
- * request for the bodies of set members, the bodies, and what the sender can
- * do now (past initial block download, relying on reconciliation). The names
- * are constants, so that the host's own names are these and not a second
- * spelling.
- */
-inline constexpr char SNOWSTORM[] = "snowstorm";
-inline constexpr char SSGETBODY[] = "ssgetbody";
-inline constexpr char SSBODY[] = "ssbody";
-inline constexpr char SSSTATE[] = "ssstate";
-
-/**
- * A network-size claim (net/netsize.h, doc/p2p-network-size.md): {block
- * hash, public key, gamma, c, s}, 162 bytes. Sent only to peers that set
- * NODE_NETWORK_SIZE.
- */
-extern const char *NETSIZE;
 
 /**
  * Requests the 256 depth-8 UTXO shard roots and the monetary state record (56 or 92 bytes) for a
@@ -503,10 +485,6 @@ enum ServiceFlags : uint64_t {
 
     // Explicit opt-in for private mempool batch announcements and polls.
     NODE_MERKLIX_EPOCH = (1 << 28),
-
-    // NODE_NETWORK_SIZE means the node understands netsize claims (the
-    // estimated network size). Nodes that don't set it are never sent one.
-    NODE_NETWORK_SIZE = (1 << 29),
 };
 
 /**

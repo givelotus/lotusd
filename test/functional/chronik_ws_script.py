@@ -19,7 +19,6 @@ from test_framework.messages import (
     CTransaction,
     CTxIn,
     CTxOut,
-    id_order,
 )
 from test_framework.p2p import P2PDataStore
 from test_framework.script import OP_EQUAL, OP_HASH160, CScript
@@ -48,8 +47,6 @@ class ChronikWsScriptTest(BitcoinTestFramework):
             "-avaminavaproofsnodecount=0",
             "-avalanchestakingpreconsensus=0",
             "-avalanchepreconsensus=1",
-            # Pre-consensus and Snowstorm are competing protocols.
-            "-snowstorm=0",
             "-chronik",
         ],
     ]
@@ -129,7 +126,7 @@ class ChronikWsScriptTest(BitcoinTestFramework):
         expected_msg = pb.WsMsg(
             tx=pb.MsgTx(
                 msg_type=pb.TX_ADDED_TO_MEMPOOL,
-                txid=bytes.fromhex(txid),
+                txid=bytes.fromhex(txid)[::-1],
             )
         )
         assert_equal(ws1.recv(), expected_msg)
@@ -154,7 +151,7 @@ class ChronikWsScriptTest(BitcoinTestFramework):
             pb.WsMsg(
                 tx=pb.MsgTx(
                     msg_type=pb.TX_ADDED_TO_MEMPOOL,
-                    txid=bytes.fromhex(txid2),
+                    txid=bytes.fromhex(txid2)[::-1],
                 )
             ),
         )
@@ -175,7 +172,7 @@ class ChronikWsScriptTest(BitcoinTestFramework):
             pb.WsMsg(
                 tx=pb.MsgTx(
                     msg_type=pb.TX_ADDED_TO_MEMPOOL,
-                    txid=bytes.fromhex(txid3),
+                    txid=bytes.fromhex(txid3)[::-1],
                 )
             ),
         )
@@ -201,7 +198,7 @@ class ChronikWsScriptTest(BitcoinTestFramework):
                 tx = (
                     pb.MsgTx(
                         msg_type=msg_type,
-                        txid=bytes.fromhex(txid),
+                        txid=bytes.fromhex(txid)[::-1],
                         finalization_reason=pb.TxFinalizationReason(
                             finalization_type=finalization_type,
                         ),
@@ -209,7 +206,7 @@ class ChronikWsScriptTest(BitcoinTestFramework):
                     if finalization_type is not None
                     else pb.MsgTx(
                         msg_type=msg_type,
-                        txid=bytes.fromhex(txid),
+                        txid=bytes.fromhex(txid)[::-1],
                     )
                 )
                 assert_equal(
@@ -219,10 +216,10 @@ class ChronikWsScriptTest(BitcoinTestFramework):
 
         # For ws1, this sends a REMOVED_FROM_MEMPOOL for tx3, and two CONFIRMED
         check_tx_msgs(ws1, pb.TX_REMOVED_FROM_MEMPOOL, [tx3.txid_hex])
-        check_tx_msgs(ws1, pb.TX_CONFIRMED, sorted([txid, tx3_conflict.txid_hex], key=id_order))
+        check_tx_msgs(ws1, pb.TX_CONFIRMED, sorted([txid, tx3_conflict.txid_hex]))
 
         # For ws2, this only sends the CONFIRMED msgs
-        check_tx_msgs(ws2, pb.TX_CONFIRMED, sorted([txid, txid2], key=id_order))
+        check_tx_msgs(ws2, pb.TX_CONFIRMED, sorted([txid, txid2]))
 
         # Invalidate the block again
         node.invalidateblock(block.hash_hex)
@@ -279,21 +276,21 @@ class ChronikWsScriptTest(BitcoinTestFramework):
 
         # Mine txs in a block -> sends CONFIRMED
         tip = self.generate(node, 1)[-1]
-        check_tx_msgs(ws1, pb.TX_CONFIRMED, sorted([txid, tx3_conflict.txid_hex], key=id_order))
-        check_tx_msgs(ws2, pb.TX_CONFIRMED, sorted([txid, txid2], key=id_order))
+        check_tx_msgs(ws1, pb.TX_CONFIRMED, sorted([txid, tx3_conflict.txid_hex]))
+        check_tx_msgs(ws2, pb.TX_CONFIRMED, sorted([txid, txid2]))
 
         # Wait for Avalanche finalization of block -> sends TX_FINALIZED
         self.wait_until(lambda: has_finalized_tip(tip))
         check_tx_msgs(
             ws1,
             pb.TX_FINALIZED,
-            sorted([txid, tx3_conflict.txid_hex], key=id_order),
+            sorted([txid, tx3_conflict.txid_hex]),
             pb.TX_FINALIZATION_REASON_POST_CONSENSUS,
         )
         check_tx_msgs(
             ws2,
             pb.TX_FINALIZED,
-            sorted([txid, txid2], key=id_order),
+            sorted([txid, txid2]),
             pb.TX_FINALIZATION_REASON_POST_CONSENSUS,
         )
 

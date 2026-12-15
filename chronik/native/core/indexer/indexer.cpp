@@ -351,7 +351,7 @@ IndexerImpl::IndexerImpl(const Host &host, IndexerParams params,
     }
     m_mempool = std::make_unique<mem::Mempool>(
         m_script_group, m_config.token_index, m_config.lokad_id_index,
-        m_tokens ? m_tokens->MakeMempoolHook() : nullptr, m_ext_groups);
+        m_tokens ? m_tokens->MakeMempoolHook() : nullptr);
     m_writers = std::make_unique<Writers>(*m_store, *m_script_group,
                                           m_lokad_id_group, m_tokens.get(),
                                           m_ext_groups);
@@ -1003,26 +1003,6 @@ void IndexerImpl::FinalizeTx(const TxId &txid) {
                    token_id_aux.get());
 }
 
-void IndexerImpl::TxsFrozenChanged(const std::vector<TxId> &txids,
-                                   bool frozen) {
-    for (const TxId &txid : txids) {
-        // A tx mined, or removed, before this event is no longer here: it
-        // had its own event.
-        const mem::MempoolTx *mempool_tx = m_mempool->GetTx(txid);
-        if (!mempool_tx) {
-            continue;
-        }
-        const TxRef tx = mempool_tx->tx;
-        std::shared_ptr<const GroupAux> token_id_aux;
-        if (m_tokens) {
-            std::unique_lock lock(m_state_mutex);
-            token_id_aux = m_mempool->Tokens()->AuxFromMempool(*tx);
-        }
-        PublishTxEvent(*tx, TxMsgType::StatusChanged(frozen),
-                       token_id_aux.get());
-    }
-}
-
 void IndexerImpl::InvalidateTx(TxRef tx) {
     const TxId txid = tx->txid;
     if (const mem::MempoolTx *mempool_tx = m_mempool->GetTx(txid)) {
@@ -1090,10 +1070,6 @@ void IndexerImpl::OnTxFinalized(const TxId &txid) {
 void IndexerImpl::OnTxInvalidated(TxRef tx) {
     Guarded([&] { InvalidateTx(std::move(tx)); });
 }
-void IndexerImpl::OnTxsFrozenChanged(const std::vector<TxId> &txids,
-                                     bool frozen) {
-    Guarded([&] { TxsFrozenChanged(txids, frozen); });
-}
 
 void IndexerImpl::Close() {
     if (m_closed.exchange(true)) {
@@ -1140,9 +1116,6 @@ void Indexer::OnBlockInvalidated(Block block) {
 void Indexer::OnTxFinalized(const TxId &txid) { m_impl->OnTxFinalized(txid); }
 void Indexer::OnTxInvalidated(TxRef tx) {
     m_impl->OnTxInvalidated(std::move(tx));
-}
-void Indexer::OnTxsFrozenChanged(const std::vector<TxId> &txids, bool frozen) {
-    m_impl->OnTxsFrozenChanged(txids, frozen);
 }
 void Indexer::Close() { m_impl->Close(); }
 

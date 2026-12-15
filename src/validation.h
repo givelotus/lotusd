@@ -330,15 +330,6 @@ bool FatalError(kernel::Notifications &notifications,
                 const bilingual_str &userMessage = {});
 
 /**
- * What a failure of this node's own UTXO tree store means, on whatever
- * thread it is met: the node stops, with a fatal error that names the store.
- * Every thread that can read the tree calls this where the failure reaches
- * its top, instead of answering it as an ordinary error and running on.
- */
-void StopOnTreeStoreFailure(kernel::Notifications &notifications,
-                            const V2StateCacheError &failure);
-
-/**
  * Guess verification progress (as a fraction between 0.0=genesis and
  * 1.0=current tip).
  */
@@ -617,12 +608,6 @@ void ComputeAdmissionChecks(const CTransaction &tx,
  * @param[in]  test_accept        When true, run validation checks but don't
  *                                submit to mempool.
  * @param[in]  heightOverride     Override the block height of the transaction.
- * @param[in]  entrySequenceOverride  The entry sequence used with
- *                                bypass_limits (zero by default). Used only
- *                                upon reorg, to keep the sequence of
- *                                transactions that were in the mempool
- *                                before it; a transaction from a disconnected
- *                                block gets zero and may be fetched at once.
  *                                Used only upon reorg.
  * @param[in]  limits             Optional caller fee limits.
  * @param[in]  precomputed        Optional checks done outside the locks; used
@@ -637,8 +622,7 @@ AcceptToMemoryPool(Chainstate &active_chainstate, const CTransactionRef &tx,
                    int64_t accept_time, bool bypass_limits,
                    bool test_accept = false, unsigned int heightOverride = 0,
                    const MempoolAdmissionLimits &limits = {},
-                   const PrecomputedAdmissionChecks *precomputed = nullptr,
-                   uint64_t entrySequenceOverride = 0)
+                   const PrecomputedAdmissionChecks *precomputed = nullptr)
     EXCLUSIVE_LOCKS_REQUIRED(cs_main);
 
 /**
@@ -1152,25 +1136,6 @@ bool TestBlockValidity(
     BlockValidationOptions validationOptions) EXCLUSIVE_LOCKS_REQUIRED(cs_main);
 
 /**
- * The checks of TestBlockValidity that read a block's header time and bits,
- * the size its header declares or its coinbase, for a block whose other
- * transactions, in order, are those of a block that passed TestBlockValidity
- * on the same tip with the same bits: their scripts, inputs and the state
- * root are not checked again. The rest is checked as TestBlockValidity
- * checks it: the header against its parent and the clock, the coinbase's
- * form, height commitment and outputs, the block's script budget, and the
- * claim against the fees of transactions (CheckV2BlockIssuance, with
- * tx_linear_costs in block order, the coinbase first).
- */
-bool TestBlockHeaderAndCoinbase(
-    BlockValidationState &state, const CChainParams &params,
-    Chainstate &chainstate, const CBlock &block, CBlockIndex *pindexPrev,
-    const std::function<NodeClock::time_point()> &adjusted_time_callback,
-    const std::vector<lotus::v2::MonetaryOrdinaryTx> &transactions,
-    const std::vector<std::optional<uint64_t>> &tx_linear_costs)
-    EXCLUSIVE_LOCKS_REQUIRED(cs_main);
-
-/**
  * Check with the proof of work on each blockheader matches the value in nBits
  */
 bool HasValidProofOfWork(const std::vector<CBlockHeader> &headers,
@@ -1464,11 +1429,6 @@ public:
     //! @see CChain, CBlockIndex.
     CChain m_chain;
 
-    //! The block ConnectTip last made the tip in the running tip section,
-    //! which the section takes at its end and, if it did nothing else,
-    //! reports to the mempool's policy
-    std::shared_ptr<const CBlock> m_last_connected GUARDED_BY(::cs_main);
-
     //! Full header history commitment tree for the active chain. It is derived
     //! entirely from m_chain, so it is kept in memory and never written to disk.
     lotus::v2::HeaderHistoryTree m_header_history_tree GUARDED_BY(::cs_main);
@@ -1524,8 +1484,7 @@ public:
     bool ActivateVerifiedFastSyncPivot(
         CBlockIndex *pindex_pivot,
         const std::vector<lotus::v2::Coin> &coins,
-        const lotus::v2::MonetaryState &monetary_state, std::string &error,
-        const CBlock *pivot_block = nullptr)
+        const lotus::v2::MonetaryState &monetary_state, std::string &error)
         EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
 
     bool PeelFastSyncBlock(

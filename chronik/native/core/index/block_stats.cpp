@@ -64,9 +64,9 @@ void BlockStatsWriter::Insert(WriteTxn &txn, BlockHeight block_height,
         __int128 tx_output_sats = 0;
         for (const TxOutput &output : tx.tx->outputs) {
             if (IsOpReturn(output.script)) {
-                sum_burned_sats += NativeSats(output);
+                sum_burned_sats += output.sats;
             }
-            tx_output_sats += NativeSats(output);
+            tx_output_sats += output.sats;
         }
         if (tx.is_coinbase) {
             sum_coinbase_output_sats += tx_output_sats;
@@ -74,7 +74,7 @@ void BlockStatsWriter::Insert(WriteTxn &txn, BlockHeight block_height,
             sum_normal_output_sats += tx_output_sats;
             for (const TxInput &input : tx.tx->inputs) {
                 if (input.coin) {
-                    sum_input_sats += NativeSats(input.coin->output);
+                    sum_input_sats += input.coin->output.sats;
                 }
             }
         }

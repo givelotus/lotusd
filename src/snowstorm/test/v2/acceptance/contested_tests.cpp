@@ -7,7 +7,6 @@
 // Tagged @design_pending: a lone body denied a slot being marked at refusal, which §13 leaves to the owner.
 // The restart cases below assert nothing about a lone body before its lift, so they stand under either choice.
 // Case A of the restart, refused with two tracked spenders and past the bound, is evidence only and isn't here.
-#include "../harness/stats_v537.h"
 #include "fixture_v2.h"
 #include "round_driver.h"
 #include "vote_script.h"
@@ -19,12 +18,7 @@ using namespace snowstorm::v2::test::rounds;
 
 namespace {
 using snowstorm::Time;
-constexpr std::uint32_t K37 = 37, BOUND = 30;
-/** K=37 is odd, so an even split has 36 voters and one slot abstaining: 18:18 moves neither member (§8.2). */
-constexpr std::uint32_t EVEN = K37 - 1, HALF = EVEN / 2;
-/** y=24 at K=37 is t_in, so it keeps a lone stored-IN body IN, and a member's counters up since 24>K/2, below the
- * gate of 31, so no item run forms (§8.2, §8.3). */
-constexpr std::uint32_t KEEP_IN = 24;
+constexpr std::uint32_t K32 = 32, BOUND = 30;
 /** W={c} plus a pair split evenly, so neither member's counters move. */
 struct EvenPair {
     TxHandle a, b, c;
@@ -33,14 +27,14 @@ struct EvenPair {
     ShortId ida{}, idb{}, idc{};
     explicit EvenPair(std::uint64_t seed, bool with_common = true)
         : a(make_body(seed)), b(make_conflict(seed + 1, a)), c(make_body(seed + 2)),
-          s(seed, K37 + 1, 512, with_common ? std::vector<TxHandle>{c, a, b} : std::vector<TxHandle>{a, b}, no_min_time, long_first_round()), d(s.host, s.node) {
+          s(seed, K32 + 1, 512, with_common ? std::vector<TxHandle>{c, a, b} : std::vector<TxHandle>{a, b}, sample_32, long_first_round()), d(s.host, s.node) {
         ida = s.host.id_of(s.node, a);
         idb = s.host.id_of(s.node, b);
         idc = s.host.id_of(s.node, c);
     }
     void even_round() {
         d.await();
-        vote(d, EVEN, {{idc, EVEN}, {ida, HALF}, {idb, HALF}});
+        vote(d, K32, {{idc, K32}, {ida, K32 / 2}, {idb, K32 / 2}});
     }
     void run_to_bound() {
         for (std::uint32_t round = 0; round < BOUND; ++round) {
@@ -68,10 +62,26 @@ LinkOptions with_rtt(Time rtt) {
 
 BOOST_AUTO_TEST_SUITE(snowstorm_v2_acceptance)
 
+// §8.5's table, from K=7, the owner's floor. Mutation: an item table, or y=K alone, gives other values.
+BOOST_AUTO_TEST_CASE(T38_the_default_bound_follows_k_as_the_table_states) {
+    struct Row {
+        std::uint32_t k, bound;
+    };
+    for (const auto &row : {Row{7, 69}, Row{8, 43}, Row{9, 38}, Row{10, 73}, Row{11, 47}, Row{12, 47}, Row{13, 37}, Row{14, 34}, Row{15, 50}, Row{16, 39}, Row{26, 30}, Row{32, 30}, Row{37, 30}}) {
+        BOOST_TEST_CONTEXT("K=" << row.k) {
+            BOOST_CHECK_EQUAL(default_contested_bound(default_run_table(), row.k), row.bound);
+            BOOST_CHECK_EQUAL(ov::default_contested_bound(row.k, root_law(row.k)), row.bound);
+        }
+    }
+}
+
 // Mutation: a bound other than 30 fails one of the two counts. Keeping a preferred member while
 // contested fails the flags and W. Blocking the rest of W, or holding it back, fails the freeze.
 BOOST_AUTO_TEST_CASE(T38_thirty_rounds_then_both_out_and_the_rest_of_w_freezes) {
+    // §8.5: zero selects the bound by K, by the node's function and by the independent one.
     BOOST_REQUIRE_EQUAL(Config{}.contested_bound, 0U);
+    BOOST_REQUIRE_EQUAL(default_contested_bound(default_run_table(), K32), BOUND);
+    BOOST_REQUIRE_EQUAL(ov::default_contested_bound(K32, root_law(K32)), BOUND);
     EvenPair p(38000);
     auto after = p.s.host.stats(p.s.node);
     BOOST_CHECK(observed(after, p.a).effective_in != observed(after, p.b).effective_in);
@@ -100,7 +110,7 @@ BOOST_AUTO_TEST_CASE(T38_a_mark_outlasts_votes_below_the_gate_while_counters_and
     p.run_to_bound();
     for (unsigned round = 0; round < 4; ++round) {
         p.d.await();
-        vote(p.d, K37, {{p.idc, K37}, {p.ida, 22}});
+        vote(p.d, K32, {{p.idc, K32}, {p.ida, 22}});
         const auto after = p.s.host.stats(p.s.node);
         BOOST_CHECK(!observed(after, p.a).effective_in);
         BOOST_CHECK_EQUAL(find_item(after, p.ida)->run_length, 0U);
@@ -121,12 +131,12 @@ BOOST_AUTO_TEST_CASE(T38_a_contested_member_keeps_its_run_and_final_in_lifts_the
     EvenPair p(38150);
     p.run_to_bound();
     p.expect_both_contested();
-    const auto law = item_law(K37);
+    const auto law = item_law(K32);
     ov::ItemState model;
     for (unsigned round = 1; round <= 2; ++round) {
         p.d.await();
-        vote(p.d, EVEN, {{p.idc, EVEN}, {p.ida, EVEN}, {p.idb, HALF}});
-        model.round(K37, EVEN, 0, law, {true}); // 36 YES with one slot abstaining, so b stays 18:18.
+        vote(p.d, K32, {{p.idc, K32}, {p.ida, K32}, {p.idb, K32 / 2}});
+        model.round(K32, K32, 0, law, {true, false});
         const auto after = p.s.host.stats(p.s.node);
         const auto *item = find_item(after, p.ida);
         BOOST_REQUIRE(item != nullptr);
@@ -137,8 +147,8 @@ BOOST_AUTO_TEST_CASE(T38_a_contested_member_keeps_its_run_and_final_in_lifts_the
         BOOST_CHECK(!observed(after, p.a).blocked_by_conflict);
     }
     p.d.await();
-    vote(p.d, EVEN, {{p.idc, EVEN}, {p.ida, EVEN}, {p.idb, HALF}});
-    model.round(K37, EVEN, 0, law, {true});
+    vote(p.d, K32, {{p.idc, K32}, {p.ida, K32}, {p.idb, K32 / 2}});
+    model.round(K32, K32, 0, law, {true, false});
     BOOST_REQUIRE(model.final_side == ov::Side::in);
     const auto after = p.s.host.stats(p.s.node);
     BOOST_CHECK(find_item(after, p.ida)->finality == Finality::final_in);
@@ -152,12 +162,12 @@ BOOST_AUTO_TEST_CASE(T38_final_in_member_is_immune) {
     EvenPair p(seed_with_lower_first(38200));
     for (unsigned round = 0; round < 3; ++round) {
         p.d.await();
-        vote(p.d, EVEN, {{p.idc, EVEN}, {p.ida, EVEN}, {p.idb, HALF}});
+        vote(p.d, K32, {{p.idc, K32}, {p.ida, K32}, {p.idb, K32 / 2}});
     }
     BOOST_REQUIRE(find_item(p.s.host.stats(p.s.node), p.ida)->finality == Finality::final_in);
     for (std::uint32_t round = 3; round < BOUND + 5; ++round) {
         p.d.await();
-        vote(p.d, EVEN, {{p.idc, EVEN}, {p.ida, HALF}, {p.idb, HALF}});
+        vote(p.d, K32, {{p.idc, K32}, {p.ida, K32 / 2}, {p.idb, K32 / 2}});
     }
     const auto after = p.s.host.stats(p.s.node);
     BOOST_CHECK_EQUAL(after.counters.contested_sets, 0U);
@@ -169,7 +179,7 @@ BOOST_AUTO_TEST_CASE(T38_final_in_member_is_immune) {
 // reaches it in this script. A mark released at rollover puts the pair back in W after the first cut.
 BOOST_AUTO_TEST_CASE(T38_clocks_and_marks_run_across_rollover) {
     const auto c = make_body(38500), a = make_body(38501), b = make_conflict(38502, a);
-    Scripted s(38500, K37 + 1, 512, {c}, no_min_time, long_first_round());
+    Scripted s(38500, K32 + 1, 512, {c}, sample_32, long_first_round());
     Driver d(s.host, s.node);
     const auto idc = s.host.id_of(s.node, c), ida = s.host.id_of(s.node, a), idb = s.host.id_of(s.node, b);
     s.host.admit(s.node, a);
@@ -177,7 +187,7 @@ BOOST_AUTO_TEST_CASE(T38_clocks_and_marks_run_across_rollover) {
     std::uint32_t ended = 0;
     for (; ended < 10; ++ended) {
         d.await();
-        vote(d, K37, {{idc, K37}});
+        vote(d, K32, {{idc, K32}});
     }
     // Both wait in U through this epoch. The epoch freezes on c.
     for (unsigned round = 0; round < 8 && frozen_count(s.host, s.node) == 0; ++round, ++ended) {
@@ -193,11 +203,11 @@ BOOST_AUTO_TEST_CASE(T38_clocks_and_marks_run_across_rollover) {
     BOOST_CHECK(observed(after, a).effective_in != observed(after, b).effective_in);
     for (; ended < BOUND - 1; ++ended) {
         d.await();
-        vote(d, EVEN, {{ida, HALF}, {idb, HALF}});
+        vote(d, K32, {{ida, K32 / 2}, {idb, K32 / 2}});
     }
     BOOST_CHECK(observed(s.host.stats(s.node), a).effective_in != observed(s.host.stats(s.node), b).effective_in);
     d.await();
-    vote(d, EVEN, {{ida, HALF}, {idb, HALF}});
+    vote(d, K32, {{ida, K32 / 2}, {idb, K32 / 2}});
     after = s.host.stats(s.node);
     BOOST_CHECK(!observed(after, a).effective_in);
     BOOST_CHECK(!observed(after, b).effective_in);
@@ -237,7 +247,7 @@ BOOST_AUTO_TEST_CASE(T38_a_mark_survives_rollover_a_lone_body_keeps_it_and_a_lat
     p.s.host.admit(p.s.node, second);
     const auto second_id = p.s.host.id_of(p.s.node, second);
     p.d.await();
-    vote(p.d, K37, {{second_id, K37}, {p.ida, K37}});
+    vote(p.d, K32, {{second_id, K32}, {p.ida, K32}});
     after = p.s.host.stats(p.s.node);
     BOOST_CHECK(observed(after, second).body_class == BodyClass::active);
     BOOST_CHECK(!observed(after, second).effective_in);
@@ -272,7 +282,7 @@ BOOST_AUTO_TEST_CASE(T38_merged_sets_take_the_earlier_clock_and_a_later_body_tak
     const auto idl = p.s.host.id_of(p.s.node, late), idd = p.s.host.id_of(p.s.node, d1);
     BOOST_CHECK(observed(p.s.host.stats(p.s.node), d1).body_class == BodyClass::open);
     p.d.await();
-    vote(p.d, K37, {{p.idc, K37}, {idl, K37}, {idd, K37}});
+    vote(p.d, K32, {{p.idc, K32}, {idl, K32}, {idd, K32}});
     after = p.s.host.stats(p.s.node);
     BOOST_CHECK(observed(after, late).body_class == BodyClass::active);
     BOOST_CHECK(observed(after, d1).body_class == BodyClass::active);
@@ -285,50 +295,62 @@ BOOST_AUTO_TEST_CASE(T38_merged_sets_take_the_earlier_clock_and_a_later_body_tak
     BOOST_CHECK_EQUAL(fetches_of(p.s.host, p.s.node, idl), 0U);
 }
 
-// Mutation: losing the mark at an idle cut's return step lets the cut reselect the pair, and W fills.
-// A tip that keeps the mark leaves the pair out afterwards. Row 2's idle column: refusing to activate a
-// contested body leaves it in U, and making a cut due performs one that nothing asked for.
-BOOST_AUTO_TEST_CASE(T38_pair_alone_waits_in_u_through_an_idle_cut_and_a_tip_clears_it) {
+// §5.4 v5.28, the owner's decision on Q1: the idle cut keeps the contested pair active with its
+// tallies, and only the tip clears them. §8.5: the mark outlasts the cut, so neither side is IN.
+// Mutation: a return step that sends the pair to U fails its class; one that discards item state
+// fails the kept counters; losing the mark at the cut lets a side go IN; a tip that keeps the mark,
+// or the tallies, fails the last checks.
+BOOST_AUTO_TEST_CASE(T38_pair_alone_keeps_its_tallies_through_an_idle_cut_and_a_tip_clears_them) {
     EvenPair p(38400, false);
-    for (std::uint32_t round = 0; round < BOUND; ++round) {
+    // One round with a majority each way first, so both items have counters to keep: an even round moves none.
+    p.d.await();
+    vote(p.d, K32, {{p.ida, 20}, {p.idb, 12}});
+    for (std::uint32_t round = 0; round < 2 * BOUND && p.s.host.stats(p.s.node).counters.contested_sets == 0; ++round) {
         p.d.await();
-        vote(p.d, EVEN, {{p.ida, HALF}, {p.idb, HALF}});
+        vote(p.d, K32, {{p.ida, K32 / 2}, {p.idb, K32 / 2}});
     }
     auto after = p.s.host.stats(p.s.node);
     BOOST_REQUIRE_GE(after.counters.contested_sets, 1U);
     BOOST_CHECK(after.working_root == oracle_root({}));
-    // An idle cut is due now. The return step moves the pair to U, and rule 3 keeps it there.
+    struct Tally {
+        std::uint64_t in, out;
+    };
+    const auto tally = [&](const Stats &s, ShortId id) {
+        const auto *item = find_item(s, id);
+        BOOST_REQUIRE(item != nullptr);
+        return Tally{item->count_in, item->count_out};
+    };
+    const auto ta = tally(after, p.ida), tb = tally(after, p.idb);
+    BOOST_REQUIRE_GT(ta.in + ta.out + tb.in + tb.out, 0U);
+    // An idle cut is due now. The return step keeps the pair active, with its tallies.
     const auto cuts = after.counters.cuts_performed;
     BOOST_REQUIRE(p.s.host.run_until([&](const Host &h) { return h.stats(p.s.node).counters.cuts_performed > cuts; }, p.s.host.now() + 30000000));
     after = p.s.host.stats(p.s.node);
     BOOST_CHECK(after.idle);
-    BOOST_CHECK(observed(after, p.a).body_class == BodyClass::open);
-    BOOST_CHECK(observed(after, p.b).body_class == BodyClass::open);
-    // A disclosure while idle activates the contested body, W stays empty, and no cut becomes due.
-    const auto idle_cuts = after.counters.cuts_performed;
-    p.d.await();
-    vote(p.d, K37, {{p.ida, K37}});
-    after = p.s.host.stats(p.s.node);
-    BOOST_CHECK(observed(after, p.a).body_class == BodyClass::active);
-    BOOST_CHECK(observed(after, p.b).body_class == BodyClass::open);
-    BOOST_CHECK(!observed(after, p.a).effective_in);
-    BOOST_CHECK(after.idle);
-    BOOST_CHECK(find_item(after, p.ida)->preference == Preference::out);
-    p.s.host.run_for(10000000);
-    BOOST_CHECK_EQUAL(p.s.host.stats(p.s.node).counters.cuts_performed, idle_cuts);
+    for (const auto &[body, id, kept] : {std::tuple{p.a, p.ida, ta}, std::tuple{p.b, p.idb, tb}}) {
+        BOOST_CHECK(observed(after, body).body_class == BodyClass::active);
+        BOOST_CHECK(!observed(after, body).effective_in);
+        const auto now = tally(after, id);
+        BOOST_CHECK_EQUAL(now.in, kept.in);
+        BOOST_CHECK_EQUAL(now.out, kept.out);
+    }
     // Unrelated traffic is unaffected.
     const auto other = make_body(38410);
     p.s.host.admit(p.s.node, other);
     BOOST_REQUIRE(p.s.host.run_until([&](const Host &h) { return observed(h.stats(p.s.node), other).body_class == BodyClass::active; }, p.s.host.now() + 30000000));
     after = p.s.host.stats(p.s.node);
-    BOOST_CHECK(observed(after, p.a).body_class == BodyClass::open);
+    BOOST_CHECK(observed(after, p.a).body_class == BodyClass::active);
     BOOST_CHECK(after.working_root == oracle_root({key_of(other)}));
-    // A tip reset clears it, and the pair is voted on again.
+    // A tip reset clears the mark and the tallies, and the pair is voted on again.
     p.s.host.change_tip(p.s.node, tip_with({p.a, p.b}, 1));
     after = p.s.host.stats(p.s.node);
     BOOST_CHECK(observed(after, p.a).body_class == BodyClass::active);
     BOOST_CHECK(observed(after, p.b).body_class == BodyClass::active);
     BOOST_CHECK(observed(after, p.a).effective_in != observed(after, p.b).effective_in);
+    for (const auto id : {p.s.host.id_of(p.s.node, p.a), p.s.host.id_of(p.s.node, p.b)}) {
+        const auto fresh = tally(after, id);
+        BOOST_CHECK_EQUAL(fresh.in + fresh.out, 0U);
+    }
 }
 
 namespace {
@@ -342,7 +364,7 @@ struct Denied {
     bool a_held;
     explicit Denied(std::uint64_t seed, bool a_tracked = true)
         : c(make_body(seed)), a(make_body(seed + 1)), x(make_conflict(seed + 2, a)),
-          s(seed, K37 + 1, 512, a_tracked ? std::vector<TxHandle>{c, a} : std::vector<TxHandle>{c}, no_min_time, long_first_round()), d(s.host, s.node),
+          s(seed, K32 + 1, 512, a_tracked ? std::vector<TxHandle>{c, a} : std::vector<TxHandle>{c}, sample_32, long_first_round()), d(s.host, s.node),
           shared(a->spent_inputs()[0]), a_held(a_tracked) {
         idc = s.host.id_of(s.node, c);
         ida = s.host.id_of(s.node, a);
@@ -363,8 +385,8 @@ struct Denied {
         rule_all(s.host, s.node, s.peers, idx, limit_rule());
         d.await();
         // A peer naming a would be a discovery of it, so only a tracked a is named here.
-        if (a_held) vote(d, K37, {{idc, K37}, {ida, K37}, {idx, 1}});
-        else vote(d, K37, {{idc, K37}, {idx, 1}});
+        if (a_held) vote(d, K32, {{idc, K32}, {ida, K32}, {idx, 1}});
+        else vote(d, K32, {{idc, K32}, {idx, 1}});
         BOOST_REQUIRE(s.host.run_until([&](const Host &h) { return h.stats(s.node).counters.hold_backoffs >= 1; }, s.host.now() + 30000000));
     }
 };
@@ -384,7 +406,7 @@ BOOST_AUTO_TEST_CASE(T38_hold_limit_marks_a_lone_tracked_body_until_the_tip, SNO
     BOOST_CHECK(p.s.host.ledger(p.s.node).reports.empty());
     for (unsigned round = 0; round < 2; ++round) {
         p.d.await();
-        vote(p.d, K37, {{p.idc, K37}, {p.ida, KEEP_IN}});
+        vote(p.d, K32, {{p.idc, K32}, {p.ida, 22}});
         BOOST_CHECK(!observed(p.s.host.stats(p.s.node), p.a).effective_in);
     }
     // A freeze on the rest doesn't clear it, and the next epoch leaves a in U.
@@ -414,7 +436,7 @@ BOOST_AUTO_TEST_CASE(T38_a_mark_on_an_untracked_outpoint_applies_when_the_body_a
     BOOST_CHECK(observed(after, p.a).body_class == BodyClass::open);
     // A disclosure activates it, and it stays out of W.
     p.d.await();
-    vote(p.d, K37, {{p.idc, K37}, {p.ida, K37}});
+    vote(p.d, K32, {{p.idc, K32}, {p.ida, K32}});
     after = p.s.host.stats(p.s.node);
     BOOST_CHECK(observed(after, p.a).body_class == BodyClass::active);
     BOOST_CHECK(!observed(after, p.a).effective_in);
@@ -426,7 +448,7 @@ BOOST_AUTO_TEST_CASE(T38_no_mark_on_an_outpoint_a_final_in_body_spends) {
     Denied p(38900);
     for (unsigned round = 0; round < 3; ++round) {
         p.d.await();
-        vote(p.d, K37, {{p.idc, K37}, {p.ida, K37}});
+        vote(p.d, K32, {{p.idc, K32}, {p.ida, K32}});
     }
     BOOST_REQUIRE(find_item(p.s.host.stats(p.s.node), p.ida)->finality == Finality::final_in);
     p.refuse();
@@ -436,12 +458,13 @@ BOOST_AUTO_TEST_CASE(T38_no_mark_on_an_outpoint_a_final_in_body_spends) {
 }
 
 // Mutation: a record over the limit evicting an older mark, or going uncounted, fails the exact count. The
-// outcome's other effects standing is checked by the backoff and the `refused` record (§7.3, v5.37).
+// outcome's other effects standing is checked by the backoff and the ended record.
 BOOST_AUTO_TEST_CASE(T38_marks_at_the_limit_are_counted_and_the_outcome_stands) {
     constexpr std::uint64_t limit = 8, per_list = 6;
     const auto c = make_body(39010);
     const std::vector<TxHandle> refused{make_body(39011), make_body(39012)};
-    Scripted s(39010, K37 + 1, 512, {c}, [](Config &config) {
+    Scripted s(39010, K32 + 1, 512, {c}, [](Config &config) {
+        config.sample_size = K32;
         config.contested_min_time = 0;
         config.max_indexed_inputs = limit;
         config.max_inputs_per_body = per_list;
@@ -463,16 +486,17 @@ BOOST_AUTO_TEST_CASE(T38_marks_at_the_limit_are_counted_and_the_outcome_stands) 
         rule_all(s.host, s.node, s.peers, idx, rule);
         const auto backoffs = s.host.stats(s.node).counters.hold_backoffs;
         d.await();
-        vote(d, K37, {{idc, K37}, {idx, 1}});
+        vote(d, K32, {{idc, K32}, {idx, 1}});
         BOOST_REQUIRE(s.host.run_until([&](const Host &h) { return h.stats(s.node).counters.hold_backoffs > backoffs; }, s.host.now() + 30000000));
-        // §7.3 (v5.37): a hold_limit makes the live record `refused`, and its ID a refused ID in N.
-        BOOST_CHECK(v537::has_refused_record(s.host.stats(s.node), idx));
+        BOOST_CHECK(find_record(s.host.stats(s.node), idx) == nullptr);
     }
     BOOST_CHECK_EQUAL(s.host.stats(s.node).counters.contested_marks_dropped, 2 * per_list - limit);
     BOOST_CHECK(s.host.last_error(s.node) != ApiError::host_contract_error);
 }
 
 namespace {
+/** y=21 at K=32 keeps a lone body IN and a member's counters up, below the gate, so no item run forms. */
+constexpr std::uint32_t KEEP_IN = 21;
 struct Refuser {
     Scripted &s;
     Driver &d;
@@ -480,7 +504,7 @@ struct Refuser {
     /** Other bodies the replies keep IN. */
     std::vector<ShortId> others{};
     std::map<ShortId, std::uint32_t> votes(std::map<ShortId, std::uint32_t> named) const {
-        named[idc] = K37;
+        named[idc] = K32;
         for (const auto id : others) named[id] = KEEP_IN;
         return named;
     }
@@ -496,14 +520,13 @@ struct Refuser {
         rule.conflict_outpoints = {outpoint};
         rule_all(s.host, s.node, s.peers, idx, rule);
         d.await();
-        vote(d, K37, votes({{ida, KEEP_IN}, {idx, 1}}));
-        // §7.3 (v5.37): the refusal leaves x a refused ID, which the replies here vote OUT.
-        BOOST_REQUIRE(s.host.run_until([&](const Host &h) { return fetches_of(h, s.node, idx) >= 1 && v537::has_refused_record(h.stats(s.node), idx); }, s.host.now() + 3000000));
+        vote(d, K32, votes({{ida, KEEP_IN}, {idx, 1}}));
+        BOOST_REQUIRE(s.host.run_until([&](const Host &h) { return fetches_of(h, s.node, idx) >= 1 && find_record(h.stats(s.node), idx) == nullptr; }, s.host.now() + 3000000));
     }
     void rounds(std::uint32_t count, ShortId ida) {
         for (std::uint32_t round = 0; round < count; ++round) {
             d.await();
-            vote(d, K37, {{idc, K37}, {ida, KEEP_IN}});
+            vote(d, K32, {{idc, K32}, {ida, KEEP_IN}});
         }
     }
 };
@@ -520,7 +543,7 @@ BOOST_AUTO_TEST_CASE(T38_a_second_spender_lifts_in_one_order_and_prevents_the_bi
     }
     { // Second spender first: nothing to lift, since two tracked spenders set no bit.
         const auto c = make_body(39300), a = make_body(39301), b = make_conflict(39302, a), x = make_conflict(39303, a);
-        Scripted s(39300, K37 + 1, 512, {c, a, b}, no_min_time, long_first_round());
+        Scripted s(39300, K32 + 1, 512, {c, a, b}, sample_32, long_first_round());
         Driver d(s.host, s.node);
         Refuser refuser{s, d, s.host.id_of(s.node, c)};
         refuser.refuse(x, a->spent_inputs()[0], s.host.id_of(s.node, a));
@@ -617,7 +640,8 @@ BOOST_AUTO_TEST_CASE(T38_a_set_with_no_record_is_contested_until_a_member_is_fin
     const auto make = [&](std::uint64_t seed, TxHandle &c, TxHandle &a, std::unique_ptr<Scripted> &s) {
         c = make_body(seed);
         a = make_body(seed + 1);
-        s = std::make_unique<Scripted>(seed, K37 + 1, 512, std::vector<TxHandle>{c, a}, [](Config &config) {
+        s = std::make_unique<Scripted>(seed, K32 + 1, 512, std::vector<TxHandle>{c, a}, [](Config &config) {
+            config.sample_size = K32;
             config.max_indexed_inputs = limit;
             config.max_inputs_per_body = per_list;
         }, long_first_round());
@@ -636,8 +660,8 @@ BOOST_AUTO_TEST_CASE(T38_a_set_with_no_record_is_contested_until_a_member_is_fin
         rule.conflict_outpoints = list;
         rule_all(s.host, s.node, s.peers, id, rule);
         d.await();
-        vote(d, K37, {{s.host.id_of(s.node, c), K37}, {s.host.id_of(s.node, a), KEEP_IN}, {id, 1}});
-        BOOST_REQUIRE(s.host.run_until([&](const Host &h) { return fetches_of(h, s.node, id) >= 1 && v537::has_refused_record(h.stats(s.node), id); }, s.host.now() + 3000000));
+        vote(d, K32, {{s.host.id_of(s.node, c), K32}, {s.host.id_of(s.node, a), KEEP_IN}, {id, 1}});
+        BOOST_REQUIRE(s.host.run_until([&](const Host &h) { return fetches_of(h, s.node, id) >= 1 && find_record(h.stats(s.node), id) == nullptr; }, s.host.now() + 3000000));
     };
     { // A spender leaving returns the other to W.
         TxHandle c, a;
@@ -663,7 +687,7 @@ BOOST_AUTO_TEST_CASE(T38_a_set_with_no_record_is_contested_until_a_member_is_fin
         BOOST_REQUIRE(!observed(s->host.stats(s->node), a).effective_in);
         for (unsigned round = 0; round < 8 && find_item(s->host.stats(s->node), ida)->finality != Finality::final_in; ++round) {
             d.await();
-            vote(d, K37, {{idc, K37}, {ida, K37}});
+            vote(d, K32, {{idc, K32}, {ida, K32}});
         }
         BOOST_REQUIRE(find_item(s->host.stats(s->node), ida)->finality == Finality::final_in);
         BOOST_CHECK(observed(s->host.stats(s->node), a).effective_in);
@@ -675,7 +699,7 @@ BOOST_AUTO_TEST_CASE(T38_a_set_with_no_record_is_contested_until_a_member_is_fin
 // the review asks for count first. Mutation: marking every outpoint the refused body spends takes b out.
 BOOST_AUTO_TEST_CASE(T39_a_count_refusal_lists_one_outpoint_and_a_lone_spender_of_another_is_unmarked) {
     const auto c = make_body(39950), a1 = make_body(39951), a2 = make_conflict(39952, a1), b = make_body(39953), x = make_conflict(39954, a1);
-    Scripted s(39950, K37 + 1, 512, {c, a1, a2, b}, no_min_time, long_first_round());
+    Scripted s(39950, K32 + 1, 512, {c, a1, a2, b}, sample_32, long_first_round());
     Driver d(s.host, s.node);
     Refuser refuser{s, d, s.host.id_of(s.node, c), {s.host.id_of(s.node, b)}};
     refuser.refuse(x, a1->spent_inputs()[0], s.host.id_of(s.node, a1));
@@ -691,7 +715,7 @@ BOOST_AUTO_TEST_CASE(T39_a_count_refusal_lists_one_outpoint_and_a_lone_spender_o
 BOOST_AUTO_TEST_CASE(T38_the_two_spender_test_counts_a_body_open_in_u_and_one_retired) {
     { // Open: a2 arrives after the cut and waits in U.
         const auto c = make_body(39960), a1 = make_body(39961), a2 = make_conflict(39962, a1), x = make_conflict(39963, a1);
-        Scripted s(39960, K37 + 1, 512, {c, a1}, no_min_time, long_first_round());
+        Scripted s(39960, K32 + 1, 512, {c, a1}, sample_32, long_first_round());
         Driver d(s.host, s.node);
         s.host.admit(s.node, a2);
         BOOST_REQUIRE(observed(s.host.stats(s.node), a2).body_class == BodyClass::open);
@@ -704,13 +728,13 @@ BOOST_AUTO_TEST_CASE(T38_the_two_spender_test_counts_a_body_open_in_u_and_one_re
     }
     { // Retired: a2 goes to FINAL-out and stays tracked.
         const auto c = make_body(39970), a1 = make_body(39971), a2 = make_conflict(39972, a1), x = make_conflict(39973, a1);
-        Scripted s(39970, K37 + 1, 512, {c, a1, a2}, no_min_time, long_first_round());
+        Scripted s(39970, K32 + 1, 512, {c, a1, a2}, sample_32, long_first_round());
         Driver d(s.host, s.node);
         const auto idc = s.host.id_of(s.node, c), ida1 = s.host.id_of(s.node, a1), ida2 = s.host.id_of(s.node, a2);
         auto after = s.host.stats(s.node);
         for (unsigned i = 0; i < 24 && find_item(after, ida2)->finality != Finality::final_out; ++i) {
             d.await();
-            vote(d, K37, {{idc, K37}, {ida1, K37}});
+            vote(d, K32, {{idc, K32}, {ida1, K32}});
             after = s.host.stats(s.node);
         }
         BOOST_REQUIRE(find_item(after, ida2)->finality == Finality::final_out);
@@ -731,7 +755,7 @@ BOOST_AUTO_TEST_CASE(T38_the_body_left_on_an_outpoint_is_in_no_conflict_set) {
     auto after = p.s.host.stats(p.s.node);
     for (unsigned i = 0; i < 4; ++i) {
         p.d.await();
-        vote(p.d, K37, {{p.idc, K37}, {p.ida, 22}, {p.idb, 15}});
+        vote(p.d, K32, {{p.idc, K32}, {p.ida, 22}, {p.idb, 15}});
     }
     after = p.s.host.stats(p.s.node);
     BOOST_REQUIRE(find_item(after, p.idb)->preference == Preference::out);
@@ -739,13 +763,13 @@ BOOST_AUTO_TEST_CASE(T38_the_body_left_on_an_outpoint_is_in_no_conflict_set) {
     // In the set, y=n moves nothing.
     const auto even_b = [&] {
         p.d.await();
-        vote(p.d, EVEN, {{p.idc, EVEN}, {p.ida, HALF}, {p.idb, HALF}});
+        vote(p.d, K32, {{p.idc, K32}, {p.ida, K32 / 2}, {p.idb, K32 / 2}});
         return p.s.host.stats(p.s.node);
     };
     const auto in_set = find_item(after, p.idb)->count_out;
     after = even_b();
     BOOST_CHECK_EQUAL(find_item(after, p.idb)->count_out, in_set);
-    // Alone, it's stored OUT in no set, so it isn't kept, and §8.2's other rule reads the same votes: 18 is below t_out=19.
+    // Alone, it's stored OUT in no set, so it isn't kept, and §8.2's other rule reads the same votes: 16 is below t_out.
     p.s.host.remove(p.s.node, key_of(p.a));
     after = p.s.host.stats(p.s.node);
     BOOST_REQUIRE(find_item(after, p.idb)->preference == Preference::out);
@@ -754,7 +778,7 @@ BOOST_AUTO_TEST_CASE(T38_the_body_left_on_an_outpoint_is_in_no_conflict_set) {
     BOOST_CHECK(after.working_root == oracle_root({key_of(p.c)}));
     const auto alone = find_item(after, p.idb)->count_out;
     p.d.await();
-    vote(p.d, EVEN, {{p.idc, EVEN}, {p.idb, HALF}});
+    vote(p.d, K32, {{p.idc, K32}, {p.idb, K32 / 2}});
     after = p.s.host.stats(p.s.node);
     BOOST_CHECK_EQUAL(find_item(after, p.idb)->count_out, alone + 1);
     BOOST_CHECK(!observed(after, p.b).effective_in);
@@ -771,7 +795,7 @@ BOOST_AUTO_TEST_CASE(T38_with_no_spender_left_nothing_is_marked_and_a_later_body
     p.s.host.remove(p.s.node, key_of(p.b));
     const auto rest = [&] {
         p.d.await();
-        vote(p.d, K37, {{p.idc, K37}});
+        vote(p.d, K32, {{p.idc, K32}});
     };
     for (std::uint32_t round = 10; round < BOUND + 5; ++round) rest();
     auto after = p.s.host.stats(p.s.node);
@@ -795,6 +819,74 @@ BOOST_AUTO_TEST_CASE(T38_with_no_spender_left_nothing_is_marked_and_a_later_body
     BOOST_CHECK(observed(after, later).body_class == BodyClass::open);
 }
 
+// §8.1: below D=7, "working epoch, K, runs, counters, marks and clocks are unchanged", and a clock counts
+// ended rounds, so time spent off adds nothing. §8.5: a K lowered within an epoch raises the bound and unsets no mark.
+// Mutation: a clock reset by the drop, or one counting time or skipped rounds, fires on the wrong round of the
+// first arm. Marks cleared when rounds stop, or at the lower K's higher bound, fail the second.
+BOOST_AUTO_TEST_CASE(T21_marks_and_clocks_stand_across_a_drop_below_seven) {
+    constexpr std::uint32_t k = K32, bound = BOUND;
+    const auto drop_to_six = [](Scripted &s) {
+        for (std::size_t i = 6; i < s.peers.size(); ++i) s.host.disconnect_peer(s.node, s.peers[i]);
+        s.host.run_for(120000000);
+        BOOST_CHECK(!s.host.stats(s.node).round.open);
+    };
+    { // Ten rounds, one that the drop ends, then back to 33 peers and on to the bound.
+        const auto c = make_body(21100), a = make_body(21101), b = make_conflict(21102, a);
+        Scripted s(21100, k + 1, 512, {c, a, b}, sample_32, with_rtt(1000));
+        Driver d(s.host, s.node);
+        const auto idc = s.host.id_of(s.node, c), ida = s.host.id_of(s.node, a), idb = s.host.id_of(s.node, b);
+        const auto even = [&] {
+            d.await();
+            vote(d, k, {{idc, k}, {ida, k / 2}, {idb, k / 2}});
+        };
+        for (unsigned round = 0; round < 10; ++round) even();
+        const auto before = s.host.stats(s.node);
+        d.await();
+        drop_to_six(s);
+        auto after = s.host.stats(s.node);
+        BOOST_CHECK_EQUAL(after.latched_k, before.latched_k);
+        BOOST_CHECK_EQUAL(after.counters.contested_sets, 0U);
+        BOOST_CHECK(after.working_root == before.working_root);
+        BOOST_CHECK_EQUAL(find_item(after, ida)->count_in, find_item(before, ida)->count_in);
+        BOOST_CHECK_EQUAL(find_item(after, idc)->finality == Finality::final_in, find_item(before, idc)->finality == Finality::final_in);
+        for (unsigned i = 0; i < k + 1 - 6; ++i) s.host.connect_wire(s.node, silent_peer(), with_rtt(1000));
+        // Eleven rounds have ended, so 18 more leave the clock one short and the next fires it.
+        for (std::uint32_t round = 11; round < bound - 1; ++round) even();
+        after = s.host.stats(s.node);
+        BOOST_CHECK_EQUAL(after.counters.contested_sets, 0U);
+        BOOST_CHECK(observed(after, a).effective_in != observed(after, b).effective_in);
+        even();
+        after = s.host.stats(s.node);
+        BOOST_CHECK_GE(after.counters.contested_sets, 1U);
+        BOOST_CHECK(!observed(after, a).effective_in && !observed(after, b).effective_in);
+    }
+    { // Marked at K=32, then off, then K=7 with its bound of 69: still out.
+        const auto c = make_body(21110), a = make_body(21111), b = make_conflict(21112, a);
+        Scripted s(21110, k + 1, 512, {c, a, b}, sample_32, with_rtt(1000));
+        Driver d(s.host, s.node);
+        const auto idc = s.host.id_of(s.node, c), ida = s.host.id_of(s.node, a), idb = s.host.id_of(s.node, b);
+        for (std::uint32_t round = 0; round < bound; ++round) {
+            d.await();
+            vote(d, k, {{idc, k}, {ida, k / 2}, {idb, k / 2}});
+        }
+        const auto marks = s.host.stats(s.node).counters.contested_sets;
+        BOOST_REQUIRE_GE(marks, 1U);
+        d.await();
+        drop_to_six(s);
+        auto after = s.host.stats(s.node);
+        BOOST_CHECK(!observed(after, a).effective_in && !observed(after, b).effective_in);
+        s.host.connect_wire(s.node, silent_peer(), with_rtt(1000));
+        for (unsigned round = 0; round < 3; ++round) {
+            const auto opened = d.await();
+            BOOST_REQUIRE_EQUAL(opened.round.k, 7U);
+            vote(d, 7, {{idc, 7}, {ida, 3}, {idb, 3}});
+            after = s.host.stats(s.node);
+            BOOST_CHECK(!observed(after, a).effective_in && !observed(after, b).effective_in);
+        }
+        BOOST_CHECK_EQUAL(after.counters.contested_sets, marks);
+    }
+}
+
 // §8.5, v5.9: a bound also needs contested_min_time since its set's clock first started, read at round end.
 // Mutation: no time test marks at the 30th round, and fails the first check. Time added to the rounds, or a mark that
 // needs a second bound, fails the mark's position. A timer that marks with no round end fails the check at T. A
@@ -803,7 +895,7 @@ BOOST_AUTO_TEST_CASE(T38_the_bound_waits_for_contested_min_time_and_fires_at_the
     constexpr Time min_time = 2000000;
     BOOST_REQUIRE_EQUAL(Config{}.contested_min_time, min_time);
     const auto c = make_body(39800), a = make_body(39801), b = make_conflict(39802, a);
-    Scripted s(39800, K37 + 1, 512, {c, a, b}, {}, with_rtt(1000));
+    Scripted s(39800, K32 + 1, 512, {c, a, b}, [](Config &config) { config.sample_size = K32; }, with_rtt(1000));
     const auto start = s.host.now();
     Driver d(s.host, s.node);
     const auto idc = s.host.id_of(s.node, c), ida = s.host.id_of(s.node, a), idb = s.host.id_of(s.node, b);
@@ -817,7 +909,7 @@ BOOST_AUTO_TEST_CASE(T38_the_bound_waits_for_contested_min_time_and_fires_at_the
     // Rounds well past the bound, in far less than the time.
     for (std::uint32_t round = 0; round < BOUND + 10; ++round) {
         d.await();
-        vote(d, EVEN, {{idc, EVEN}, {ida, HALF}, {idb, HALF}});
+        vote(d, K32, {{idc, K32}, {ida, K32 / 2}, {idb, K32 / 2}});
     }
     BOOST_REQUIRE_LT(s.host.now(), start + min_time);
     auto after = s.host.stats(s.node);
@@ -836,14 +928,14 @@ BOOST_AUTO_TEST_CASE(T38_the_bound_waits_for_contested_min_time_and_fires_at_the
 
     // Zero turns it off: the 30th round, at once.
     const auto x = make_body(39810), y = make_body(39811), z = make_conflict(39812, y);
-    Scripted off(39810, K37 + 1, 512, {x, y, z}, no_min_time, with_rtt(1000));
+    Scripted off(39810, K32 + 1, 512, {x, y, z}, sample_32, with_rtt(1000));
     const auto off_start = off.host.now();
     Driver off_driver(off.host, off.node);
     const auto idx = off.host.id_of(off.node, x), idy = off.host.id_of(off.node, y), idz = off.host.id_of(off.node, z);
     for (std::uint32_t round = 0; round < BOUND; ++round) {
         BOOST_REQUIRE_EQUAL(off.host.stats(off.node).counters.contested_sets, 0U);
         off_driver.await();
-        vote(off_driver, EVEN, {{idx, EVEN}, {idy, HALF}, {idz, HALF}});
+        vote(off_driver, K32, {{idx, K32}, {idy, K32 / 2}, {idz, K32 / 2}});
     }
     BOOST_CHECK_GE(off.host.stats(off.node).counters.contested_sets, 1U);
     BOOST_CHECK_LT(off.host.now(), off_start + min_time);
@@ -855,14 +947,14 @@ BOOST_AUTO_TEST_CASE(T38_the_bound_waits_for_contested_min_time_and_fires_at_the
 BOOST_AUTO_TEST_CASE(T38_a_lifts_restart_gives_the_rounds_back_and_leaves_the_time) {
     constexpr Time min_time = 2000000;
     const auto c = make_body(39820), a = make_body(39821), b = make_conflict(39822, a), x = make_conflict(39823, a);
-    Scripted s(39820, K37 + 1, 512, {c, a, b}, {}, with_rtt(1000));
+    Scripted s(39820, K32 + 1, 512, {c, a, b}, [](Config &config) { config.sample_size = K32; }, with_rtt(1000));
     const auto start = s.host.now();
     Driver d(s.host, s.node);
     const auto idc = s.host.id_of(s.node, c), ida = s.host.id_of(s.node, a), idb = s.host.id_of(s.node, b);
     Refuser refuser{s, d, idc};
     for (unsigned round = 0; round < 10; ++round) {
         d.await();
-        vote(d, EVEN, {{idc, EVEN}, {ida, HALF}, {idb, HALF}});
+        vote(d, K32, {{idc, K32}, {ida, K32 / 2}, {idb, K32 / 2}});
     }
     s.host.remove(s.node, key_of(b));
     refuser.refuse(x, a->spent_inputs()[0], ida);
@@ -879,21 +971,20 @@ BOOST_AUTO_TEST_CASE(T38_a_lifts_restart_gives_the_rounds_back_and_leaves_the_ti
     BOOST_REQUIRE_LT(s.host.now(), lift + min_time);
 }
 
-// §7.7 with the flag off, T54's only required part. The core's half of "identical": the record becomes `refused` as
-// §7.3 (v5.37) says, y>=a for 3 rounds fetches nothing, since a hold_limit refused ID waits for its backoff to clear
-// (§7.3, "Refetch"), and displace and gate_fetches stay false and 0. The host audit checks displace on every FetchBody
-// in every case. Mutation: a gate that runs with the flag off fetches here.
-BOOST_AUTO_TEST_CASE(T54_with_the_gate_off_a_refused_record_stays_refused_and_votes_fetch_nothing) {
+// §7.7 with the flag off, T54's only required part. The core's half of "identical": the record ends as §7.3 says,
+// y>=a for 3 rounds fetches nothing, and displace and gate_fetches stay false and 0. The host audit checks
+// displace on every FetchBody in every case. Mutation: a gate that runs with the flag off fetches here.
+BOOST_AUTO_TEST_CASE(T54_with_the_gate_off_a_refused_record_ends_and_votes_fetch_nothing) {
     BOOST_CHECK(!Config{}.evidence_gate);
     Denied p(39990);
     p.refuse();
-    BOOST_REQUIRE(v537::has_refused_record(p.s.host.stats(p.s.node), p.idx));
+    BOOST_REQUIRE(find_record(p.s.host.stats(p.s.node), p.idx) == nullptr);
     const auto fetches = fetches_of(p.s.host, p.s.node, p.idx);
     for (unsigned round = 0; round < 4; ++round) {
         p.d.await();
-        vote(p.d, K37, {{p.idc, K37}, {p.ida, KEEP_IN}, {p.idx, threshold(K37)}});
+        vote(p.d, K32, {{p.idc, K32}, {p.ida, KEEP_IN}, {p.idx, threshold(K32)}});
         BOOST_CHECK_EQUAL(fetches_of(p.s.host, p.s.node, p.idx), fetches);
-        BOOST_CHECK(v537::has_refused_record(p.s.host.stats(p.s.node), p.idx));
+        BOOST_CHECK(find_record(p.s.host.stats(p.s.node), p.idx) == nullptr);
     }
     BOOST_CHECK_EQUAL(p.s.host.stats(p.s.node).counters.gate_fetches, 0U);
 }
@@ -904,7 +995,7 @@ BOOST_AUTO_TEST_CASE(T41_flip_and_flip_back_with_a_child_on_each_side) {
     const auto seed = seed_with_lower_first(41000);
     const auto a = make_body(seed), b = make_conflict(seed + 1, a), c = make_body(seed + 2);
     const auto child_a = make_child(seed + 3, {a}), grandchild_a = make_child(seed + 4, {child_a}), child_b = make_child(seed + 5, {b});
-    Scripted s(seed, K37 + 1, 512, {c, a, b, child_a, grandchild_a}, no_min_time, long_first_round());
+    Scripted s(seed, K32 + 1, 512, {c, a, b, child_a, grandchild_a}, sample_32, long_first_round());
     Driver d(s.host, s.node);
     const auto ida = s.host.id_of(s.node, a), idb = s.host.id_of(s.node, b), idc = s.host.id_of(s.node, c);
     const auto ch = s.host.id_of(s.node, child_a), gr = s.host.id_of(s.node, grandchild_a);
@@ -918,16 +1009,15 @@ BOOST_AUTO_TEST_CASE(T41_flip_and_flip_back_with_a_child_on_each_side) {
         BOOST_CHECK(observed(after, grandchild_a).blocked_by_dependency == !a_side);
     };
     expect(true);
-    // Children keep t_in=24 support throughout, so only the parent's flip moves them (§8.2). In the set, 24 is IN and
-    // 11 is OUT.
+    // Children keep t_in support throughout, so only the parent's flip moves them.
     for (unsigned round = 0; round < 2; ++round) {
         d.await();
-        vote(d, K37, {{idc, K37}, {idb, KEEP_IN}, {ida, 11}, {ch, KEEP_IN}, {gr, KEEP_IN}});
+        vote(d, K32, {{idc, K32}, {idb, 21}, {ida, 11}, {ch, 21}, {gr, 21}});
     }
     expect(false);
     for (unsigned round = 0; round < 4; ++round) {
         d.await();
-        vote(d, K37, {{idc, K37}, {ida, KEEP_IN}, {idb, 11}, {ch, KEEP_IN}, {gr, KEEP_IN}});
+        vote(d, K32, {{idc, K32}, {ida, 21}, {idb, 11}, {ch, 21}, {gr, 21}});
     }
     expect(true);
     (void)child_b;

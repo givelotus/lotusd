@@ -15,19 +15,9 @@ returns these objects together, using the selected node parameters:
   raw hex `base58prefixes` (`pubkeyhash`, `scripthash`). These describe implemented
   codecs, not planned native MAST-address templates.
 - `mining`: `pow` (below) and `testgeneration` (test-chain generation support).
-- `features`: `legacytransactions` (whether this network accepts transactions in
-  the inherited format: only regtest does), implemented `nativetransactions`,
-  `message_signing` (`lotus-chain-bound-compact-ecdsa-v1`),
-  `native_keyhash_message_signing` (`true`) and `message_address`. A message
-  signature is a 65-byte compact recoverable ECDSA signature (base64, low S,
-  compressed-key header) over the double SHA-256 of the serialized string
-  `"Lotus Signed Message:\n"`, the byte 1, the network's 32-byte chain id and the
-  serialized message, so a signature made for one network does not verify on
-  another. `signmessagewithprivkey` signs with the key itself; `signmessage` and
-  `verifymessage` accept a native key-hash address (`message_address`: `format`
-  `xpiaddr`, the network's `hrp`, `types` `[1]`, `keyhash` `blake3-xonly32`: the
-  hash of the key's 32-byte x coordinate) and an inherited
-  pay-to-public-key-hash address.
+- `features`: implemented `legacytransactions`, `nativetransactions`, and
+  `message_signing` (`legacy-p2pkh`). Message signing does not imply native MAST
+  message verification support.
 - `node`: compiled `client` and numeric `version`, for diagnostics, not chain selection.
 
 A client chooses its compiled ChainAdaptor using this explicit identity and
@@ -78,25 +68,3 @@ compact target occupies bytes 32–35. Every network, regtest included,
 has its own nonzero chain id. Derive it from the descriptor,
 never from a currency ticker. Nonce work must preserve all other header and
 transaction bytes, including the state root and serialized block size.
-
-## Changing the coinbase
-
-A block's state root does not depend on its coinbase. The coins a coinbase
-creates enter the committed coin tree with the next block, so the state root
-of a block follows from its parent and its transactions other than the
-coinbase. Fees and block cost are checked against the coinbase but are not
-committed in the state root.
-
-A miner that changes the coinbase of a block it was given (its outputs, its
-data field, its size) therefore keeps the state root and must recompute only:
-
-1. the transaction root, whose first leaf is the coinbase;
-2. the header's block size, when the coinbase's serialized size changed;
-3. the block id, from the new header.
-
-The block must still be valid: the coinbase may claim no more than the
-subsidy and fees, must pay the outputs the rules require, and must stay
-within the coinbase size and output limits. `getblocktemplate`,
-`getminingjob` and `getrawunsolvedblock` return a state root that stays right
-under any such change; `getblockmonetarystate` reports the coin tree root
-(`utxo_root`) of a connected block for comparison.

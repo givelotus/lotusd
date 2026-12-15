@@ -108,8 +108,6 @@ void SnowstormNode::Impl::handle_reply(PeerId peer, detail::PeerState &state, co
         }
     }
     if (slot_index == round_.slots.size()) {
-        // §8.3 [v5.44]: a proof poll's answer is correlated apart from the round's slots.
-        if (handle_adoption_proof(peer, correlation, bytes)) return;
         // §6.9: only after no current slot matched. Reads the fixed bytes only, and casts no vote.
         auto &timing = peer_timing_.find(peer)->second;
         if (correlation.kind != Kind::reply_abstain && timing.late_poll_id != 0 && correlation.poll_id == timing.late_poll_id) {
@@ -241,12 +239,6 @@ void SnowstormNode::Impl::handle_diff(Slot &slot, const ReplyDiff &reply) {
     std::set_difference(basis.begin(), basis.end(), excluded.begin(), excluded.end(), std::back_inserter(asserted));
     slot.state = SlotState::voted;
     vote_all(slot, asserted);
-    if (excluded.empty()) {
-        std::vector<ShortId> absent(reply.wanted.begin(), reply.wanted.end()), extra(reply.missing.begin(), reply.missing.end());
-        std::sort(absent.begin(), absent.end());
-        std::sort(extra.begin(), extra.end());
-        record_reported(slot, absent, extra);
-    }
     ++round_.sizing.match_or_diff_replies;
     const std::uint64_t difference = reply.missing.size() + reply.wanted.size();
     sizing_policy_->record(DecodedObservation{difference, difference});
@@ -321,17 +313,6 @@ void SnowstormNode::Impl::handle_fallback(std::size_t slot_index, const Reply &r
             if (agreeing == round_.candidates.size() && asserted == round_.candidates.size()) {
                 ++counters_.same_ids_different_root;
                 slot.same_ids = true;
-            }
-            if (reply.exclusions.empty()) {
-                // §8.3 [v5.44]: the reported set against A_cap, kept only within the claim limit.
-                std::vector<ShortId> reported, kept;
-                std::set_difference(reference.begin(), reference.end(), minus.begin(), minus.end(), std::back_inserter(kept));
-                std::set_union(kept.begin(), kept.end(), plus.begin(), plus.end(), std::back_inserter(reported));
-                const auto &a_cap = round_.advertised;
-                std::vector<ShortId> absent, extra;
-                std::set_difference(a_cap.begin(), a_cap.end(), reported.begin(), reported.end(), std::back_inserter(absent));
-                std::set_difference(reported.begin(), reported.end(), a_cap.begin(), a_cap.end(), std::back_inserter(extra));
-                if (absent.size() + extra.size() <= limits_.max_outbound_claims) record_reported(slot, absent, extra);
             }
             ++round_.sizing.decoded_replies;
             const std::uint64_t count = plus.size() + minus.size();

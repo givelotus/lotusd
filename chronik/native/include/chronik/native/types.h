@@ -27,18 +27,14 @@ using Bytes = std::vector<uint8_t>;
 using ByteView = std::span<const uint8_t>;
 
 /**
- * 32-byte hash in digest order: the bytes as hashed and as sent on the wire.
- * This is also the order it is written in hex (HashToHex) and stored in the
- * protobuf bytes fields.
+ * 32-byte hash in the node's INTERNAL (little-endian) byte order, exactly as
+ * the Rust Chronik stores them (TxId::to_bytes / BlockHash::to_bytes).
  */
 struct Hash32 {
     std::array<uint8_t, 32> b{};
     auto operator<=>(const Hash32 &) const = default;
     bool IsNull() const { return *this == Hash32{}; }
-    /**
-     * The bytes last first. This is the order of some index keys on disk and
-     * of the token id inside an SLP message. It is never a display form.
-     */
+    /** Bytes in reversed (big-endian, display) order. */
     std::array<uint8_t, 32> Reversed() const {
         std::array<uint8_t, 32> r;
         for (size_t i = 0; i < 32; ++i) {
@@ -101,22 +97,8 @@ struct TxOutput {
      * forwards it.
      */
     Bytes state_root{};
-    /**
-     * Lotus: the id of the token the output carries (HAS_TOKEN), so `sats`
-     * is a quantity of that token, not native atoms. Host-provided; nullopt
-     * elsewhere.
-     */
-    std::optional<Hash32> token_id{};
     bool operator==(const TxOutput &) const = default;
 };
-
-/**
- * The native atoms of an output or coin: `sats`, or zero for a token output.
- * Every native total of a block or transaction adds this and nothing else.
- */
-inline int64_t NativeSats(const TxOutput &output) {
-    return output.token_id ? 0 : output.sats;
-}
 
 struct Coin {
     TxOutput output{};
@@ -131,22 +113,13 @@ struct TxInput {
     /** scriptSig, or host-defined (V2: coinbase data / witness[0].script). */
     Bytes script{};
     uint32_t sequence{};
-    /**
-     * Spent coin; Coin{} for coinbase (as Rust), nullopt if unresolved
-     * (decoded txs) and for a mint input, which spends no coin.
-     */
+    /** Spent coin; Coin{} for coinbase (as Rust), nullopt if unresolved (decoded txs). */
     std::optional<Coin> coin{};
     /**
      * The input took the coin under the expiry rule, without its script
      * (hosts whose coins expire).
      */
     bool expired_spend{};
-    /**
-     * A mint input (Lotus flags 3): it names a token (prev_out = token id,
-     * 0) and spends no coin. Served in its place among the tx's inputs;
-     * every index skips it where it reads a spent coin or outpoint.
-     */
-    bool is_mint{};
     bool operator==(const TxInput &) const = default;
 };
 

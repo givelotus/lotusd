@@ -62,19 +62,16 @@ private:
         const std::chrono::seconds time;
         const Amount feeDelta;
         const unsigned height;
-        const uint64_t entry_sequence;
         //! No peer had fetched it yet when the reorganisation began
         const bool unbroadcast;
         TxInfo(const std::chrono::seconds &time_, Amount feeDelta_,
-               unsigned height_, uint64_t entry_sequence_,
-               bool unbroadcast_) noexcept
+               unsigned height_, bool unbroadcast_) noexcept
             : time(time_), feeDelta(feeDelta_), height(height_),
-              entry_sequence(entry_sequence_), unbroadcast(unbroadcast_) {}
+              unbroadcast(unbroadcast_) {}
     };
 
     using TxInfoMap = std::unordered_map<TxId, TxInfo, SaltedTxIdHasher>;
-    /// populated by importMempool(); the original tx entry times, feeDeltas,
-    /// heights and entry sequences
+    /// populated by importMempool(); the original tx entry times and feeDeltas
     TxInfoMap txInfo;
 
     void addTransaction(const CTransactionRef &tx) {

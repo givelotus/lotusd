@@ -10,8 +10,7 @@ namespace chronik::native::mem {
 
 Mempool::Mempool(std::shared_ptr<const GroupDef> script_group,
                  bool enable_token_index, bool is_lokad_id_index_enabled,
-                 std::unique_ptr<MempoolTokenHook> token_hook,
-                 const std::vector<const GroupDef *> &ext_groups)
+                 std::unique_ptr<MempoolTokenHook> token_hook)
     : m_script_group(std::move(script_group)),
       m_script_history(*m_script_group), m_script_utxos(*m_script_group),
       m_token_hook(std::move(token_hook)),
@@ -28,35 +27,6 @@ Mempool::Mempool(std::shared_ptr<const GroupDef> script_group,
         m_token_id_utxos = std::make_unique<MempoolGroupUtxos>(
             m_token_hook->TokenIdGroup());
     }
-    for (const GroupDef *group : ext_groups) {
-        ExtGroup ext{group, nullptr, nullptr};
-        if (group->TxHistoryConf()) {
-            ext.history = std::make_unique<MempoolGroupHistory>(*group);
-        }
-        if (group->UtxoConf()) {
-            ext.utxos = std::make_unique<MempoolGroupUtxos>(*group);
-        }
-        m_ext_groups.push_back(std::move(ext));
-    }
-}
-
-const Mempool::ExtGroup *Mempool::FindExt(const GroupDef &group) const {
-    for (const ExtGroup &ext : m_ext_groups) {
-        if (ext.group == &group) {
-            return &ext;
-        }
-    }
-    return nullptr;
-}
-
-const MempoolGroupHistory *Mempool::ExtHistory(const GroupDef &group) const {
-    const ExtGroup *ext = FindExt(group);
-    return ext ? ext->history.get() : nullptr;
-}
-
-const MempoolGroupUtxos *Mempool::ExtUtxos(const GroupDef &group) const {
-    const ExtGroup *ext = FindExt(group);
-    return ext ? ext->utxos.get() : nullptr;
 }
 
 bool Mempool::IsMempoolTx(const TxId &txid) const {
@@ -81,14 +51,6 @@ MempoolResult Mempool::Insert(const KvStore &store, MempoolTx mempool_tx) {
     }
     if (m_is_lokad_id_index_enabled) {
         m_lokad_id_history.Insert(mempool_tx, nullptr);
-    }
-    for (ExtGroup &ext : m_ext_groups) {
-        if (ext.history) {
-            ext.history->Insert(mempool_tx, nullptr);
-        }
-        if (ext.utxos) {
-            ext.utxos->Insert(mempool_tx, is_mempool_tx, nullptr);
-        }
     }
     // Like Rust's HashMap::insert, a duplicate replaces the entry, then fails
     const auto [it, inserted] = m_txs.insert_or_assign(txid, mempool_tx);
@@ -123,14 +85,6 @@ MempoolResult Mempool::Remove(const TxId &txid) {
     if (m_is_lokad_id_index_enabled) {
         m_lokad_id_history.Remove(mempool_tx, nullptr);
     }
-    for (ExtGroup &ext : m_ext_groups) {
-        if (ext.history) {
-            ext.history->Remove(mempool_tx, nullptr);
-        }
-        if (ext.utxos) {
-            ext.utxos->Remove(mempool_tx, is_mempool_tx, nullptr);
-        }
-    }
     return MempoolResult{std::move(mempool_tx), std::move(token_id_aux)};
 }
 
@@ -153,14 +107,6 @@ std::optional<MempoolTx> Mempool::RemoveMined(const TxId &txid) {
     }
     if (m_is_lokad_id_index_enabled) {
         m_lokad_id_history.Remove(mempool_tx, nullptr);
-    }
-    for (ExtGroup &ext : m_ext_groups) {
-        if (ext.history) {
-            ext.history->Remove(mempool_tx, nullptr);
-        }
-        if (ext.utxos) {
-            ext.utxos->RemoveMined(mempool_tx, nullptr);
-        }
     }
     return mempool_tx;
 }

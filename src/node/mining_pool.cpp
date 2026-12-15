@@ -61,15 +61,6 @@
 namespace lotus::v2::node {
 
 namespace {
-
-/**
- * A target is a number the block hash is compared with, so it is written as
- * a number: most significant digit first. It is held in a uint256 as the
- * bytes proof of work reads, least significant first.
- */
-std::string TargetHex(const uint256 &target) {
-    return UintToArith256(target).GetHex();
-}
 PoolPayee PayeeOf(const CTxOut &payout) {
     return payout.vBranches.at(0);
 }
@@ -99,7 +90,7 @@ UniValue ShareSubmissionResult::ToUniValue() const {
         obj.pushKV("share_hash", share_hash.GetHex());
     }
     if (!share_target.IsNull()) {
-        obj.pushKV("share_target", TargetHex(share_target));
+        obj.pushKV("share_target", share_target.GetHex());
     }
     obj.pushKV("accepted_shares", accepted_shares);
     obj.pushKV("rejected_shares", rejected_shares);
@@ -554,98 +545,6 @@ double MiningPoolManager::EstimateWorkerHashrateLocked(
     return (expected_hashes_per_share * 1000.0) / static_cast<double>(avg_ms);
 }
 
-bool MiningPoolManager::AssembleAgainForMempool(
-    std::chrono::microseconds since_built,
-    std::chrono::microseconds build_took) {
-    // Below this a build costs less than the bookkeeping is worth, and a job
-    // is never older than the mempool.
-    static constexpr std::chrono::milliseconds CHEAP_BUILD{50};
-    static constexpr int BUILD_SHARE{20};
-    return build_took < CHEAP_BUILD || since_built >= BUILD_SHARE * build_took;
-}
-
-struct MiningPoolManager::AssembledTemplateCache {
-    BlockHash tip;
-    unsigned int transactions_updated{0};
-    std::chrono::steady_clock::time_point built_at;
-    std::chrono::microseconds build_took{0};
-    ::node::TemplatePolicyState policy;
-    std::shared_ptr<const ::node::MiningTemplateSnapshot> tmpl;
-};
-
-std::shared_ptr<const ::node::MiningTemplateSnapshot>
-MiningPoolManager::AssembledTemplate(const Config &config,
-                                     ::node::NodeContext &node,
-                                     ChainstateManager &chainman) {
-    if (!node.mempool) {
-        throw MiningJobRetry();
-    }
-    const CTxMemPool &mempool = *node.mempool;
-    ::node::SnapshotPublisher &publisher =
-        node.snapshot_publisher ? *node.snapshot_publisher
-                                : ::node::GetGlobalSnapshotPublisher();
-    // Before cs_main: the pool's mutex is never held while taking it.
-    const CTxOut payout = [&] {
-        std::lock_guard<std::mutex> lock(m_mutex);
-        return GetFallbackPayoutLocked();
-    }();
-    LOCK(cs_main);
-    Chainstate &chainstate = chainman.ActiveChainstate();
-    const CBlockIndex *tip = chainstate.m_chain.Tip();
-    if (!tip) {
-        throw MiningJobRetry();
-    }
-    const ::node::TemplatePolicyState policy{
-        ::node::TemplatePolicyStateOn(mempool, tip->GetBlockHash())};
-    const unsigned int transactions_updated = mempool.GetTransactionsUpdated();
-    std::lock_guard<std::mutex> lock(m_assembled_mutex);
-    // Kept while the tip and what the host froze are what it was built
-    // from: either changing replaces it at once, so a job never holds a
-    // transaction that spends an input of a frozen payment. The mempool
-    // alone replaces it at once while a build is cheap, and no more often
-    // than AssembleAgainForMempool allows once it is not.
-    const auto started{std::chrono::steady_clock::now()};
-    if (m_assembled && m_assembled->tip == tip->GetBlockHash() &&
-        m_assembled->policy == policy &&
-        (m_assembled->transactions_updated == transactions_updated ||
-         !AssembleAgainForMempool(
-             std::chrono::duration_cast<std::chrono::microseconds>(
-                 started - m_assembled->built_at),
-             m_assembled->build_took))) {
-        return m_assembled->tmpl;
-    }
-    // A pool's coinbase is a version 7 coinbase; the job replaces this one's
-    // outputs with its own.
-    ::node::BlockAssembler::Options options;
-    options.coinbase_version = 7;
-    std::unique_ptr<::node::CBlockTemplate> built;
-    try {
-        built = ::node::BlockAssembler{::node::BlockFitter(config), chainstate,
-                                       &mempool, options,
-                                       node.avalanche.get()}
-                    .CreateNewBlock(payout);
-    } catch (const std::runtime_error &) {
-        throw MiningJobRetry();
-    }
-    if (!built) {
-        throw MiningJobRetry();
-    }
-    auto next = std::make_shared<AssembledTemplateCache>();
-    next->tip = tip->GetBlockHash();
-    next->transactions_updated = transactions_updated;
-    next->policy = policy;
-    next->built_at = std::chrono::steady_clock::now();
-    next->build_took = std::chrono::duration_cast<std::chrono::microseconds>(
-        next->built_at - started);
-    auto tmpl = std::make_shared<::node::MiningTemplateSnapshot>(
-        ::node::MiningTemplateOf(*built, *tip,
-                                 publisher.AllocateTemplateId()));
-    publisher.RecordMiningTemplate(*tmpl);
-    next->tmpl = std::move(tmpl);
-    m_assembled = std::move(next);
-    return m_assembled->tmpl;
-}
-
 UniValue MiningPoolManager::GetMiningJobJSON(const Config &config,
                                              ::node::NodeContext &node,
                                              const std::string &worker_id,
@@ -660,49 +559,31 @@ UniValue MiningPoolManager::GetMiningJobJSON(const Config &config,
     const CChainParams &chainparams = config.GetChainParams();
     const Consensus::Params &consensusParams = chainparams.GetConsensus();
 
-    if (!::node::MayHandOutBlockTemplate(chainparams,
-                                         chainman.IsInitialBlockDownload())) {
-        throw MiningInitialSync();
-    }
-
     ::node::SnapshotPublisher &publisher =
         node.snapshot_publisher ? *node.snapshot_publisher
                                 : ::node::GetGlobalSnapshotPublisher();
 
-    // Where the template comes from is one rule for the whole node: the
-    // block assembler while a Snowstorm host runs, so that a job holds what
-    // the host froze, and the published snapshot otherwise.
-    std::shared_ptr<const ::node::MiningTemplateSnapshot> assembled;
-    std::shared_ptr<const ::node::ChainAndMempoolSnapshot> snap;
-    if (::node::AssemblerBuildsTemplates()) {
-        assembled = AssembledTemplate(config, node, chainman);
-    } else {
-        snap = publisher.Load();
-        {
-            LOCK(cs_main);
-            const CBlockIndex *tip = chainman.ActiveTip();
-            const BlockHash tip_hash = tip ? tip->GetBlockHash() : BlockHash();
-            if (!snap || !snap->chain_valid ||
-                snap->chainman_ptr != &chainman ||
-                !snap->mining_template.template_valid ||
-                snap->best_block_hash != tip_hash) {
-                ::node::PublishChainTipSnapshot(chainman, node.mempool.get());
-                snap = publisher.Load();
-            }
+    auto snap = publisher.Load();
+    {
+        LOCK(cs_main);
+        const CBlockIndex *tip = chainman.ActiveTip();
+        const BlockHash tip_hash = tip ? tip->GetBlockHash() : BlockHash();
+        if (!snap || !snap->chain_valid || snap->chainman_ptr != &chainman ||
+            !snap->mining_template.template_valid ||
+            snap->best_block_hash != tip_hash) {
+            ::node::PublishChainTipSnapshot(chainman, node.mempool.get());
+            snap = publisher.Load();
         }
-
-        if (!snap || !snap->chain_valid ||
-            !snap->mining_template.template_valid) {
-            throw MiningJobRetry();
-        }
-
-        // A valid snapshot can still carry a deferred, empty template stub.
-        // Materialize this pinned snapshot before reading its selection or
-        // reward.
-        snap->EnsureMiningTemplate();
     }
-    const ::node::MiningTemplateSnapshot &tmpl =
-        assembled ? *assembled : snap->mining_template;
+
+    if (!snap || !snap->chain_valid || !snap->mining_template.template_valid) {
+        throw MiningJobRetry();
+    }
+
+    // A valid snapshot can still carry a deferred, empty template stub.
+    // Materialize this pinned snapshot before reading its selection or reward.
+    snap->EnsureMiningTemplate();
+    const ::node::MiningTemplateSnapshot &tmpl = snap->mining_template;
     tmpl.EnsureRoots();
     // Who the coinbase pays besides the pool. The lookup may take Avalanche
     // locks, so run it outside both cs_main and the pool mutex.
@@ -803,10 +684,9 @@ UniValue MiningPoolManager::GetMiningJobJSON(const Config &config,
     const uint256 hashMerkleRoot =
         ComputeV2TxRootFromSubtreeA(*coinbaseRef, tmpl.subtree_a_root);
 
-    // The state root does not depend on the coinbase: its coins enter the
-    // UTXO tree with the next block. It is the template's, whoever is paid.
-    const uint256 hashStateRoot =
-        ComputeV2StateRootFromTemplate(tmpl.v2_base_state, nBits);
+    // O(1) State root from cached V2 base state (~27 BLAKE3 hashes)
+    const uint256 hashStateRoot = ComputeV2StateRootFromTemplate(
+        tmpl.v2_base_state, *coinbaseRef, nBits);
 
     uint64_t non_cb_size = tmpl.non_cb_serialized_size;
     if (non_cb_size == 0 && !tmpl.non_coinbase_txs.empty()) {
@@ -900,9 +780,9 @@ UniValue MiningPoolManager::GetMiningJobJSON(const Config &config,
     result.pushKV("nonce_prefix", static_cast<uint64_t>(worker.nonce_prefix));
     result.pushKV("nonce_prefix_hex",
                   strprintf("%06x", worker.nonce_prefix));
-    result.pushKV("share_target", TargetHex(worker.share_target));
-    result.pushKV("network_target", TargetHex(network_target));
-    result.pushKV("target", TargetHex(worker.share_target));
+    result.pushKV("share_target", worker.share_target.GetHex());
+    result.pushKV("network_target", network_target.GetHex());
+    result.pushKV("target", worker.share_target.GetHex());
     result.pushKV("coinbase_tx_hex", EncodeHexTx(*coinbaseRef));
     result.pushKV("coinbase_outputs", std::move(coinbase_outputs));
     result.pushKV("operator_fee_bps", job_slot.operator_fee_bps);
@@ -1300,7 +1180,7 @@ UniValue MiningPoolManager::GetWorkerStatsJSON(
         const bool is_sub = (key.rfind("sub:", 0) == 0);
         obj.pushKV("worker_id", key);
         obj.pushKV("nonce_prefix", uint64_t(0));
-        obj.pushKV("share_target", TargetHex(m_initial_share_target));
+        obj.pushKV("share_target", m_initial_share_target.GetHex());
         obj.pushKV("accepted_shares", uint64_t(0));
         obj.pushKV("rejected_shares", uint64_t(0));
         obj.pushKV("worker_blocks_found", uint64_t(0));
@@ -1328,7 +1208,7 @@ UniValue MiningPoolManager::GetWorkerStatsJSON(
     obj.pushKV("worker_id", w.worker_id);
     obj.pushKV("nonce_prefix", static_cast<uint64_t>(w.nonce_prefix));
     obj.pushKV("nonce_prefix_hex", strprintf("%06x", w.nonce_prefix));
-    obj.pushKV("share_target", TargetHex(w.share_target));
+    obj.pushKV("share_target", w.share_target.GetHex());
     obj.pushKV("accepted_shares", w.accepted_shares);
     obj.pushKV("rejected_shares", w.rejected_shares);
     obj.pushKV("worker_blocks_found", w.blocks_found);

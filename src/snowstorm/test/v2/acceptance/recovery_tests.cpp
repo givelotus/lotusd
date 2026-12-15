@@ -5,7 +5,6 @@
 // The expected row for each case is read from §7.1's table, in its stated order.
 #include "fixture_v2.h"
 #include "recovery_support.h"
-#include "../harness/stats_v537.h"
 
 namespace {
 using snowstorm::Bytes;
@@ -222,9 +221,8 @@ BOOST_AUTO_TEST_CASE(T19_row2_takes_precedence_over_rejected_suspended_and_over_
         BOOST_CHECK(has_class(r.st(), x, BodyClass::active));
         BOOST_CHECK(holds(r.st().rejected, fetch.short_id));
     }
-    { // Over-quota donor with an open body. §7.3 Bounds (v5.38): a refused ID counts toward M, so the quota's refused
-      // IDs would fill M=8 and y's admission would be beyond it. M=64 leaves room, with the same Q of 16.
-        Rig r(0x743139723204ULL, MIN_PEERS, 64);
+    { // Over-quota donor with an open body.
+        Rig r(0x743139723204ULL, MIN_PEERS, 8);
         r.fill_quota(r.peer(0));
         BOOST_REQUIRE(peer_of(r.st(), r.peer(0))->over_quota);
         const auto y = make_body(0x7904);
@@ -234,19 +232,8 @@ BOOST_AUTO_TEST_CASE(T19_row2_takes_precedence_over_rejected_suspended_and_over_
         BOOST_CHECK(has_class(r.st(), y, BodyClass::active));
     }
     { // Suspended with an open body.
-        Rig r(0x743139723205ULL, MIN_PEERS, 4);
+        Rig r(0x743139723205ULL, 12, 4);
         r.suspend();
-        // §7.3 Bounds (v5.38): the suspension's refused IDs fill M, so y would be beyond it. "FINAL-out ends it and its
-        // record" (§7.3 End), and the marks stay to the tip, so every voter NO on them ends them and the node stays
-        // suspended.
-        for (unsigned round = 0; round < 16; ++round) {
-            const auto ids = v537::refused_ids(r.st());
-            if (!ids || ids->empty()) break;
-            for (const auto p : r.unanswered_slots()) r.host.inject(r.node, p, r.diff_from(p, with(r, {r.c})));
-            r.next_round();
-        }
-        if (const auto ids = v537::refused_ids(r.st())) BOOST_REQUIRE(ids->empty());
-        BOOST_REQUIRE(r.st().suspended_unadmitted);
         const auto y = make_body(0x7905);
         r.host.admit(r.node, y);
         const auto actions = r.say(r.peer(11), with(r, {r.c, y}));
@@ -311,9 +298,7 @@ BOOST_AUTO_TEST_CASE(T19_row4_rejected_and_locally_rejected_change_nothing) {
             Rig r(0x743139723403ULL + idle, MIN_PEERS, 64, {}, idle);
             const auto x = make_body(0x7b02);
             const auto fetch = r.disclose(r.peer(0), x);
-            // §7.3 (v5.37): the other reasons leave a live record `refused`, whose ID is in Ref and takes row 1, so
-            // frozen_conflict is the refusal that ends the record and leaves the ID locally rejected in both columns.
-            r.refused(fetch, x, RefusalReason::frozen_conflict);
+            r.refused(fetch, x);
             BOOST_REQUIRE(holds(r.st().local_rejected, fetch.short_id));
             const auto actions = r.say(r.peer(1), raw_of(r, x));
             BOOST_CHECK(actions_of<FetchBody>(actions).empty());
@@ -391,7 +376,7 @@ BOOST_AUTO_TEST_CASE(T19_row5_with_a_probation_mark_rejoins_pending_but_not_ref)
 BOOST_AUTO_TEST_CASE(T19_row5_while_suspended_only_an_awaiting_record_retargets) {
     // Mutation: retargeting an in-flight record while suspended creates a new unadmitted claim in
     // this epoch; refusing an awaiting one breaks the admission obligation.
-    Rig r(0x743139723503ULL, MIN_PEERS, 4, [](Config &c) { c.idle_poll_interval = 1000; c.awaiting_admission_limit = 3600000000; }, /*idle=*/true);
+    Rig r(0x743139723503ULL, 12, 4, [](Config &c) { c.idle_poll_interval = 1000; c.awaiting_admission_limit = 3600000000; }, /*idle=*/true);
     const auto flying = make_body(0x7c03);
     const auto owed = make_body(0x7c04);
     const auto fly_fetch = r.disclose(r.peer(0), flying);
@@ -446,7 +431,7 @@ BOOST_AUTO_TEST_CASE(T19_row6_suspended_starts_no_new_claim) {
     // Mutation: allowing fetches while suspended lets a failure-mark flood keep growing the tables.
     for (const bool idle : {false, true}) {
         BOOST_TEST_CONTEXT("idle " << idle) {
-            Rig r(0x743139723601ULL + idle, MIN_PEERS, 4, [](Config &c) { c.idle_poll_interval = 1000; }, idle);
+            Rig r(0x743139723601ULL + idle, 12, 4, [](Config &c) { c.idle_poll_interval = 1000; }, idle);
             r.suspend();
             const auto x = make_body(0x7d01);
             r.stall_everywhere(x);
@@ -927,11 +912,8 @@ BOOST_AUTO_TEST_CASE(T31_final_in_pending_after_not_found_waits_with_marks) {
     BOOST_CHECK_EQUAL(anomalies_of(r.host, r.node, Anomaly::final_in_wait_abandoned), 0U);
 }
 
-BOOST_AUTO_TEST_CASE(T31_a_final_in_refusal_makes_a_refused_id_for_any_reason) {
-    // Mutation: a reason-dependent branch, a refusal that still enters final_in_waiting, or one that refetches a
-    // locally rejected ID fails here. §7.3 (v5.37): policy, resource and context make a live record `refused`, which
-    // keeps its expected hash and its FINAL-in item, is in Ref, and isn't fetched again within the tip. §7.5: it holds
-    // no veto, so nothing is abandoned.
+BOOST_AUTO_TEST_CASE(T31_final_in_pending_after_refusal_waits_for_any_reason) {
+    // Mutation: a reason-dependent branch, or rejecting the ID locally, breaks §7.6's one seam.
     for (const auto reason : {RefusalReason::policy, RefusalReason::resource, RefusalReason::context}) {
         BOOST_TEST_CONTEXT("reason " << static_cast<int>(reason)) {
             Rig r(0x7433310004ULL + static_cast<std::uint64_t>(reason));
@@ -942,19 +924,9 @@ BOOST_AUTO_TEST_CASE(T31_a_final_in_refusal_makes_a_refused_id_for_any_reason) {
             const auto stats = r.st();
             const auto *record = find_record(stats, fetch.short_id);
             BOOST_REQUIRE(record != nullptr);
-            BOOST_CHECK(v537::has_refused_record(stats, fetch.short_id));
-            BOOST_CHECK(!record->fetch_id.has_value());
+            BOOST_CHECK(record->state == RecordState::final_in_waiting);
             BOOST_CHECK(record->expected_tx_hash == x->tx_hash());
-            BOOST_REQUIRE(find_item(stats, fetch.short_id) != nullptr);
-            BOOST_CHECK(find_item(stats, fetch.short_id)->finality == Finality::final_in);
-            BOOST_CHECK(holds(stats.reference, fetch.short_id));
-            BOOST_CHECK(holds(stats.local_rejected, fetch.short_id));
             BOOST_CHECK(!holds(stats.rejected, fetch.short_id));
-            const auto count = fetches_of(r.host, r.node, fetch.short_id);
-            r.next_round();
-            BOOST_CHECK_EQUAL(fetches_of(r.host, r.node, fetch.short_id), count);
-            BOOST_CHECK(v537::has_refused_record(r.st(), fetch.short_id));
-            BOOST_CHECK_EQUAL(anomalies_of(r.host, r.node, Anomaly::final_in_wait_abandoned), 0U);
         }
     }
 }
@@ -1009,34 +981,22 @@ BOOST_AUTO_TEST_CASE(T31_late_claim_supplies_a_donor_at_round_end) {
 
 BOOST_AUTO_TEST_CASE(T31_retries_are_bounded_and_the_last_failure_abandons) {
     // Mutation: an unbounded retry loop keeps the veto and the fetch traffic for the whole tip.
-    // §7.5 (v5.37): only a lost fetch enters final_in_waiting, and a refusal makes a refused ID instead, so each retry
-    // fails with not_found here. A not_found donor is unavailable, so a late claim supplies the next one (§7.5).
-    // No matched outcome gave the record a hash, so the retries' expected hash isn't checked (§7.3).
     Rig r(0x743331000bULL);
     const auto x = make_body(0x8307);
     auto fetch = final_in_pending(r, x);
-    exhaust_donors_with_not_found(r, fetch);
-    BOOST_REQUIRE(find_record(r.st(), fetch.short_id)->state == RecordState::final_in_waiting);
     const auto max_retries = Config{}.max_final_in_retries;
     BOOST_REQUIRE_EQUAL(max_retries, 3U);
     const auto first_count = fetches_of(r.host, r.node, fetch.short_id);
-    const auto late_claim = [&] {
-        const auto late = r.host.connect_wire(r.node, silent_peer());
-        r.host.body_rule(r.node, late, fetch.short_id, r.stalled(x));
-        r.poll_from(late, with(r, {r.c, x}));
-    };
     for (std::uint32_t i = 0; i < max_retries; ++i) {
-        if (i != 0) {
-            r.not_found(fetch);
-            BOOST_REQUIRE(find_record(r.st(), fetch.short_id)->state == RecordState::final_in_waiting);
-        }
-        late_claim();
+        r.refused(fetch, x);
+        BOOST_REQUIRE(find_record(r.st(), fetch.short_id)->state == RecordState::final_in_waiting);
         r.next_round();
         BOOST_REQUIRE_EQUAL(fetches_of(r.host, r.node, fetch.short_id), first_count + i + 1);
         fetch = r.host.ledger(r.node).fetches.back();
+        BOOST_CHECK(fetch.expected_tx_hash == x->tx_hash());
         BOOST_CHECK(find_record(r.st(), fetch.short_id)->state == RecordState::in_flight);
     }
-    r.not_found(fetch);
+    r.refused(fetch, x);
     BOOST_CHECK_EQUAL(anomalies_of(r.host, r.node, Anomaly::final_in_wait_abandoned), 1U);
     const auto stats = r.st();
     BOOST_CHECK(find_record(stats, fetch.short_id) == nullptr);
@@ -1045,11 +1005,11 @@ BOOST_AUTO_TEST_CASE(T31_retries_are_bounded_and_the_last_failure_abandons) {
     BOOST_CHECK_EQUAL(fetches_of(r.host, r.node, fetch.short_id), first_count + max_retries);
 }
 
-BOOST_AUTO_TEST_CASE(T31_wait_limit_abandons_even_below_d37) {
+BOOST_AUTO_TEST_CASE(T31_wait_limit_abandons_even_below_d7) {
     // Mutation: scheduling these timers only while polling leaves a FINAL-in veto with no exit but
-    // the tip once D falls below 37 within a tip, which §§7.5 and 8.1 rule out.
+    // the tip once D falls below 7, which §7.5 rules out.
     for (const bool few_peers : {false, true}) {
-        BOOST_TEST_CONTEXT("D below 37 " << few_peers) {
+        BOOST_TEST_CONTEXT("D below 7 " << few_peers) {
             constexpr Time limit = 1000000;
             Rig r(0x743331000cULL + few_peers, MIN_PEERS, 64, [](Config &c) { c.final_in_wait_limit = limit; });
             const auto x = make_body(0x8308);
@@ -1078,7 +1038,7 @@ BOOST_AUTO_TEST_CASE(T31_awaiting_limit_for_final_and_nonfinal_records) {
     // forever when a TxAdmitted was lost to overflow.
     for (const bool final_in : {false, true}) {
         for (const bool few_peers : {false, true}) {
-            BOOST_TEST_CONTEXT("final in " << final_in << ", D below 37 " << few_peers) {
+            BOOST_TEST_CONTEXT("final in " << final_in << ", D below 7 " << few_peers) {
                 constexpr Time limit = 1000000;
                 Rig r(0x7433310010ULL + 2 * final_in + few_peers, MIN_PEERS, 64, [](Config &c) { c.awaiting_admission_limit = limit; });
                 const auto x = make_body(0x8309);
@@ -1113,17 +1073,13 @@ BOOST_AUTO_TEST_CASE(T31_awaiting_limit_for_final_and_nonfinal_records) {
 BOOST_AUTO_TEST_CASE(T31_final_in_pending_vetoes_freeze_until_it_exits) {
     // Mutation: omitting the veto freezes a batch with a decided body missing; holding it after the
     // exit stops the node freezing at all.
-    // §7.5 (v5.37): a refusal makes a refused ID, which holds no veto, and its key is in W while it is IN, so the
-    // batch freezes it as an absent member (§5.5), which v5.39 puts in the batch by key with incarnation 0 and no
-    // handle. Abandonment is the wait limit after a lost fetch.
-    enum class Exit { admission, consensus_invalid, abandonment, refusal };
-    for (const auto way : {Exit::admission, Exit::consensus_invalid, Exit::abandonment, Exit::refusal}) {
+    enum class Exit { admission, consensus_invalid, abandonment };
+    for (const auto way : {Exit::admission, Exit::consensus_invalid, Exit::abandonment}) {
         BOOST_TEST_CONTEXT("exit " << static_cast<int>(way)) {
-            constexpr Time limit = 1000000;
-            Rig r(0x7433310020ULL + static_cast<std::uint64_t>(way), MIN_PEERS, 64, [](Config &c) { c.final_in_wait_limit = limit; });
+            Rig r(0x7433310020ULL + static_cast<std::uint64_t>(way));
             const auto x = make_body(0x830a);
             auto fetch = final_in_pending(r, x);
-            // More root successes than a K=37 run needs, with no freeze.
+            // More root successes than a K=7 run needs, with no freeze.
             for (unsigned round = 0; round < 32; ++round) r.round_matching();
             BOOST_CHECK(r.host.ledger(r.node).frozen.empty());
             BOOST_CHECK_GE(r.st().root_run_length, 24U);
@@ -1133,39 +1089,21 @@ BOOST_AUTO_TEST_CASE(T31_final_in_pending_vetoes_freeze_until_it_exits) {
             } else if (way == Exit::consensus_invalid) {
                 r.invalid(fetch, x);
                 BOOST_CHECK_EQUAL(anomalies_of(r.host, r.node, Anomaly::final_in_consensus_invalid), 1U);
-            } else if (way == Exit::abandonment) {
-                exhaust_donors_with_not_found(r, fetch);
-                BOOST_REQUIRE(find_record(r.st(), fetch.short_id)->state == RecordState::final_in_waiting);
-                const auto entered = r.host.now();
-                for (unsigned round = 0; round < 4; ++round) r.round_matching();
-                BOOST_CHECK(r.host.ledger(r.node).frozen.empty());
-                BOOST_REQUIRE(r.host.run_until(
-                    [&](const Host &h) { return !h.ledger(r.node).anomalies.empty(); }, entered + limit + 1000000));
-                BOOST_CHECK_EQUAL(anomalies_of(r.host, r.node, Anomaly::final_in_wait_abandoned), 1U);
             } else {
-                r.refused(fetch, x);
-                BOOST_CHECK(v537::has_refused_record(r.st(), fetch.short_id));
-                BOOST_CHECK_EQUAL(anomalies_of(r.host, r.node, Anomaly::final_in_wait_abandoned), 0U);
+                for (std::uint32_t i = 0; i < 4; ++i) {
+                    r.refused(fetch, x);
+                    if (find_record(r.st(), fetch.short_id) == nullptr) break;
+                    r.next_round();
+                    fetch = r.host.ledger(r.node).fetches.back();
+                }
+                BOOST_CHECK_EQUAL(anomalies_of(r.host, r.node, Anomaly::final_in_wait_abandoned), 1U);
             }
             r.drive_freeze();
             const auto &frozen = r.host.ledger(r.node).frozen;
             BOOST_REQUIRE_EQUAL(frozen.size(), 1U);
             const bool holds_x = std::any_of(frozen.front().batch.begin(), frozen.front().batch.end(),
                                              [&](const auto &entry) { return entry.key == key_of(x); });
-            BOOST_CHECK_EQUAL(holds_x, way == Exit::admission || way == Exit::refusal);
-            if (way == Exit::refusal) {
-                const auto absent = v537::absent_member_count(r.st());
-                BOOST_CHECK_MESSAGE(absent.has_value(), "§10: frozen absent members aren't reported");
-                if (absent) BOOST_CHECK_EQUAL(*absent, 1U);
-                // §5.5 (v5.39): x is its key from the refusal's body_txid, with incarnation 0, no handle, and in overlay_view.
-                BOOST_CHECK_MESSAGE(v539::outcome_has_txid, "§7.3 (v5.39): BodyOutcome::body_txid isn't declared");
-                for (const auto &entry : frozen.front().batch) {
-                    if (entry.key != key_of(x)) continue;
-                    BOOST_CHECK(!entry.tx);
-                    BOOST_CHECK_EQUAL(entry.incarnation, 0U);
-                }
-                BOOST_CHECK(view_contains(frozen.front().overlay_view, key_of(x)));
-            }
+            BOOST_CHECK_EQUAL(holds_x, way == Exit::admission);
         }
     }
 }

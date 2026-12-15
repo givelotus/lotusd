@@ -3,7 +3,6 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <addresstype.h>
-#include <arith_uint256.h>
 #include <chain.h>
 #include <chainparams.h>
 #include <config.h>
@@ -45,7 +44,6 @@
 #include <algorithm>
 #include <bit>
 #include <limits>
-#include <map>
 #include <optional>
 #include <set>
 #include <string>
@@ -127,40 +125,6 @@ BOOST_AUTO_TEST_CASE(profile_anchors_unchanged) {
          {MonetaryNetwork::Testnet, MonetaryNetwork::Mainnet}) {
         BOOST_CHECK_EQUAL(MonetaryProfileFor(network).index_tail,
                           7'000ULL * ATOMS_PER_XPI);
-    }
-}
-
-// The genesis work each network's fee index is anchored to is the work of that
-// network's genesis nBits, and the shared vectors price each network at that
-// same work.
-BOOST_AUTO_TEST_CASE(fee_index_genesis_work_is_genesis_bits_work) {
-    const auto as_arith = [](const lotus::v2::Hash &bytes) {
-        uint256 le;
-        std::copy(bytes.begin(), bytes.end(), le.begin());
-        return UintToArith256(le);
-    };
-    std::map<MonetaryNetwork, arith_uint256> works;
-    for (const ChainType chain :
-         {ChainType::MAIN, ChainType::TESTNET, ChainType::REGTEST}) {
-        const auto params = CreateChainParams(*m_node.args, chain);
-        arith_uint256 target;
-        target.SetCompact(params->GenesisBlock().nBits);
-        const arith_uint256 work = (~target / (target + 1)) + 1;
-        const MonetaryNetwork network = params->GetMonetaryNetwork();
-        BOOST_CHECK(as_arith(MonetaryProfileFor(network).genesis_work) ==
-                    work);
-        works[network] = work;
-    }
-    BOOST_CHECK_EQUAL(works.size(), 3U);
-    const UniValue &rows = SharedVectors()["rate_vectors"];
-    for (size_t i = 0; i < rows.size(); ++i) {
-        BOOST_TEST_CONTEXT(rows[i]["name"].get_str()) {
-            const MonetaryNetwork network =
-                NetworkNamed(rows[i]["network"].get_str());
-            const arith_uint256 &work = works.at(network);
-            BOOST_REQUIRE(work.bits() <= 64);
-            BOOST_CHECK_EQUAL(U64(rows[i]["genesis_work"]), work.GetLow64());
-        }
     }
 }
 
@@ -355,7 +319,7 @@ BOOST_AUTO_TEST_CASE(rate_and_fee_by_hand) {
 // monorepo; src/test/data/fee_vectors.json is a byte-identical copy).
 BOOST_AUTO_TEST_CASE(shared_rate_vectors) {
     const UniValue &shared = SharedVectors();
-    BOOST_REQUIRE_EQUAL(shared["schema"].get_str(), "lotus/fee-vectors/11");
+    BOOST_REQUIRE_EQUAL(shared["schema"].get_str(), "lotus/fee-vectors/9");
     const UniValue &rows = shared["rate_vectors"];
     BOOST_REQUIRE_GE(rows.size(), 15U);
     std::set<std::string> networks;

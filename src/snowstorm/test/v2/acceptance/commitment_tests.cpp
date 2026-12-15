@@ -6,7 +6,6 @@
 // counter. Here it runs against the harness's TestCommitment and the separate oracle_root. The
 // remaining cases check how the node calls whatever commitment it is given.
 #include "fixture_v2.h"
-#include "../harness/v539.h"
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -49,7 +48,9 @@ struct ConformanceOptions {
 void commitment_conformance(const CommitmentFunction &f, const std::function<Root(const std::set<TxKey> &)> &from_scratch,
                             const std::function<std::uint64_t()> &hash_operations, const ConformanceOptions &options) {
     static_assert(noexcept(std::declval<const CommitmentFunction &>().empty()));
-    static_assert(v539::apply_is_noexcept<CommitmentFunction>());
+    static_assert(noexcept(std::declval<const CommitmentFunction &>().apply(std::declval<const CommitmentViewRef &>(),
+                                                                           std::declval<std::span<const TxHandle>>(),
+                                                                           std::declval<std::span<const TxHandle>>())));
     static_assert(noexcept(std::declval<const CommitmentView &>().root()));
     static_assert(noexcept(std::declval<const CommitmentView &>().size()));
     const auto empty = f.empty();
@@ -82,7 +83,7 @@ void commitment_conformance(const CommitmentFunction &f, const std::function<Roo
             erased = ascending(erased);
             const auto base_size = current.size();
             const auto ops_before = hash_operations ? hash_operations() : 0;
-            const auto next = v539::apply_through(f, view, inserted, erased);
+            const auto next = f.apply(view, inserted, erased);
             BOOST_REQUIRE(next != nullptr);
             if (hash_operations) {
                 const auto delta = inserted.size() + erased.size();
@@ -101,16 +102,16 @@ void commitment_conformance(const CommitmentFunction &f, const std::function<Roo
         // Path independence against the single whole-set application, and a reverse teardown.
         std::vector<TxHandle> whole;
         for (const auto &[key, body] : current) whole.push_back(body);
-        const auto rebuilt = v539::apply_through(f, f.empty(), whole, {});
+        const auto rebuilt = f.apply(f.empty(), whole, {});
         BOOST_CHECK(rebuilt->root() == view->root());
         BOOST_CHECK_EQUAL(rebuilt->size(), view->size());
         auto stepwise = f.empty();
         for (auto it = whole.rbegin(); it != whole.rend(); ++it) {
             const TxHandle single[1]{*it};
-            stepwise = v539::apply_through(f, stepwise, single, {});
+            stepwise = f.apply(stepwise, single, {});
         }
         BOOST_CHECK(stepwise->root() == view->root());
-        const auto emptied = v539::apply_through(f, view, {}, whole);
+        const auto emptied = f.apply(view, {}, whole);
         BOOST_CHECK(emptied->root() == from_scratch({}));
         BOOST_CHECK_EQUAL(emptied->size(), 0U);
     }
@@ -122,12 +123,7 @@ public:
         note();
         return inner.empty();
     }
-    // §1.6: both spans, neither marked `override`, so this compiles whichever one CommitmentFunction declares (v539.h).
-    CommitmentViewRef apply(const CommitmentViewRef &base, std::span<const TxKey> inserted, std::span<const TxKey> erased) const noexcept {
-        note();
-        return inner.apply(base, inserted, erased);
-    }
-    CommitmentViewRef apply(const CommitmentViewRef &base, std::span<const TxHandle> inserted, std::span<const TxHandle> erased) const noexcept {
+    CommitmentViewRef apply(const CommitmentViewRef &base, std::span<const TxHandle> inserted, std::span<const TxHandle> erased) const noexcept override {
         note();
         return inner.apply(base, inserted, erased);
     }
@@ -161,7 +157,7 @@ BOOST_AUTO_TEST_CASE(T28_empty_root_and_views_from_a_second_thread) {
         keys.insert(key_of(bodies.back()));
     }
     const auto ordered = ascending(bodies);
-    auto view = v539::apply_through(commitment, commitment.empty(), ordered, {});
+    auto view = commitment.apply(commitment.empty(), ordered, {});
     const auto expected = oracle_root(keys);
     std::atomic<bool> stop{};
     std::atomic<std::uint64_t> failures{}, reads{};
@@ -175,7 +171,7 @@ BOOST_AUTO_TEST_CASE(T28_empty_root_and_views_from_a_second_thread) {
     auto moving = view;
     for (const auto &body : ordered) {
         const TxHandle single[1]{body};
-        moving = v539::apply_through(commitment, moving, {}, single);
+        moving = commitment.apply(moving, {}, single);
     }
     while (reads.load() == 0) std::this_thread::yield();
     stop.store(true);
@@ -183,24 +179,6 @@ BOOST_AUTO_TEST_CASE(T28_empty_root_and_views_from_a_second_thread) {
     BOOST_CHECK_EQUAL(failures.load(), 0U);
     BOOST_CHECK(moving->root() == oracle_root({}));
     BOOST_CHECK(view->root() == expected);
-}
-// §1.6 (v5.39): ρ depends only on keys, so a key with no body commits as a body with that key would, and the
-// discipline audit flags a result holding one TxId under two keys. Checks the harness's commitment and audit.
-BOOST_AUTO_TEST_CASE(T28_keys_commit_as_their_bodies_and_a_txid_twin_breaks_discipline) {
-    TestCommitment commitment;
-    const auto a = make_body(728700), b = make_body(728701);
-    const auto twin = make_variant(728702, a);
-    std::vector<TxKey> keys{key_of(a), key_of(b)};
-    std::sort(keys.begin(), keys.end());
-    const auto by_key = commitment.apply(commitment.empty(), std::span<const TxKey>(keys), std::span<const TxKey>());
-    const auto by_body = commitment.apply(commitment.empty(), std::span<const TxHandle>(ascending({a, b})), std::span<const TxHandle>());
-    BOOST_CHECK(by_key->root() == by_body->root());
-    BOOST_CHECK(by_key->root() == oracle_root({keys.begin(), keys.end()}));
-    BOOST_CHECK(view_contains(by_key, key_of(a)));
-    BOOST_CHECK(!commitment.discipline_broken());
-    const TxKey second[1]{key_of(twin)};
-    (void)commitment.apply(by_key, std::span<const TxKey>(second), std::span<const TxKey>());
-    BOOST_CHECK(commitment.discipline_broken());
 }
 // Mutation: recomputing the working root over the whole set per change costs its size, not its delta.
 BOOST_AUTO_TEST_CASE(T28_node_cost_is_counted_against_the_delta) {

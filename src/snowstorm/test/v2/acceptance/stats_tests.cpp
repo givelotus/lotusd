@@ -21,7 +21,7 @@ using namespace snowstorm::v2::test::rounds;
 namespace v527 = snowstorm::v2::test::v527;
 
 namespace {
-constexpr std::uint32_t K37 = 37;
+constexpr std::uint32_t K32 = 32;
 PeerClaim claim_of(IdSet raw, Root root) {
     PeerClaim claim;
     claim.candidates = raw;
@@ -59,7 +59,7 @@ BOOST_AUTO_TEST_SUITE(snowstorm_v2_acceptance)
 // cut instead of the admission, or a size counting active bodies, fails the comparison.
 BOOST_AUTO_TEST_CASE(T55_stats_report_backlog_size_and_oldest_open_admission) {
     const auto c = make_body(55001), x = make_body(55002), y = make_body(55003);
-    Scripted s(55001, K37, 128, {c}, no_min_time, long_first_round());
+    Scripted s(55001, K32, 128, {c}, sample_32, long_first_round());
     Driver d(s.host, s.node);
     d.await();
     const auto t1 = s.host.now();
@@ -91,7 +91,7 @@ BOOST_AUTO_TEST_CASE(T55_stats_report_backlog_size_and_oldest_open_admission) {
 // harness clock. Mutation: a start reset at each round, or rounds counted per tip, fails the start or the count.
 BOOST_AUTO_TEST_CASE(T55_stats_report_the_unfinished_epoch) {
     const auto c = make_body(55011);
-    Scripted s(55011, K37, 128, {c}, no_min_time, long_first_round());
+    Scripted s(55011, K32, 128, {c}, sample_32, long_first_round());
     Driver d(s.host, s.node);
     d.await();
     const auto cut = last_cut(s.host, s.node);
@@ -115,46 +115,11 @@ BOOST_AUTO_TEST_CASE(T55_stats_report_the_unfinished_epoch) {
     BOOST_CHECK_EQUAL(*v527::epoch_rounds(stats), *rounds + 3);
 }
 
-// §10 "Unfinished epoch" v5.32 (v5.31's C7 reverted): the epoch's start time, elapsed time and rounds are measured from
-// the last performed cut, idle or not, since item state restarts there (§5.4). The only body is removed after some rounds,
-// so W empties and the idle cut that follows is performed. The epoch number doesn't advance, but its stats restart there.
-// Mutation: stats measured from the epoch's first cut keep the old start and round count.
-BOOST_AUTO_TEST_CASE(T55_an_idle_cut_restarts_the_unfinished_epoch_stats) {
-    const auto c = make_body(55015);
-    Scripted s(55015, K37, 128, {c}, no_min_time, long_first_round());
-    Driver d(s.host, s.node);
-    d.await();
-    const auto cut = last_cut(s.host, s.node);
-    BOOST_REQUIRE(cut.has_value());
-    for (unsigned round = 0; round < 3; ++round) {
-        d.end_round();
-        d.await();
-    }
-    auto stats = s.host.stats(s.node);
-    const auto epoch = stats.epoch;
-    const auto rounds = v527::epoch_rounds(stats);
-    BOOST_REQUIRE_MESSAGE(rounds && v527::epoch_started(stats), "v5.27 §10: Stats doesn't report the unfinished epoch");
-    BOOST_REQUIRE_EQUAL(*v527::epoch_started(stats), *cut);
-    BOOST_REQUIRE_GE(*rounds, 4U);
-    const auto cuts = stats.counters.cuts_performed;
-    d.end_round();
-    s.host.remove(s.node, key_of(c));
-    BOOST_REQUIRE(s.host.run_until([&](const Host &h) { return h.stats(s.node).counters.cuts_performed > cuts; }, s.host.now() + 120000000));
-    const auto idle_cut = last_cut(s.host, s.node);
-    BOOST_REQUIRE(*idle_cut > *cut);
-    stats = s.host.stats(s.node);
-    BOOST_CHECK(stats.idle);
-    BOOST_CHECK_EQUAL(stats.epoch, epoch);
-    BOOST_CHECK_EQUAL(*v527::epoch_started(stats), *idle_cut);
-    BOOST_CHECK_LT(*v527::epoch_rounds(stats), *rounds);
-    BOOST_CHECK_EQUAL(*v527::epoch_elapsed(stats), s.host.last_call_time(s.node) - *idle_cut);
-}
-
 // §10 "Epoch duration": each batch's time from its epoch's cut to its freeze, beside its size. Mutation: a duration
 // measured from the first round, or from the tip, fails the comparison.
 BOOST_AUTO_TEST_CASE(T55_stats_report_each_batch_epoch_duration) {
     const auto c = make_body(55021);
-    Scripted s(55021, K37, 128, {c}, no_min_time, long_first_round());
+    Scripted s(55021, K32, 128, {c}, sample_32, long_first_round());
     Driver d(s.host, s.node);
     const auto idc = s.host.id_of(s.node, c);
     d.await();
@@ -179,7 +144,7 @@ BOOST_AUTO_TEST_CASE(T55_stats_report_each_batch_epoch_duration) {
 // decode as none, or a pair decode as partial, fails a count.
 BOOST_AUTO_TEST_CASE(T55_stats_count_fallback_decode_outcomes) {
     const auto c = make_body(55031);
-    Scripted s(55031, K37, 128, {c}, no_min_time, long_first_round());
+    Scripted s(55031, K32, 128, {c}, sample_32, long_first_round());
     Driver d(s.host, s.node);
     const auto idc = s.host.id_of(s.node, c);
     d.await();
@@ -220,7 +185,7 @@ BOOST_AUTO_TEST_CASE(T55_stats_count_fallback_decode_outcomes) {
 // and the next retry decodes the rest. Mutation: counting the rescue as a reply decode, or not at all, fails a count.
 BOOST_AUTO_TEST_CASE(T55_stats_count_rescue_completions) {
     const auto c = make_body(55041);
-    Scripted s(55041, K37, 128, {c}, no_min_time, long_first_round());
+    Scripted s(55041, K32, 128, {c}, sample_32, long_first_round());
     Driver d(s.host, s.node);
     const auto idc = s.host.id_of(s.node, c);
     const auto unknown = ids_at_one(0x55410000, false, 3);
@@ -283,7 +248,7 @@ BOOST_AUTO_TEST_CASE(T55_stats_report_the_sizing_digest) {
 // a report that keeps only completed latencies, or folds the classes together, fails the censored entries.
 BOOST_AUTO_TEST_CASE(T55_harness_reports_censored_latencies_beside_completed_ones) {
     const auto c = make_body(55061), x = make_body(55062), y = make_body(55063);
-    Scripted s(55061, K37, 128, {}, no_min_time, long_first_round());
+    Scripted s(55061, K32, 128, {}, sample_32, long_first_round());
     Driver d(s.host, s.node);
     s.host.run_for(1000);
     const auto c_admitted = s.host.now();

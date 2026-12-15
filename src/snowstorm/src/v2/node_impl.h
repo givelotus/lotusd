@@ -100,8 +100,6 @@ struct BodyRec {
     mutable bool selected{};           // Working flag: kept by §8.5's conflict step, before closure.
     mutable const BodyRec *set_parent{}; // Working field of the conflict component search.
     mutable bool named_evictable{};    // §8.7: returned as HeldEvictable and not since withdrawn.
-    // §5.5: the epoch of the batch that froze it on this tip. A tip has far fewer than 2^32 epochs.
-    mutable std::uint32_t frozen_in{};
     BodyRec(TxHandle handle, ShortId short_id, Incarnation inc) : tx(std::move(handle)), id(short_id), incarnation(inc) {}
     TxKey key() const noexcept { return {tx->txid(), tx->tx_hash()}; }
     bool key_only() const noexcept { return incarnation == 0; }
@@ -220,10 +218,6 @@ struct Slot {
     bool observed{};
     bool same_ids{};  // §6.6: this reply showed equal IDs under a different root.
     Root root_vote{}; // §8.5: the reported root, read when the slot ends as voted.
-    /** §8.3 [v5.44]: the reply decoded fully, excluded nothing and reported another root, as a peer
-     * answering from its frozen batch does (§5.6, historical service excludes nothing). The set it
-     * reported is not kept here: only the run's S is (`record_reported`). */
-    bool reported_set{};
 };
 /** §6.7: an incomplete fallback reply: its cells and one invariant residual per index. */
 struct RetainedReply {
@@ -291,7 +285,6 @@ public:
     Actions apply(const Event &event, Time now);
     ApiError last_error() const noexcept { return error_; }
     Stats stats() const;
-    const Counters &counters() const noexcept { return counters_; }
 
 private:
     // --- node.cpp.
@@ -310,10 +303,6 @@ private:
     void schedule_timer();
     std::optional<Time> next_wakeup() const;
     std::uint32_t pollable_peers() const noexcept;
-    /** §8.1 [v5.44]: the peers a round opened now polls, `polled_peers(D, K)`. */
-    std::uint32_t polled() const noexcept;
-    /** §8.1 [v5.44]: whether a round may open now, `rounds_may_open(polled(), min_polled)`. */
-    bool gate_open() const noexcept;
     void misbehaved(PeerId peer, Misbehavior reason) { out_.emplace_back(PeerMisbehaved{peer, reason}); }
     void anomaly(Anomaly kind, ShortId item, std::optional<TxKey> key = std::nullopt) { out_.emplace_back(ProtocolAnomaly{kind, item, key}); }
     bool idle_cut_ready() const noexcept;
@@ -541,28 +530,11 @@ private:
     void score_items(std::vector<TxKey> &seeds);
     void apply_final_out(ShortId id);
     void evaluate_freeze();
-    void tally_adoption();
-    void record_reported(detail::Slot &slot, const std::vector<ShortId> &absent, const std::vector<ShortId> &extra);
-    bool adoption_members(const std::vector<ShortId> &absent, const std::vector<ShortId> &extra, std::vector<BodyPtr> &members);
-    bool adoptable(std::vector<BodyPtr> &members, const Root &root);
-    void retry_adoption();
-    void send_adoption_proofs();
-    bool handle_adoption_proof(PeerId peer, const Correlation &correlation, ByteSpan bytes);
-    bool adopt_batch();
     void release_round();
 
     // --- node_journal.cpp.
     bool journal_stale(JournalSeq seq);
     void reset_for_tip(const TipChanged &event, bool track);
-    /** §11.3 [2026-12-13]: the member keys of up to `kept` frozen batches after the first `consumed`, in
-     * order, stopping before any whose bodies are not all tracked. */
-    std::vector<std::vector<TxKey>> kept_batches(std::uint32_t consumed, std::uint32_t kept) const;
-    /** §11.3 [2026-12-13]: refreezes kept batches on the new tip, from its empty prefix, stopping at the
-     * first with a member not live here or two members of one short ID. */
-    void carry_batches(const std::vector<std::vector<TxKey>> &kept);
-    /** §5.5: records the batch frozen at `epoch_` on `prefix_root_`, for a freeze by votes and a batch kept
-     * across a block alike: its IDs, each once, and its count of members. */
-    void record_batch(std::vector<ShortId> ids, std::uint64_t size, const Root &overlay_root, Time cut);
 
     // Configuration, fixed at construction. config_ comes first: it validates.
     Config config_;
@@ -636,34 +608,6 @@ private:
     mutable bool working_dirty_{};
     std::uint32_t root_run_length_{};
     std::uint64_t root_run_score_{};
-    /** §8.3 [v5.44]: the run of rounds in which `a` replies that voted reported one root R other than
-     * this node's, at one tip, epoch, cut and number polled, and the proof that R is a batch its peers
-     * froze: once the run qualifies, one poll at prefix R to each peer that reported R that round. A
-     * peer that froze R answers it; one that didn't abstains. Cleared with the run. */
-    struct AdoptionProof {
-        PeerId peer{};
-        PollId poll_id{};
-        Nonce nonce{};
-        /** The poll's set: the node's A_cap without S. Its size and basis check (an XOR over IDs). */
-        std::uint64_t set_size{};
-        std::uint64_t set_check{};
-        bool answered{};
-    };
-    struct AdoptionRun {
-        Root root{};
-        TipGeneration generation{};
-        EpochNumber epoch{};
-        std::uint32_t k{};
-        std::uint32_t threshold{};
-        std::uint32_t length{};
-        std::uint64_t score{};
-        std::vector<TxKey> members;  // S, ascending: kept in the round that can qualify the run, before its proof polls.
-        std::vector<AdoptionProof> proofs;
-        std::uint32_t confirmed{};
-    } adoption_run_;
-    /** §8.6 [v5.44]: the number polled that the root and item runs were scored at. A round that
-     * polls another number clears them: a run's scores and thresholds are one row's. */
-    std::uint32_t runs_k_{};
     std::uint64_t open_bodies_{}, active_bodies_{}, retired_bodies_{}, frozen_bodies_{}, w_bodies_{}, indexed_inputs_{};
     std::uint64_t candidate_ids_{};
     /** §§3.1, 8.5: key-only members with no inputs, as no body of their TxId was tracked. Each

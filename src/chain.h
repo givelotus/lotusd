@@ -151,8 +151,6 @@ public:
 class CChain {
 private:
     std::vector<CBlockIndex *> vChain;
-    //! How many times SetTip ran
-    uint64_t m_changes{0};
 
 public:
     /**
@@ -206,10 +204,6 @@ public:
 
     /** Set/initialize a chain with a given tip. */
     void SetTip(CBlockIndex &block);
-
-    /** How many times the tip was set: one more for each block connected or
-     * disconnected one at a time. */
-    uint64_t Changes() const { return m_changes; }
 
     /** Return a CBlockLocator that refers to the tip of this chain */
     CBlockLocator GetLocator() const;

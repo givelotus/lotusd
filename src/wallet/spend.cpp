@@ -9,7 +9,6 @@
 #include <common/system.h>
 #include <consensus/validation.h>
 #include <interfaces/chain.h>
-#include <lotus_v2/multisig.h>
 #include <node/types.h>
 #include <policy/policy.h>
 #include <script/script.h>
@@ -211,28 +210,21 @@ void AvailableCoins(const CWallet &wallet, std::vector<COutput> &vCoins,
                 continue;
             }
 
-            // A native output is solved through the wallet's program for
-            // its branch: a key's pay-to-key-hash script for a keyhash
-            // address, the multisig program for a multisig address. The
-            // wallet knows no program for any other native policy.
-            const bool legacy = wtx.tx->vout[i].IsLegacy();
-            const CScript owner_script =
-                wallet.GetScriptForOutput(wtx.tx->vout[i]);
             std::unique_ptr<SigningProvider> provider =
-                wallet.GetSolvingProvider(owner_script);
-            bool solvable;
-            if (legacy) {
-                solvable = provider && IsSolvable(*provider, owner_script);
-            } else if (owner_script == wtx.tx->vout[i].scriptPubKey) {
-                solvable = false;
-            } else {
-                const std::span<const uint8_t> program(owner_script.data(),
-                                                       owner_script.size());
-                solvable = lotus::v2::ParseMultisigProgram(program) ||
-                           (provider && IsSolvable(*provider, owner_script));
-            }
+                wallet.GetSolvingProvider(wtx.tx->vout[i].scriptPubKey);
+
+            // The ordinary CWallet signer/funder currently creates legacy
+            // transactions only. Recognizing a native branch is ownership
+            // metadata, not proof that this signer can spend that policy.
+            // INHERITED-FORMAT-ONLY: AvailableCoins marks only inherited-form
+            // outputs spendable, because its consumers build inherited-format
+            // transactions. The native builder filters native coins itself;
+            // this filter goes with the inherited builder.
+            const bool legacy = wtx.tx->vout[i].IsLegacy();
+            bool solvable = legacy && provider &&
+                            IsSolvable(*provider, wtx.tx->vout[i].scriptPubKey);
             bool spendable =
-                (legacy || solvable) &&
+                legacy &&
                 (((mine & ISMINE_SPENDABLE) != ISMINE_NO) ||
                  (((mine & ISMINE_WATCH_ONLY) != ISMINE_NO) &&
                   (coinControl && coinControl->fAllowWatchOnly && solvable)));
@@ -306,8 +298,9 @@ ListCoins(const CWallet &wallet) {
         if ((coin.fSpendable ||
              (wallet.IsWalletFlagSet(WALLET_FLAG_DISABLE_PRIVATE_KEYS) &&
               coin.fSolvable)) &&
-            wallet.GetDestinationForOutput(
-                FindNonChangeParentOutput(wallet, *coin.tx->tx, coin.i),
+            ExtractDestination(
+                FindNonChangeParentOutput(wallet, *coin.tx->tx, coin.i)
+                    .scriptPubKey,
                 address)) {
             result[address].emplace_back(std::move(coin));
         }
@@ -329,10 +322,11 @@ ListCoins(const CWallet &wallet) {
                 wallet.IsMine(it->second.tx->vout[output.GetN()]) ==
                     is_mine_filter) {
                 CTxDestination address;
-                if (wallet.GetDestinationForOutput(
-                        FindNonChangeParentOutput(wallet, *it->second.tx,
-                                                  output.GetN()),
-                        address)) {
+                if (ExtractDestination(FindNonChangeParentOutput(wallet,
+                                                                 *it->second.tx,
+                                                                 output.GetN())
+                                           .scriptPubKey,
+                                       address)) {
                     result[address].emplace_back(
                         wallet, it->second, output.GetN(), depth,
                         true /* spendable */, true /* solvable */,
@@ -709,13 +703,6 @@ static util::Result<CreatedTransactionResult> CreateTransactionInternal(
         txNew.nLockTime = 0;
         std::vector<COutput> vAvailableCoins;
         AvailableCoins(wallet, vAvailableCoins, &coin_control);
-        // INHERITED-FORMAT-ONLY: CreateTransactionInternal funds from
-        // inherited-form coins only, because it spends with a scriptSig. The
-        // native builder spends native coins; this filter goes with the
-        // inherited builder.
-        std::erase_if(vAvailableCoins, [](const COutput &coin) {
-            return !coin.tx->tx->vout[coin.i].IsLegacy();
-        });
         // Parameters for coin selection, init with dummy
         CoinSelectionParams coin_selection_params;
         coin_selection_params.m_avoid_partial_spends =

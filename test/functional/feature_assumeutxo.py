@@ -161,7 +161,7 @@ class AssumeutxoTest(BitcoinTestFramework):
             with open(bad_snapshot_path, "wb") as f:
                 f.write(
                     valid_snapshot_contents[:11]
-                    + bytes.fromhex(bad_block_hash)
+                    + bytes.fromhex(bad_block_hash)[::-1]
                     + valid_snapshot_contents[43:]
                 )
 
@@ -201,7 +201,7 @@ class AssumeutxoTest(BitcoinTestFramework):
             [
                 b"\xff" * 32,
                 0,
-                "c373ba6235260a8bd81da7fa200a52b78cbb6afebf635be4882044c442c187f3",
+                "a334987939f545e7253e574c8777a85c491300daa75b7b910c9197eb458952b3",
                 None,
             ],
             # wrong txid coins count
@@ -223,7 +223,7 @@ class AssumeutxoTest(BitcoinTestFramework):
             [
                 b"\x01",
                 33,
-                "5897e6fc0d7b348222859cfb409fac18fdf5ac389f9e81a4dde734270b07b05b",
+                "f60a101d3c91f3a61c669a95d5f14c676e4e3714baf20f69f1657bbc4eeb9839",
                 None,
             ],
             # wrong coin code VARINT((coinbase ? 1 : 0) | (height << 1))
@@ -231,14 +231,14 @@ class AssumeutxoTest(BitcoinTestFramework):
             [
                 b"\x82\x08",
                 38,
-                "20e407b1ca4af56cba40db7a92952ad3b82da3d352d7e892b6331aef38eab3cf",
+                "6ceb5e1aa651abec8498742f5838a6eec1c6edd4810baf79385af71c7c9c4d9e",
                 None,
             ],
             # Change height 196 to 197, preserving the coinbase bit.
             [
                 b"\x82\x0b",
                 38,
-                "f25150a69af88736661672466db591f2d192d6e3b6bbcb8dd069d078cec18255",
+                "e7c4f107e09ca5927a52e80dd5050df3ff325030f630988451ba152df4cbd520",
                 None,
             ],
             # wrong coin case with height 364 and coinbase 0
@@ -272,7 +272,7 @@ class AssumeutxoTest(BitcoinTestFramework):
             log_msg = (
                 custom_message
                 if custom_message is not None
-                else f"[snapshot] bad snapshot content hash: expected dbd4c8038085bec01d6f892161a32a8dec8dbc7a0c0db75e265af1bd52111eec, got {wrong_hash}"
+                else f"[snapshot] bad snapshot content hash: expected 650fed6ad70e9ad82193236b41a6dd5ac5c1a4c66e29795437eba5b002112efe, got {wrong_hash}"
             )
             expected_error(log_msg=log_msg)
 
@@ -280,7 +280,7 @@ class AssumeutxoTest(BitcoinTestFramework):
         for node in self.nodes[1:4]:
             msg = (
                 "Unable to load UTXO snapshot: The base block header "
-                "(cca3c548ff462d7db7f7a224ff30df62dabdd0fead363823759c96f65aec9d0a) "
+                "(106d5e73ab34e582e4c839d7e494c8ff7ceb99be0331b3a598407a3bfd5133d2) "
                 "must appear in the headers chain. Make sure all headers are syncing, "
                 "and call loadtxoutset again."
             )
@@ -535,7 +535,7 @@ class AssumeutxoTest(BitcoinTestFramework):
             assert_equal(node.getblockcount(), height - 1)
             msg = (
                 "Unable to load UTXO snapshot: The base block header "
-                "(cca3c548ff462d7db7f7a224ff30df62dabdd0fead363823759c96f65aec9d0a) "
+                "(106d5e73ab34e582e4c839d7e494c8ff7ceb99be0331b3a598407a3bfd5133d2) "
                 "is part of an invalid chain."
             )
             assert_raises_rpc_error(-32603, msg, node.loadtxoutset, dump_output_path)
@@ -615,7 +615,7 @@ class AssumeutxoTest(BitcoinTestFramework):
         def check_dump_output(output):
             assert_equal(
                 output["txoutset_hash"],
-                "dbd4c8038085bec01d6f892161a32a8dec8dbc7a0c0db75e265af1bd52111eec",
+                "650fed6ad70e9ad82193236b41a6dd5ac5c1a4c66e29795437eba5b002112efe",
             )
             assert_equal(output["nchaintx"], blocks[SNAPSHOT_BASE_HEIGHT].chain_tx)
 
@@ -650,7 +650,7 @@ class AssumeutxoTest(BitcoinTestFramework):
         dump_output4 = n0.dumptxoutset(path="utxos4.dat", rollback=prev_snap_height)
         assert_equal(
             dump_output4["txoutset_hash"],
-            "1aaefa298d2655e1dc7b60f94a9d9be514215fb4c573c193a9e8ece5122241e8",
+            "3cbbe6d46e58abf326b9944b344cd6d1ca2443479f644d70d10bf3629a95a752",
         )
         assert sha256sum_file(dump_output["path"]) != sha256sum_file(
             dump_output4["path"]

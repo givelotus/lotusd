@@ -18,7 +18,6 @@
 #include <memory>
 #include <optional>
 #include <unordered_map>
-#include <vector>
 
 /**
  * Port of chronik-db mem/mempool.rs (eCash tier, without plugins).
@@ -79,15 +78,11 @@ class Mempool {
 public:
     /**
      * `script_group` is the ScriptGroup; `token_hook` is required if
-     * `enable_token_index`. `ext_groups` are the groups the core indexes for
-     * extensions (Extension::Groups); each gets the mempool part of its
-     * history and UTXOs, kept like the script group's. They must outlive
-     * the mempool.
+     * `enable_token_index`.
      */
     Mempool(std::shared_ptr<const GroupDef> script_group,
             bool enable_token_index, bool is_lokad_id_index_enabled,
-            std::unique_ptr<MempoolTokenHook> token_hook = nullptr,
-            const std::vector<const GroupDef *> &ext_groups = {});
+            std::unique_ptr<MempoolTokenHook> token_hook = nullptr);
 
     /** Insert tx into the mempool. */
     MempoolResult Insert(const KvStore &store, MempoolTx mempool_tx);
@@ -125,19 +120,8 @@ public:
     const MempoolGroupHistory &LokadIdHistory() const {
         return m_lokad_id_history;
     }
-    /** Mempool history of an extension group; nullptr if it keeps none. */
-    const MempoolGroupHistory *ExtHistory(const GroupDef &group) const;
-    /** Mempool UTXOs of an extension group; nullptr if it keeps none. */
-    const MempoolGroupUtxos *ExtUtxos(const GroupDef &group) const;
 
 private:
-    struct ExtGroup {
-        const GroupDef *group;
-        std::unique_ptr<MempoolGroupHistory> history;
-        std::unique_ptr<MempoolGroupUtxos> utxos;
-    };
-    const ExtGroup *FindExt(const GroupDef &group) const;
-
     bool IsMempoolTx(const TxId &txid) const;
 
     std::unordered_map<TxId, MempoolTx, Hash32Hasher> m_txs;
@@ -150,7 +134,6 @@ private:
     std::unique_ptr<MempoolGroupUtxos> m_token_id_utxos;
     groups::LokadIdGroup m_lokad_id_group;
     MempoolGroupHistory m_lokad_id_history;
-    std::vector<ExtGroup> m_ext_groups;
     bool m_is_token_index_enabled;
     bool m_is_lokad_id_index_enabled;
 };

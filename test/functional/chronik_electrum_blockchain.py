@@ -22,7 +22,7 @@ from test_framework.blocktools import (
     create_coinbase,
 )
 from test_framework.chronik.test_data import GENESIS_NATIVE_OUTPUT
-from test_framework.hash import sha256
+from test_framework.hash import hex_be_sha256
 from test_framework.merkle import merkle_root_and_branch
 from test_framework.messages import (
     XEC,
@@ -32,7 +32,6 @@ from test_framework.messages import (
     CTxOut,
     FromHex,
     ToHex,
-    id_order,
 )
 from test_framework.p2p import P2PDataStore
 from test_framework.script import OP_NOP, OP_RETURN, OP_TRUE, CScript
@@ -41,6 +40,7 @@ from test_framework.util import (
     assert_equal,
     assert_greater_than,
     chronikelectrum_port,
+    hex_to_be_bytes,
 )
 from test_framework.wallet import SCRIPTSIG_OP_TRUE, MiniWallet
 
@@ -633,7 +633,7 @@ class ChronikElectrumBlockchain(BitcoinTestFramework):
         block_info = self.node.getblock(block_hash)
         height = block_info["height"]
         txids_hex = block_info["tx"]
-        txids = [bytes.fromhex(txid) for txid in txids_hex]
+        txids = [hex_to_be_bytes(txid) for txid in txids_hex]
 
         for i in range(len(txids)):
             _root, branch = merkle_root_and_branch(txids, i)
@@ -641,7 +641,7 @@ class ChronikElectrumBlockchain(BitcoinTestFramework):
                 self.client.blockchain.transaction.get_merkle(txids_hex[i]).result,
                 {
                     "block_height": height,
-                    "merkle": [h.hex() for h in branch],
+                    "merkle": [h[::-1].hex() for h in branch],
                     "pos": i,
                 },
             )
@@ -653,7 +653,7 @@ class ChronikElectrumBlockchain(BitcoinTestFramework):
             ).result,
             {
                 "block_height": height,
-                "merkle": [h.hex() for h in branch],
+                "merkle": [h[::-1].hex() for h in branch],
                 "pos": len(txids) - 1,
             },
         )
@@ -695,7 +695,7 @@ class ChronikElectrumBlockchain(BitcoinTestFramework):
         block_info = self.node.getblock(block_hash)
         height = block_info["height"]
         txids_hex = block_info["tx"]
-        txids = [bytes.fromhex(txid) for txid in txids_hex]
+        txids = [hex_to_be_bytes(txid) for txid in txids_hex]
 
         for i in range(len(txids)):
             _root, branch = merkle_root_and_branch(txids, i)
@@ -707,7 +707,7 @@ class ChronikElectrumBlockchain(BitcoinTestFramework):
                 self.client.blockchain.transaction.id_from_pos(height, i, True).result,
                 {
                     "tx_hash": txids_hex[i],
-                    "merkle": [h.hex() for h in branch],
+                    "merkle": [h[::-1].hex() for h in branch],
                 },
             )
 
@@ -787,7 +787,7 @@ class ChronikElectrumBlockchain(BitcoinTestFramework):
         block_hashes = [
             self.node.getblockhash(i) for i in range(self.node.getblockcount() + 1)
         ]
-        block_hashes_bytes = [bytes.fromhex(bh) for bh in block_hashes]
+        block_hashes_bytes = [hex_to_be_bytes(bh) for bh in block_hashes]
         headers = [self.node.getblockheader(bh, False) for bh in block_hashes]
 
         self.log.info("Testing the blockchain.headers.get_tip RPC")
@@ -838,9 +838,9 @@ class ChronikElectrumBlockchain(BitcoinTestFramework):
         assert_equal(
             response.result,
             {
-                "branch": [h.hex() for h in branch],
+                "branch": [h[::-1].hex() for h in branch],
                 "header": headers[height],
-                "root": root.hex(),
+                "root": root[::-1].hex(),
             },
         )
         assert_equal(
@@ -953,11 +953,11 @@ class ChronikElectrumBlockchain(BitcoinTestFramework):
         assert_equal(
             self.client.blockchain.block.headers(start_height, count, cp_height).result,
             {
-                "branch": [h.hex() for h in branch],
+                "branch": [h[::-1].hex() for h in branch],
                 "count": 6,
                 "hex": "".join(headers[start_height : start_height + count]),
                 "max": 2016,
-                "root": root.hex(),
+                "root": root[::-1].hex(),
             },
         )
 
@@ -1165,7 +1165,7 @@ class ChronikElectrumBlockchain(BitcoinTestFramework):
                 )
             ]
         )
-        scripthash = sha256(self.wallet.get_scriptPubKey()).hex()
+        scripthash = hex_be_sha256(self.wallet.get_scriptPubKey())
         address = ADDRESS_ECREG_P2SH_OP_TRUE
         balance = self.client.blockchain.scripthash.get_balance(scripthash).result
         assert_equal(
@@ -1210,7 +1210,7 @@ class ChronikElectrumBlockchain(BitcoinTestFramework):
         script = CScript(
             bytes.fromhex("76a91462e907b15cbf27d5425399ebf6f0fb50ebb88f1888ac")
         )
-        scripthash = sha256(script).hex()
+        scripthash = hex_be_sha256(script)
         confirmed = 0
         unconfirmed = 0
         history = []
@@ -1274,13 +1274,13 @@ class ChronikElectrumBlockchain(BitcoinTestFramework):
                 conf_hist = [tx for tx in hist if tx["height"] > 0]
                 # We use no coinbase tx in this test, otherwise this should be
                 # accounted for (a coinbase tx should remain at first position)
-                conf_hist.sort(key=lambda tx: id_order(tx["tx_hash"]))
+                conf_hist.sort(key=lambda tx: tx["tx_hash"])
                 conf_hist.sort(key=lambda tx: tx["height"])
 
                 # Extract unconfirmed txs and sort by descending height then
                 # txid
                 unconf_hist = [tx for tx in hist if tx["height"] <= 0]
-                unconf_hist.sort(key=lambda tx: id_order(tx["tx_hash"]))
+                unconf_hist.sort(key=lambda tx: tx["tx_hash"])
                 unconf_hist.sort(key=lambda tx: tx["height"], reverse=True)
 
                 # The full history is made of confirmed txs first then
@@ -1617,7 +1617,7 @@ class ChronikElectrumBlockchain(BitcoinTestFramework):
 
         # Subscribing to an address with some history returns a hash as a status
         # Note that this scriptpubkey corresponds to ADDRESS_ECREG_P2SH_OP_TRUE
-        scripthash = sha256(self.wallet.get_scriptPubKey()).hex()
+        scripthash = hex_be_sha256(self.wallet.get_scriptPubKey())
         assert_greater_than(
             len(self.client.blockchain.scripthash.get_history(scripthash).result), 0
         )
@@ -1756,7 +1756,7 @@ class ChronikElectrumBlockchain(BitcoinTestFramework):
         scriptpubkey = CScript(
             bytes.fromhex("76a91462e907b15cbf27d5425399ebf6f0fb50ebb88f1888ac")
         )
-        other_scripthash = sha256(scriptpubkey).hex()
+        other_scripthash = hex_be_sha256(scriptpubkey)
         # This script has some history from the previous tests
         sub_message = self.client.blockchain.scripthash.subscribe(other_scripthash)
         assert_equal(len(sub_message.result), 64)
@@ -1849,7 +1849,7 @@ class ChronikElectrumBlockchain(BitcoinTestFramework):
         scriptpubkey = CScript.fromhex(
             "76a914cf692545c34087c409b8e02fe6d0ea63ae67c40688ac"
         )
-        scripthash = sha256(scriptpubkey).hex()
+        scripthash = hex_be_sha256(scriptpubkey)
         assert_equal(
             self.client.blockchain.address.subscribe(address).result,
             None,
@@ -1933,7 +1933,7 @@ class ChronikElectrumBlockchain(BitcoinTestFramework):
             self.client.blockchain.address.get_scripthash(
                 ADDRESS_ECREG_UNSPENDABLE
             ).result,
-            sha256(SCRIPT_UNSPENDABLE).hex(),
+            hex_be_sha256(SCRIPT_UNSPENDABLE),
         )
 
         # Works for any prefix
@@ -1941,7 +1941,7 @@ class ChronikElectrumBlockchain(BitcoinTestFramework):
             self.client.blockchain.address.get_scripthash(
                 "electrum:qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqdxqwk8ju"
             ).result,
-            sha256(SCRIPT_UNSPENDABLE).hex(),
+            hex_be_sha256(SCRIPT_UNSPENDABLE),
         )
 
         # Or without a prefix as long as it's in the supported list.
@@ -1953,7 +1953,7 @@ class ChronikElectrumBlockchain(BitcoinTestFramework):
         ]:
             assert_equal(
                 self.client.blockchain.address.get_scripthash(prefixless).result,
-                sha256(SCRIPT_UNSPENDABLE).hex(),
+                hex_be_sha256(SCRIPT_UNSPENDABLE),
             )
 
     def test_estimate_fee(self):
@@ -2205,7 +2205,7 @@ class ChronikElectrumBlockchain(BitcoinTestFramework):
             None,
         )
 
-        scripthash = sha256(self.wallet.get_scriptPubKey()).hex()
+        scripthash = hex_be_sha256(self.wallet.get_scriptPubKey())
         # All the other outputs are in the mempool
         for utxo in tx["new_utxos"][1:]:
             assert_equal(
@@ -2311,7 +2311,7 @@ class ChronikElectrumBlockchain(BitcoinTestFramework):
     def test_subscription_cleanup_on_disconnect(self):
         self.log.info("Test the subscriptions are released when a client disconnects")
 
-        scripthash = sha256(self.wallet.get_scriptPubKey()).hex()
+        scripthash = hex_be_sha256(self.wallet.get_scriptPubKey())
         # No such tx will ever exist, so the subscription is never woken up by
         # a matching event: only the disconnection can release it
         dangling_txid = "ab" * 32
@@ -2380,7 +2380,7 @@ class ChronikElectrumBlockchain(BitcoinTestFramework):
             + [f"-chronikelectrumidletimeout={idle_timeout}"],
         )
         self.wallet.rescan_utxos()
-        scripthash = sha256(self.wallet.get_scriptPubKey()).hex()
+        scripthash = hex_be_sha256(self.wallet.get_scriptPubKey())
 
         # Doing nothing past the idle timeout drops the connection and releases
         # the subscription

@@ -64,19 +64,6 @@ This release includes the following features and fixes:
 - `-onlynet=wss` (WebSocket over TLS) applies to manual connections
   (`-addnode`, `-connect`) too, and allows no unencrypted `ws://` dials.
 
-Estimated network size
-----------------------
-
-The node estimates how many nodes speak the new `netsize` message (service
-bit `NODE_NETWORK_SIZE`), from the smallest per-block ids nodes relay for
-recent blocks. It is shown as `estimated_network_size` and
-`estimated_network_size_blocks` in `getnetworkinfo` and as
-`fullnode_estimated_network_size` and
-`fullnode_estimated_network_size_blocks` in `/metrics`. It is informational
-only: a peer can inflate it by trying many keys, and nothing in the node acts
-on it. The node keeps the key for it in `<datadir>/netsize_key`. See
-`doc/p2p-network-size.md`.
-
 Nucleation transaction relay
 ----------------------------
 
@@ -164,28 +151,6 @@ Lotus:
   and `GET /status` publishes `coin_lifespan`: the tip height, the target block
   interval and the minimum and maximum lifespan in blocks. The rent that buys
   blocks beyond the minimum is `rent_atoms_per_block_q32` of the same reply.
-- Chronik gives every transaction and coin a `tx_status`: unconfirmed (in
-  the mempool), frozen (in the mempool and a member of a complete frozen
-  Snowstorm layer on the node's current tip) or confirmed (in a block). It is
-  on `Tx`, `ScriptUtxo` and `Utxo` of the core routes and on every output
-  record of the confirmed index, read when the reply is built; a node with
-  Snowstorm off for its tip reports nothing frozen. `is_final` keeps its
-  Avalanche meaning.
-- Chronik's WebSocket sends `TX_STATUS_CHANGED` (`TxMsgType` 5) to the
-  subscribers of a transaction (its txid, its scripts and branch or asset
-  groups, all transactions) when the transaction, still in the mempool,
-  becomes frozen, or stops being frozen because a new tip dropped its layer;
-  `MsgTx.tx_status` (field 4) is the new status. A transaction mined while
-  frozen gets `TX_CONFIRMED` only. Events can be missed, for example across
-  a reconnection: a client reloads `tx_status` over HTTP.
-- `/branches/utxos` and `/branches/outputs` report the mempool. The first
-  page (a request without a cursor) lists in `unconfirmed_items`, all of
-  them and in outpoint order, the mempool outputs that match the filter, in
-  the same record shape with no `creation`. Cursors and the snapshot token
-  cover the confirmed `items` alone, which the mempool does not change. A
-  coin a mempool transaction spends, confirmed or not, carries
-  `unconfirmed_spend` with that transaction, its input and its status; a
-  wallet must not spend it again.
 - Chronik reports an expired spend as such. From a coin's expiry height
   anyone may spend it with an input that names the coin and carries no
   witness. The coin's record names the transaction and input that took it and
@@ -193,23 +158,3 @@ Lotus:
   the kind `expired_spend` (`flags` 6) with the coin it took; and `TxInput`
   on the transaction routes sets `expired_spend`. A spend by the coin's own
   script is reported as before.
-- Every 32-byte hash is shown and accepted as the hex of its bytes in digest
-  order: the bytes as hashed and as sent on the wire, never reversed. This
-  covers block ids, transaction ids and hashes, token ids, proof and
-  delegation ids, state and Merkle roots, in JSON-RPC results and arguments,
-  REST paths and results, Chronik's URL paths, WebSocket subscriptions and
-  messages, the wallet, `lotus-cli`, `lotus-tx`, log lines and error
-  messages. The form printed before, with the bytes last first, is no longer
-  accepted: it names a different hash, and a lookup with it answers "not
-  found". Chronik's protobuf bytes fields already carried the bytes in digest
-  order and are unchanged. Nothing on the wire or on disk changes.
-- Chain work and proof-of-work targets are numbers and are still written in
-  hex with the most significant digit first: `chainwork`, the `target` of
-  `getblocktemplate`, the pool's `share_target`, `network_target` and
-  `target`, and `-minimumchainwork`.
-- `getblock`, `getrawtransaction`, `decoderawtransaction` and `gettxout` show
-  each version 7 output's own fields in an `output` object: `flags`, `value`
-  in atoms as an integer, `has_token` and `token_id`, `is_burn`, `has_state`
-  and `state_root`, the `branches` and the `paths`. `gettxout` shows it for
-  every coin; a coin in the inherited format has `is_legacy`, `value` and
-  `legacy_script`. The existing fields are unchanged.

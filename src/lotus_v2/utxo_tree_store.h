@@ -16,7 +16,6 @@
 #include <span>
 #include <stdexcept>
 #include <string>
-#include <utility>
 #include <vector>
 
 struct MDBX_env;
@@ -30,9 +29,7 @@ namespace lotus::v2 {
 //
 // The store knows nothing about the tree. A node is an opaque record keyed by
 // its 32-byte hash; checking that a record hashes to its key is the caller's
-// job. The store checks that every value it reads is the one it wrote (a
-// check it keeps with each value) before handing any of it out; a value that
-// is not is a UtxoTreeStoreError. The store holds exactly the nodes of the tree as of the last flush,
+// job. The store holds exactly the nodes of the tree as of the last flush,
 // and the hash of the block that tree belongs to. It also holds a small
 // opaque state record for recent blocks, keyed by block hash.
 //
@@ -56,19 +53,9 @@ namespace lotus::v2 {
 
 // Any storage failure: an MDBX error, or a store whose contents break the
 // layout above. "Not found" is never an exception; it is an empty optional.
-//
-// Deliberately not a std::runtime_error: code that answers a runtime_error as
-// an ordinary failure (a state that is not held, a request that cannot be
-// answered) and runs on must not catch this one. After it the node cannot
-// trust its tree; whoever catches it stops the node (StopOnTreeStoreFailure
-// in validation.h).
-class UtxoTreeStoreError : public std::exception {
+class UtxoTreeStoreError : public std::runtime_error {
 public:
-    explicit UtxoTreeStoreError(std::string what) : m_what(std::move(what)) {}
-    const char *what() const noexcept override { return m_what.c_str(); }
-
-private:
-    std::string m_what;
+    using std::runtime_error::runtime_error;
 };
 
 struct UtxoTreeBlockState {
@@ -80,13 +67,8 @@ struct UtxoTreeBlockState {
 class UtxoTreeStore {
 public:
     // Opens the store in `dir`, creating the directory and an empty store
-    // when there is none. The directory is the store's own. An existing store
-    // must carry this chain id and this schema, with one exception: a store
-    // of this chain with an OLDER schema is removed, with everything in the
-    // directory, and an empty store takes its place (ReplacedSchema says
-    // so); the caller derives its contents again. Anything else (another
-    // chain, a newer schema, a record this version cannot read, damage)
-    // throws an error naming the directory and leaves the store as it is.
+    // when there is none. An existing store must carry this schema and this
+    // chain id; anything else throws an error naming the directory.
     UtxoTreeStore(const std::filesystem::path &dir, const Hash &chain_id);
     ~UtxoTreeStore();
 
@@ -148,14 +130,6 @@ public:
     uint64_t NodeCount() const;
     uint64_t BlockStateCount() const;
 
-    // The schema of the older store this one replaced when it was opened;
-    // empty when it opened the store it found, or found none.
-    std::optional<uint32_t> ReplacedSchema() const { return m_replaced_schema; }
-
-    // True when Open() ran the structural check because the previous session
-    // did not close cleanly (non-empty mdbx.lck). Clean opens skip the check.
-    bool CheckedOnOpen() const { return m_checked_on_open; }
-
     // Calls `fn` for every stored node in hash order. The record is only
     // valid during the call. For tests and consistency checks: it reads the
     // whole store.
@@ -176,8 +150,6 @@ private:
     uint32_t m_nodes{0};
     uint32_t m_block_states{0};
     uint32_t m_meta{0};
-    std::optional<uint32_t> m_replaced_schema;
-    bool m_checked_on_open{false};
 
     // One flush at a time.
     std::mutex m_flush_mutex;

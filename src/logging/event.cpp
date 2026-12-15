@@ -81,10 +81,10 @@ void FieldView::AppendText(std::string &out) const {
             return;
         }
         case FieldKind::HASH: {
-            // As uint256::GetHex: the digest's bytes in order.
+            // As uint256::GetHex: most significant byte first
             static constexpr char HEX[]{"0123456789abcdef"};
-            for (const std::byte byte : data) {
-                const uint8_t b{uint8_t(byte)};
+            for (size_t i = data.size(); i-- > 0;) {
+                const uint8_t b{uint8_t(data[i])};
                 out += HEX[b >> 4];
                 out += HEX[b & 0xf];
             }

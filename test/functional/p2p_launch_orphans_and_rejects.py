@@ -8,9 +8,9 @@ On the launch rules:
 - a child that arrives before its parent is kept, the parent is requested
   from the peer that sent the child, and both enter the mempool when the
   parent arrives;
-- a refused transaction is validated once; the same bytes again, from
-  another peer or from the one that sent them, are dropped unvalidated, and
-  the peer stays connected;
+- a refused transaction is validated once; the same bytes from another peer
+  are dropped unvalidated, and a peer that sends again what was refused from
+  it is disconnected;
 - a refusal is remembered by the hash of the whole transaction, so a copy
   with a bad witness does not keep out the good copy with the same id.
 """
@@ -125,10 +125,11 @@ class LaunchOrphansAndRejectsTest(BitcoinTestFramework):
         assert_equal(self.validations(cheap_id), 1)
         assert other.is_connected
 
-        self.log.info("Sent again by the same peer, it is not validated again")
-        peer.send_and_ping(RawTx(cheap.serialize()))
+        self.log.info("A peer that sends it again is disconnected")
+        with node.assert_debug_log(["refused transaction sent again"]):
+            peer.send_without_ping(RawTx(cheap.serialize()))
+            peer.wait_for_disconnect()
         assert_equal(self.validations(cheap_id), 1)
-        assert peer.is_connected
 
         self.log.info("A bad copy does not keep out the good one of the same id")
         fee = self.required_fee(utxo)

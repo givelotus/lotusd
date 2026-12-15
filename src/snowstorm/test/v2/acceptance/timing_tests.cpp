@@ -46,8 +46,7 @@ void check_round_shape(const Stats &s) {
 
 BOOST_AUTO_TEST_SUITE(snowstorm_v2_acceptance)
 
-// Mutation: a responder that answers below D=37, a timer scheduled regardless of D, or rounds that start within a tip
-// that's off, fail below §8.1's floor.
+// Mutation: a responder gated on D>=3, or a timer scheduled regardless of D, fails below the population floor.
 BOOST_AUTO_TEST_CASE(T16_no_peers_positive_rtt_and_monotonic_time) {
     const auto c = make_body(716001);
     {
@@ -71,8 +70,7 @@ BOOST_AUTO_TEST_CASE(T16_no_peers_positive_rtt_and_monotonic_time) {
             BOOST_CHECK(n.stats().peers.empty());
         }
     }
-    // §8.1 (v5.37): five peers at the tip leave it off: no round and no round timer, and the responder answers every
-    // poll REPLY_ABSTAIN(resource_limited).
+    // Five peers: no round and no round timer, but the responder still answers.
     Scripted s(0x7160, 5, 128, {c});
     BOOST_REQUIRE_EQUAL(s.host.stats(s.node).peers.size(), 5U);
     s.host.run_for(1000000);
@@ -95,18 +93,19 @@ BOOST_AUTO_TEST_CASE(T16_no_peers_positive_rtt_and_monotonic_time) {
     BOOST_REQUIRE_EQUAL(replies.size(), 1U);
     const auto parsed = ow::parse(replies[0].bytes);
     BOOST_REQUIRE(parsed.verdict == ow::Verdict::ok);
-    const auto *abstain = std::get_if<ow::Abstain>(&*parsed.message);
-    BOOST_REQUIRE(abstain != nullptr);
-    BOOST_CHECK_EQUAL(abstain->reason, ow::RESOURCE_LIMITED);
+    const auto *match = std::get_if<ow::Match>(&*parsed.message);
+    BOOST_REQUIRE(match != nullptr);
+    const std::vector<std::uint64_t> ids{id};
+    BOOST_CHECK(match->proof == o::candidate_proof(poll.nonce, ids));
     BOOST_CHECK(!s.host.stats(s.node).round.open);
 
-    // §8.1: reaching 37 within a tip that's off starts nothing, and the next TipChanged with 37 turns it on.
-    top_up(s.host, s.node);
+    // §6.9: the PeerConnected that brings D to 7 restarts polling with no other event.
+    s.host.connect_wire(s.node, silent_peer());
     BOOST_CHECK(std::none_of(s.host.last_actions(s.node).begin(), s.host.last_actions(s.node).end(),
                              [](const Action &a) { return std::holds_alternative<ScheduleTimer>(a); }));
-    s.host.run_for(1000000);
-    BOOST_CHECK(!s.host.stats(s.node).round.open);
-    s.host.change_tip(s.node, tip_with({c}, 1));
+    s.host.connect_wire(s.node, silent_peer());
+    BOOST_CHECK(std::any_of(s.host.last_actions(s.node).begin(), s.host.last_actions(s.node).end(),
+                            [](const Action &a) { return std::holds_alternative<ScheduleTimer>(a); }));
     s.open_round(s.host.now() + 1000000);
 }
 // Mutation: reopening from the message path spins on instant abstentions; treating terminal slots as unanswered grows the duration.
@@ -164,12 +163,11 @@ BOOST_AUTO_TEST_CASE(T16_loss_and_rtt_jump_eventual_exact_reconciliation, SNOWST
     // The map's Changed entry: bodies have several holders here, not one. Each body is held by
     // every node but one, and that node recovers it. Convergence on a body held by one node is
     // the single-holder case, which T29 covers under the simulation lane's result.
-    // §8.1 (v5.37): K=37, on with D>=37, so meshes of 38 and up. Loss runs at 39 nodes, where 2% each way leaves
-    // most rounds above a=23.
-    for (std::size_t nodes : {MIN_NODES, MIN_NODES + 2, MIN_NODES + 1}) {
+    // §8.1: K below 8 tolerates no fault, so loss runs only at K=8, where 2% each way leaves most rounds at t_in.
+    for (std::size_t nodes : {8U, 10U, 9U}) {
         for (Time rtt : {Time{1000}, Time{3000}}) {
             for (std::uint32_t loss : {0U, 20000U}) {
-                if ((loss != 0) != (nodes == MIN_NODES + 1)) continue;
+                if ((loss != 0) != (nodes == 9)) continue;
                 Host host(0x716000 + nodes * 100 + rtt + loss, HostOptions{false, false});
                 std::uint64_t rounds = 0, votes = 0;
                 host.observe([&](const Observation &observed) {
@@ -186,8 +184,7 @@ BOOST_AUTO_TEST_CASE(T16_loss_and_rtt_jump_eventual_exact_reconciliation, SNOWST
                     for (std::size_t other = 0; other < nodes; ++other) {
                         if (other != i) held.insert(held.end(), own[other].begin(), own[other].end());
                     }
-                    // §11.3: a tip past M tracks none of its survivors, and each node holds 4*(nodes-1)>128 here.
-                    host.add_node(default_config(256, 0x716000 + nodes + i), tip_with(held));
+                    host.add_node(default_config(128, 0x716000 + nodes + i), tip_with(held));
                 }
                 for (std::size_t i = 0; i < nodes; ++i) {
                     for (std::size_t j = i + 1; j < nodes; ++j) host.connect(i, j, LinkOptions{rtt / 2, 0, loss, 1000});
@@ -220,15 +217,14 @@ BOOST_AUTO_TEST_CASE(T16_loss_and_rtt_jump_eventual_exact_reconciliation, SNOWST
 // Mutation: a catch-up loop opens many rounds for one overdue timer; an end time taken from the wake-up rather than the deadline changes the duration law.
 BOOST_AUTO_TEST_CASE(T16_late_timer_uses_captured_deadline_without_catchup) {
     SnowstormNode n(default_config(128, 0x716));
-    // §8.1: on for the tip only with D>=37 at its TipChanged, so the peers connect first.
+    n.apply(first_tip({make_body(716003)}), 0);
     Time timer = -1;
-    const auto note_timer = [&](const Actions &actions) {
+    for (PeerId p = 1; p <= MIN_PEERS; ++p) {
+        const auto actions = n.apply(PeerConnected{p, PeerCaps{WIRE_VERSION, 1000, true}}, 0);
         for (const auto &a : actions) {
             if (const auto *t = std::get_if<ScheduleTimer>(&a)) timer = t->at;
         }
-    };
-    for (PeerId p = 1; p <= MIN_PEERS; ++p) note_timer(n.apply(PeerConnected{p, PeerCaps{WIRE_VERSION, 1000, true}}, 0));
-    note_timer(n.apply(first_tip({make_body(716003)}), 0));
+    }
     BOOST_REQUIRE_GE(timer, 0);
     const auto first = polls_in(n.apply(TimerFired{}, timer));
     BOOST_REQUIRE_EQUAL(first.size(), MIN_PEERS);

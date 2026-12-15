@@ -219,43 +219,6 @@ void ScriptPubKeyToUniv(const CScript &scriptPubKey, UniValue &out,
     out.pushKV("addresses", a);
 }
 
-UniValue OutputFieldsToUniv(const CTxOut &txout) {
-    const lotus::v2::Output out = txout.ToV2Output();
-    UniValue fields(UniValue::VOBJ);
-    if (out.legacy_script) {
-        fields.pushKV("is_legacy", true);
-        fields.pushKV("value", out.value);
-        fields.pushKV("legacy_script", HexStr(*out.legacy_script));
-        return fields;
-    }
-    fields.pushKV("flags", uint64_t(out.flags));
-    fields.pushKV("value", out.value);
-    fields.pushKV("has_token", out.HasToken());
-    if (out.HasToken()) {
-        fields.pushKV("token_id", HexStr(out.token_id));
-    }
-    fields.pushKV("is_burn", out.IsBurn());
-    fields.pushKV("has_state", out.HasState());
-    if (out.HasState()) {
-        fields.pushKV("state_root", HexStr(out.state_root));
-    }
-    UniValue branches(UniValue::VARR);
-    for (const auto &branch : out.branches) {
-        branches.push_back(HexStr(branch));
-    }
-    fields.pushKV("branches", std::move(branches));
-    UniValue paths(UniValue::VARR);
-    for (const auto &path : out.paths) {
-        UniValue indices(UniValue::VARR);
-        for (const uint8_t index : path) {
-            indices.push_back(uint64_t(index));
-        }
-        paths.push_back(std::move(indices));
-    }
-    fields.pushKV("paths", std::move(paths));
-    return fields;
-}
-
 void TxToUniv(const CTransaction &tx, const BlockHash &hashBlock,
               UniValue &entry, bool include_hex, const CTxUndo *txundo,
               TxVerbosity verbosity,
@@ -279,11 +242,7 @@ void TxToUniv(const CTransaction &tx, const BlockHash &hashBlock,
         const CTxIn &txin = tx.vin[i];
         UniValue in(UniValue::VOBJ);
         if (tx.IsCoinBase()) {
-            // A version 7 coinbase input carries its data as coinbase data;
-            // its scriptSig is empty.
-            in.pushKV("coinbase", HexStr(tx.nVersion == 7
-                                             ? Span{txin.vCoinbaseData}
-                                             : Span{txin.scriptSig}));
+            in.pushKV("coinbase", HexStr(txin.scriptSig));
         } else {
             in.pushKV("txid", txin.prevout.GetTxId().GetHex());
             in.pushKV("vout", int64_t(txin.prevout.GetN()));
@@ -298,7 +257,7 @@ void TxToUniv(const CTransaction &tx, const BlockHash &hashBlock,
             const Coin &prev_coin = txundo->vprevout[i];
             const CTxOut &prev_txout = prev_coin.GetTxOut();
 
-            amt_total_in += prev_txout.NativeValue();
+            amt_total_in += prev_txout.nValue;
             switch (verbosity) {
                 case TxVerbosity::SHOW_TXID:
                 case TxVerbosity::SHOW_DETAILS:
@@ -341,7 +300,6 @@ void TxToUniv(const CTransaction &tx, const BlockHash &hashBlock,
             if (v2out.HasState()) {
                 out.pushKV("stateRoot", HexStr(v2out.state_root));
             }
-            out.pushKV("output", OutputFieldsToUniv(txout));
         }
 
         if (is_change_func && is_change_func(txout)) {
@@ -351,7 +309,7 @@ void TxToUniv(const CTransaction &tx, const BlockHash &hashBlock,
         vout.push_back(std::move(out));
 
         if (have_undo) {
-            amt_total_out += txout.NativeValue();
+            amt_total_out += txout.nValue;
         }
     }
 

@@ -233,9 +233,7 @@ BOOST_AUTO_TEST_CASE(states_stay_in_memory_until_a_flush) {
     BOOST_CHECK_GT(GetBlockStateStoreInfo(dir.string()).unflushed_bytes, 0U);
 
     // Flush at block 30, then step back to block 28 by undoing blocks: each
-    // block's tree gained its parent's coinbase coin and nothing else (a
-    // block's own coinbase coin enters the tree with its child), and that
-    // coin is on the parent's record.
+    // block created one coin and removed none.
     FlushBlockStates(dir.string(), chain[29].GetHash(), 30, 0);
     BOOST_CHECK_EQUAL(GetBlockStateStoreInfo(dir.string()).nodes,
                       TreeNodes(chain[29].GetHash()));
@@ -245,15 +243,8 @@ BOOST_AUTO_TEST_CASE(states_stay_in_memory_until_a_flush) {
         lotus::v2::MonetaryState monetary;
         lotus::v2::HeaderHistoryFrontier frontier;
         BOOST_REQUIRE(GetRecordedBlockState(parent.GetHash(), monetary, frontier));
-        std::vector<lotus::v2::Coin> parent_pending;
-        BOOST_REQUIRE(
-            GetV2BlockPendingCoinbase(parent.GetHash(), parent_pending));
-        BOOST_REQUIRE_EQUAL(parent_pending.size(), 1U);
-        BOOST_CHECK(std::memcmp(parent_pending[0].outpoint.tx_id.data(),
-                                parent.vtx[0]->GetId().begin(), 32) == 0);
-        // The child's own coinbase coin is not in its tree.
-        lotus::v2::Outpoint own{};
-        std::memcpy(own.tx_id.data(), child.vtx[0]->GetId().begin(), 32);
+        lotus::v2::Outpoint created{};
+        std::memcpy(created.tx_id.data(), child.vtx[0]->GetId().begin(), 32);
         lotus::v2::Hash committed{};
         std::memcpy(committed.data(), parent.hashStateRoot.begin(), 32);
         std::shared_ptr<const lotus::v2::SmtNode> root;
@@ -262,31 +253,15 @@ BOOST_AUTO_TEST_CASE(states_stay_in_memory_until_a_flush) {
         // An undo that does not lead to the tree the parent's header
         // commits to keeps nothing.
         BOOST_CHECK(!RecordParentBlockState(child.GetHash(), parent.GetHash(),
-                                            parent.nHeight, {}, {}, {},
-                                            monetary, frontier, parent.nBits,
-                                            &committed));
-        BOOST_CHECK(!GetV2BlockStateSnapshot(parent.GetHash(), root, unused));
-        // Neither does one that takes out a coin that is not the parent's
-        // coinbase coin as recorded.
-        std::vector<lotus::v2::Coin> forged = parent_pending;
-        forged[0].output.value += 1;
-        BOOST_CHECK(!RecordParentBlockState(child.GetHash(), parent.GetHash(),
-                                            parent.nHeight, {}, {}, forged,
-                                            monetary, frontier, parent.nBits,
+                                            parent.nHeight, {}, {}, monetary,
+                                            frontier, parent.nBits,
                                             &committed));
         BOOST_CHECK(!GetV2BlockStateSnapshot(parent.GetHash(), root, unused));
         BOOST_REQUIRE(RecordParentBlockState(child.GetHash(), parent.GetHash(),
-                                             parent.nHeight, {&own, 1}, {},
-                                             parent_pending, monetary,
-                                             frontier, parent.nBits,
+                                             parent.nHeight, {&created, 1}, {},
+                                             monetary, frontier, parent.nBits,
                                              &committed));
         BOOST_CHECK(StateGivesRoot(parent));
-        // The parent holds its coinbase coin for its child again.
-        std::vector<lotus::v2::Coin> held;
-        BOOST_REQUIRE(GetV2BlockPendingCoinbase(parent.GetHash(), held));
-        BOOST_CHECK_EQUAL(held.size(), 1U);
-        BOOST_REQUIRE(GetV2BlockStateSnapshot(parent.GetHash(), root, unused));
-        BOOST_CHECK(!lotus::v2::SmtFind(root, parent_pending[0].outpoint));
     }
     {
         // Without the child's state there is nothing to derive from.
@@ -294,7 +269,7 @@ BOOST_AUTO_TEST_CASE(states_stay_in_memory_until_a_flush) {
         lotus::v2::HeaderHistoryFrontier frontier;
         BOOST_CHECK_THROW(
             RecordParentBlockState(chain[21].GetHash(), chain[20].GetHash(), 21,
-                                   {}, {}, {}, monetary, frontier, 0, nullptr),
+                                   {}, {}, monetary, frontier, 0, nullptr),
             V2StateCacheError);
     }
     // Flushed there, the store holds that block's tree and no node of
@@ -342,7 +317,7 @@ BOOST_AUTO_TEST_CASE(unusable_store_is_an_error_and_nothing_is_published) {
     BOOST_CHECK_THROW(FlushBlockStates(dir.string(), hash, 1, 0),
                       V2StateCacheError);
     BOOST_CHECK(GetBlockStateStoreInfo(dir.string()).flushed_block.IsNull());
-    BOOST_REQUIRE(ImportV2BlockStateCoinsAndMonetary(hash, {}, monetary, lotus::v2::HeaderHistoryFrontier{}, {}, 0x207fffff, true));
+    BOOST_REQUIRE(ImportV2BlockStateCoinsAndMonetary(hash, {}, monetary, lotus::v2::HeaderHistoryFrontier{}, 0x207fffff, true));
     // An imported state is in memory only until it is flushed.
     CloseBlockStateStore(dir.string());
     OpenBlockStateStore(dir.string());

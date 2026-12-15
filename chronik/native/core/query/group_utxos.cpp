@@ -23,12 +23,12 @@ namespace {
 
 template <typename P>
 void SetCommon(P &utxo, const OutPoint &outpoint, BlockHeight block_height,
-               bool is_coinbase, const TxOutput &value, bool is_final,
+               bool is_coinbase, int64_t sats, bool is_final,
                const std::optional<token::SpentToken> &token) {
     *utxo.mutable_outpoint() = MakeOutpointProto(outpoint);
     utxo.set_block_height(block_height);
     utxo.set_is_coinbase(is_coinbase);
-    SetOutputValue(utxo, value);
+    utxo.set_sats(sats);
     utxo.set_is_final(is_final);
     if (token) {
         *utxo.mutable_token() = MakeUtxoTokenProto(token->token);
@@ -42,40 +42,6 @@ template <typename P> void FinishUtxosImpl(const Host &host, UtxoPlan<P> &plan) 
         }
     }
     plan.preconsensus.clear();
-
-    // Status is read now: a freeze changes it without a mempool event.
-    std::vector<size_t> mempool;
-    std::vector<TxId> mempool_txids;
-    for (size_t idx = 0; idx < plan.utxos.size(); ++idx) {
-        P &utxo = plan.utxos[idx];
-        const std::string &txid = utxo.outpoint().txid();
-        if (utxo.block_height() >= 0) {
-            utxo.set_tx_status(TxStatusOf(true, false));
-            continue;
-        }
-        if (txid.size() != TxId{}.b.size()) {
-            continue;
-        }
-        TxId id;
-        std::copy(txid.begin(), txid.end(), id.b.begin());
-        mempool.push_back(idx);
-        mempool_txids.push_back(id);
-    }
-    const std::vector<bool> frozen = host.AreFrozen(mempool_txids);
-    for (size_t i = 0; i < mempool.size(); ++i) {
-        plan.utxos[mempool[i]].set_tx_status(
-            TxStatusOf(false, i < frozen.size() && frozen[i]));
-    }
-
-    // A confirmed coin's token is read from its script.
-    for (const auto &[idx, script] : plan.coin_scripts) {
-        P &utxo = plan.utxos[idx];
-        if (std::optional<Hash32> token_id = host.CoinTokenId(script)) {
-            SetOutputValue(utxo, TxOutput{.sats = utxo.sats(),
-                                          .token_id = std::move(token_id)});
-        }
-    }
-    plan.coin_scripts.clear();
 
     // A confirmed coin's expiry height comes from the node's record of it.
     std::vector<size_t> confirmed;
@@ -132,13 +98,10 @@ GroupUtxosQuery::Script(const GroupMemberArg &member,
     } else {
         script_ser = history_reader.MemberSerByMemberHash(member.member_hash);
         if (!script_ser) {
-            // member_hash is the index key, the digest reversed; write
-            // the digest.
-            const auto digest =
-                Hash32::FromBytes(member.member_hash).Reversed();
             throw ChronikError(
                 "404: Script hash " +
-                RustDebugStr(HexEncode(ByteView(digest.data(), digest.size()))) +
+                RustDebugStr(HexEncode(ByteView(member.member_hash.data(),
+                                                member.member_hash.size()))) +
                 " not found");
         }
     }
@@ -198,8 +161,7 @@ UtxoPlan<P> GroupUtxosQuery::Utxos(ByteView member) const {
         P utxo;
         utxo.set_is_legacy(db_tx->entry.is_legacy);
         SetCommon(utxo, OutPoint{txid, out_idx}, db_tx->block_height,
-                  db_tx->entry.is_coinbase, TxOutput{.sats = db_utxo.sats},
-                  is_final_height,
+                  db_tx->entry.is_coinbase, db_utxo.sats, is_final_height,
                   ReadDbTokenOutput(snap.Store(), snap.Txn(), tx_num, out_idx,
                                     is_token_index_enabled));
         if constexpr (kOutput) {
@@ -207,15 +169,6 @@ UtxoPlan<P> GroupUtxosQuery::Utxos(ByteView member) const {
         }
         if (!is_final_height) {
             plan.preconsensus.emplace_back(plan.utxos.size(), txid);
-        }
-        if (!db_tx->entry.is_legacy) {
-            // The coin's script: stored with it in an Output group (the
-            // Lotus branch and asset groups); the member itself in the
-            // script group, the one Value group.
-            plan.coin_scripts.emplace_back(
-                plan.utxos.size(), group.UtxoData() == UtxoDataKind::Output
-                                       ? db_utxo.script
-                                       : Bytes(member.begin(), member.end()));
         }
         plan.utxos.push_back(std::move(utxo));
     }
@@ -249,7 +202,7 @@ UtxoPlan<P> GroupUtxosQuery::Utxos(ByteView member) const {
         }
         P utxo;
         utxo.set_is_legacy(mempool_tx->tx->version < 7);
-        SetCommon(utxo, mempool_outpoint, -1, false, output, false, token);
+        SetCommon(utxo, mempool_outpoint, -1, false, output.sats, false, token);
         if constexpr (kOutput) {
             utxo.set_script(BytesStr(output.script));
         }

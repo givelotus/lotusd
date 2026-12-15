@@ -23,10 +23,7 @@ AdmissionVerdict ClassifyFailure(TxValidationResult result,
             return AdmissionVerdict::WAIT_FOR_PARENT;
         case TxValidationResult::TX_DUPLICATE:
             if (same_body_resident) return AdmissionVerdict::ADMITTED;
-            // The same TxId with another body is a variant, which conflicts.
-            return reject_reason == "txn-already-in-mempool"
-                       ? AdmissionVerdict::HOLD_CANDIDATE
-                       : AdmissionVerdict::REFUSED_CONTEXT;
+            return AdmissionVerdict::REFUSED_CONTEXT;
         case TxValidationResult::TX_PREMATURE_SPEND:
             return AdmissionVerdict::REFUSED_CONTEXT;
         case TxValidationResult::TX_CONFLICT:
@@ -73,9 +70,9 @@ void TaggedDigest(std::string_view tag, const BlockHash &tip, int height,
 TipKeys DeriveTipKeys(const BlockHash &tip, int height) {
     TipKeys keys;
     uint8_t digest[CSHA256::OUTPUT_SIZE];
-    TaggedDigest("Lotus/snowstorm/context", tip, height, digest);
+    TaggedDigest("eCash/snowstorm/context", tip, height, digest);
     std::copy(digest, digest + 32, keys.context.begin());
-    TaggedDigest("Lotus/snowstorm/short-id-key", tip, height, digest);
+    TaggedDigest("eCash/snowstorm/short-id-key", tip, height, digest);
     keys.k0 = ReadLE64(digest);
     keys.k1 = ReadLE64(digest + 8);
     return keys;

@@ -320,9 +320,6 @@ private:
     size_t m_held_usage GUARDED_BY(cs){0};
     //! Whether the held set's indexes agree, for check().
     bool HeldConsistent() const EXCLUSIVE_LOCKS_REQUIRED(cs);
-    //! Held children linked to `from` link to `to` instead.
-    void RelinkHeldChildren(const PoolKey &from, const PoolKey &to)
-        EXCLUSIVE_LOCKS_REQUIRED(cs);
     //! These held bodies, each after the parents among them it links to.
     std::vector<PoolKey> HeldParentsFirst(const std::set<PoolKey> &members) const
         EXCLUSIVE_LOCKS_REQUIRED(cs);
@@ -485,29 +482,7 @@ public:
                         bool has_mempool_parents = true,
                         const std::vector<int32_t> *batch_parent_indices = nullptr,
                         const std::vector<txiter> *batch_iters = nullptr,
-                        std::span<const txiter> known_parent_iters = {},
-                        std::optional<uint64_t> reuse_entry_id = std::nullopt)
-        EXCLUSIVE_LOCKS_REQUIRED(cs, cs_main);
-    /**
-     * Replace an entry with a variant of it: a transaction with the same TxId,
-     * so the same inputs and outputs, and another hash. The variant takes the
-     * entry's place in the topological order, by its entry id, and its fee,
-     * which the same inputs and outputs make the same. Its children stay,
-     * linked to it, and it keeps the entry's time, so it expires when the
-     * entry would have, and whether it awaits a first broadcast or was
-     * finalized. Held children linked to the entry link to the variant.
-     *
-     * The body changed, so the policy and subscribers hear of a removal for a
-     * conflict and then an addition, in that order, as of any other change of
-     * body; subscribers with `spent_coins`, the coins its inputs spend, which
-     * are the entry's.
-     *
-     * @return the variant's entry, or nothing if no other variant of its
-     *         TxId is here
-     */
-    std::optional<txiter> ReplaceVariant(const CTransactionRef &variant, int64_t sigchecks,
-                                         unsigned int height,
-                                         std::shared_ptr<const std::vector<Coin>> spent_coins)
+                        std::span<const txiter> known_parent_iters = {})
         EXCLUSIVE_LOCKS_REQUIRED(cs, cs_main);
     txiter addUnchecked(CTxMemPoolEntryRef entry, bool search_mempool_parents,
                         std::span<const txiter> known_parent_iters)
@@ -682,7 +657,7 @@ public:
     uint64_t GetTotalFinalizedTxSize() const EXCLUSIVE_LOCKS_REQUIRED(cs) {
         AssertLockHeld(cs);
         return m_finalizedTxsFitter.nBlockSize -
-               node::BlockFitter::CoinbaseAndHeaderSize();
+               node::BlockFitter::COINBASE_RESERVED_SIZE;
     }
 
     uint64_t GetTotalFinalizedTxSigchecks() const EXCLUSIVE_LOCKS_REQUIRED(cs) {
@@ -738,13 +713,6 @@ public:
 
     CTransactionRef get(const TxId &txid) const;
     TxMempoolInfo info(const TxId &txid) const;
-
-    /**
-     * Returns info for a transaction if its entry_sequence < last_sequence
-     */
-    TxMempoolInfo info_for_relay(const TxId &txid,
-                                 uint64_t last_sequence) const;
-
     std::vector<TxMempoolInfo> infoAll() const;
 
     /** Copied relay facts for one current admission, without body ownership. */

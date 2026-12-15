@@ -43,7 +43,11 @@ find_package(Boost 1.73 REQUIRED CONFIG)
 # Storage backends. The core only knows the KvStore interface; each backend is
 # its own library so a host links exactly the backends it uses (e.g. BCHN can
 # build LevelDB-only, with no MDBX code linked).
-include("${CMAKE_CURRENT_LIST_DIR}/storage_options.cmake")
+option(CHRONIK_NATIVE_MDBX "Build the MDBX storage backend (default backend)" ON)
+option(CHRONIK_NATIVE_LEVELDB "Build the optional LevelDB storage backend" OFF)
+if(NOT CHRONIK_NATIVE_MDBX AND NOT CHRONIK_NATIVE_LEVELDB)
+    message(FATAL_ERROR "The native Chronik needs at least one storage backend")
+endif()
 
 # ---- Source lists ----
 # Each area of the core keeps its own source list in <area>/sources.cmake,

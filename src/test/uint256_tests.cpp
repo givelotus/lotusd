@@ -4,11 +4,7 @@
 #include <uint256.h>
 
 #include <arith_uint256.h>
-#include <primitives/blockhash.h>
-#include <primitives/txid.h>
-#include <span.h>
 #include <streams.h>
-#include <util/strencodings.h>
 
 #include <test/util/setup_common.h>
 
@@ -18,7 +14,6 @@
 #include <iomanip>
 #include <sstream>
 #include <string>
-#include <vector>
 
 BOOST_FIXTURE_TEST_SUITE(uint256_tests, BasicTestingSetup)
 
@@ -67,18 +62,18 @@ static std::string ArrayToString(const uint8_t A[], unsigned int width) {
 // constructors, equality, inequality
 BOOST_AUTO_TEST_CASE(basics) {
     // constructor uint256(vector<char>):
-    BOOST_CHECK_EQUAL(R1L.ToString(), HexStr(Span{R1Array}.first(32)));
-    BOOST_CHECK_EQUAL(R1S.ToString(), HexStr(Span{R1Array}.first(20)));
-    BOOST_CHECK_EQUAL(R2L.ToString(), HexStr(Span{R2Array}.first(32)));
-    BOOST_CHECK_EQUAL(R2S.ToString(), HexStr(Span{R2Array}.first(20)));
-    BOOST_CHECK_EQUAL(ZeroL.ToString(), HexStr(Span{ZeroArray}.first(32)));
-    BOOST_CHECK_EQUAL(ZeroS.ToString(), HexStr(Span{ZeroArray}.first(20)));
-    BOOST_CHECK_EQUAL(OneL.ToString(), HexStr(Span{OneArray}.first(32)));
-    BOOST_CHECK_EQUAL(OneS.ToString(), HexStr(Span{OneArray}.first(20)));
-    BOOST_CHECK_EQUAL(MaxL.ToString(), HexStr(Span{MaxArray}.first(32)));
-    BOOST_CHECK_EQUAL(MaxS.ToString(), HexStr(Span{MaxArray}.first(20)));
+    BOOST_CHECK_EQUAL(R1L.ToString(), ArrayToString(R1Array, 32));
+    BOOST_CHECK_EQUAL(R1S.ToString(), ArrayToString(R1Array, 20));
+    BOOST_CHECK_EQUAL(R2L.ToString(), ArrayToString(R2Array, 32));
+    BOOST_CHECK_EQUAL(R2S.ToString(), ArrayToString(R2Array, 20));
+    BOOST_CHECK_EQUAL(ZeroL.ToString(), ArrayToString(ZeroArray, 32));
+    BOOST_CHECK_EQUAL(ZeroS.ToString(), ArrayToString(ZeroArray, 20));
+    BOOST_CHECK_EQUAL(OneL.ToString(), ArrayToString(OneArray, 32));
+    BOOST_CHECK_EQUAL(OneS.ToString(), ArrayToString(OneArray, 20));
+    BOOST_CHECK_EQUAL(MaxL.ToString(), ArrayToString(MaxArray, 32));
+    BOOST_CHECK_EQUAL(MaxS.ToString(), ArrayToString(MaxArray, 20));
     BOOST_CHECK_NE(OneL.ToString(), ArrayToString(ZeroArray, 32));
-    BOOST_CHECK_NE(OneS.ToString(), HexStr(Span{ZeroArray}.first(20)));
+    BOOST_CHECK_NE(OneS.ToString(), ArrayToString(ZeroArray, 20));
 
     // == and !=
     BOOST_CHECK_NE(R1L, R2L);
@@ -104,7 +99,7 @@ BOOST_AUTO_TEST_CASE(basics) {
                                "  \t \n  \n \f\n\r\t\v\t "),
                       R1L);
     BOOST_CHECK_EQUAL(uint256S(""), ZeroL);
-    BOOST_CHECK_EQUAL(R1L, Uint256FromNumericHex(R1ArrayHex));
+    BOOST_CHECK_EQUAL(R1L, uint256S(R1ArrayHex));
     BOOST_CHECK_EQUAL(uint256(R1L), R1L);
     BOOST_CHECK_EQUAL(uint256(ZeroL), ZeroL);
     BOOST_CHECK_EQUAL(uint256(OneL), OneL);
@@ -122,7 +117,7 @@ BOOST_AUTO_TEST_CASE(basics) {
                                "   \t \n  \n \f\n\r\t\v\t"),
                       R1S);
     BOOST_CHECK_EQUAL(uint160S(""), ZeroS);
-    BOOST_CHECK_EQUAL(R1S, uint160S(HexStr(Span{R1Array}.first(20))));
+    BOOST_CHECK_EQUAL(R1S, uint160S(R1ArrayHex));
 
     BOOST_CHECK_EQUAL(uint160(R1S), R1S);
     BOOST_CHECK_EQUAL(uint160(ZeroS), ZeroS);
@@ -173,12 +168,12 @@ BOOST_AUTO_TEST_CASE(comparison) {
     CheckComparison(R1S, MaxS);
     CheckComparison(R2S, MaxS);
 
-    // The comparison has the same numeric order as the explicitly numeric hex.
+    // Verify hex strings are big-endian (the opposite of Bitcoin Core)
     CheckComparison(
-        Uint256FromNumericHex("1000000000000000000000000000000000000000000000000000000000000"
-                        "002"),
-        Uint256FromNumericHex("2000000000000000000000000000000000000000000000000000000000000"
-                        "001"));
+        uint256S("1000000000000000000000000000000000000000000000000000000000000"
+                 "002"),
+        uint256S("2000000000000000000000000000000000000000000000000000000000000"
+                 "001"));
 }
 
 BOOST_AUTO_TEST_CASE(comparison_word_boundaries) {
@@ -223,7 +218,7 @@ BOOST_AUTO_TEST_CASE(methods) {
     TmpL.SetHexDeprecated("21");
     BOOST_CHECK_EQUAL(
         TmpL.ToString(),
-        "2100000000000000000000000000000000000000000000000000000000000000");
+        "0000000000000000000000000000000000000000000000000000000000000021");
     BOOST_CHECK_EQUAL(uint256::FromHex(R2L.ToString()).value(), R2L);
     BOOST_CHECK_EQUAL(uint256::FromHex(ZeroL.ToString()).value(), uint256());
 
@@ -335,105 +330,8 @@ BOOST_AUTO_TEST_CASE(conversion) {
                 UintToArith256(R1L));
     BOOST_CHECK(arith_uint256(UintToArith256(uint256S(R2L.GetHex()))) ==
                 UintToArith256(R2L));
-    // The number's hex runs against the blob's: most significant digit
-    // first, so the stored bytes last first.
-    BOOST_CHECK_EQUAL(UintToArith256(R1L).GetHex(), ArrayToString(R1Array, 32));
-    BOOST_CHECK_EQUAL(UintToArith256(R2L).GetHex(), ArrayToString(R2Array, 32));
-    BOOST_CHECK_NE(UintToArith256(R1L).GetHex(), R1L.GetHex());
-}
-
-// A hash is written and read as its bytes in digest order: the bytes as
-// hashed and as sent. Only a number (chain work, a target) has numeric hex,
-// and that lives on arith_uint256, which no id type is.
-BOOST_AUTO_TEST_CASE(digest_order) {
-    // 32 distinct bytes, so no order is confused with another.
-    std::vector<uint8_t> bytes(32);
-    for (size_t i = 0; i < bytes.size(); ++i) {
-        bytes[i] = uint8_t(0x10 + i);
-    }
-    const std::string digest_hex{
-        "101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f"};
-    const std::string reversed_hex{
-        "2f2e2d2c2b2a292827262524232221201f1e1d1c1b1a19181716151413121110"};
-    BOOST_CHECK_EQUAL(HexStr(bytes), digest_hex);
-
-    const uint256 blob{bytes};
-    const TxId txid{blob};
-    const TxHash txhash{blob};
-    const BlockHash block_hash{blob};
-
-    // Written: the bytes in order, for the blob and every id type.
-    BOOST_CHECK_EQUAL(blob.GetHex(), digest_hex);
-    BOOST_CHECK_EQUAL(blob.ToString(), digest_hex);
-    BOOST_CHECK_EQUAL(txid.GetHex(), digest_hex);
-    BOOST_CHECK_EQUAL(txid.ToString(), digest_hex);
-    BOOST_CHECK_EQUAL(txhash.ToString(), digest_hex);
-    BOOST_CHECK_EQUAL(block_hash.GetHex(), digest_hex);
-    BOOST_CHECK_EQUAL(block_hash.ToString(), digest_hex);
-
-    // Read: the same hex gives the same bytes back.
-    BOOST_CHECK(uint256::FromHex(digest_hex).value() == blob);
-    BOOST_CHECK(TxId::FromHex(digest_hex).value() == txid);
-    BOOST_CHECK(BlockHash::FromHex(digest_hex).value() == block_hash);
-    BOOST_CHECK(BlockHash::FromUserHex("0x" + digest_hex).value() ==
-                block_hash);
-    BOOST_CHECK(uint256S(digest_hex) == blob);
-    BOOST_CHECK(std::equal(bytes.begin(), bytes.end(),
-                           TxId::FromHex(digest_hex)->begin()));
-
-    // The reversed form, which the node printed before, is another hash.
-    BOOST_CHECK(uint256::FromHex(reversed_hex).value() != blob);
-    BOOST_CHECK(TxId::FromHex(reversed_hex).value() != txid);
-    BOOST_CHECK(BlockHash::FromHex(reversed_hex).value() != block_hash);
-    BOOST_CHECK(uint256S(reversed_hex) != blob);
-    BOOST_CHECK_EQUAL(TxId::FromHex(reversed_hex)->GetHex(), reversed_hex);
-
-    // A hash is 64 digits; nothing shorter or longer is one.
-    BOOST_CHECK(!TxId::FromHex(digest_hex.substr(2)));
-    BOOST_CHECK(!TxId::FromHex(digest_hex + "00"));
-    BOOST_CHECK(!BlockHash::FromHex("0x" + digest_hex));
-
-    // 160-bit blobs follow the same rule.
-    const uint160 short_blob{Span{bytes}.first(20)};
-    BOOST_CHECK_EQUAL(short_blob.GetHex(), digest_hex.substr(0, 40));
-    BOOST_CHECK(uint160::FromHex(digest_hex.substr(0, 40)).value() ==
-                short_blob);
-
-    // Numbers. The same 32 bytes read as proof of work reads them, least
-    // significant first, are a number whose hex is most significant digit
-    // first: the reverse of the bytes.
-    const arith_uint256 number{UintToArith256(blob)};
-    BOOST_CHECK_EQUAL(number.GetHex(), reversed_hex);
-    BOOST_CHECK_EQUAL(number.ToString(), reversed_hex);
-    BOOST_CHECK(ArithFromUserHex(reversed_hex).value() == number);
-    BOOST_CHECK(ArithFromUserHex(digest_hex).value() != number);
-    BOOST_CHECK(Uint256FromNumericHex(reversed_hex) == blob);
-
-    // Chain work and targets: small numbers have leading zero digits.
-    const arith_uint256 work{0x0123456789abcdefULL};
-    BOOST_CHECK_EQUAL(work.GetHex(), std::string(48, '0') + "0123456789abcdef");
-    BOOST_CHECK(ArithFromUserHex("0x123456789abcdef").value() == work);
-    BOOST_CHECK(ArithFromUserHex("123456789ABCDEF").value() == work);
-    BOOST_CHECK(ArithFromUserHex("").value() == arith_uint256{0});
-    BOOST_CHECK(ArithFromUserHex("0").value() == arith_uint256{0});
-    arith_uint256 target;
-    target.SetCompact(0x1d00ffff);
-    BOOST_CHECK_EQUAL(
-        target.GetHex(),
-        "00000000ffff0000000000000000000000000000000000000000000000000000");
-    BOOST_CHECK(ArithFromUserHex(target.GetHex()).value() == target);
-    // The bytes that hold it are the digits last first, and as a blob they
-    // would print that way; a target is never printed as a blob.
-    BOOST_CHECK_EQUAL(
-        ArithToUint256(target).GetHex(),
-        "0000000000000000000000000000000000000000000000000000ffff00000000");
-
-    // Not numbers.
-    BOOST_CHECK(!ArithFromUserHex(" 1"));
-    BOOST_CHECK(!ArithFromUserHex("1 "));
-    BOOST_CHECK(!ArithFromUserHex("0x0x1"));
-    BOOST_CHECK(!ArithFromUserHex("g"));
-    BOOST_CHECK(!ArithFromUserHex(std::string(65, '1')));
+    BOOST_CHECK_EQUAL(R1L.GetHex(), UintToArith256(R1L).GetHex());
+    BOOST_CHECK_EQUAL(R2L.GetHex(), UintToArith256(R2L).GetHex());
 }
 
 // Use *& to remove self-assign warning.
@@ -453,14 +351,14 @@ BOOST_AUTO_TEST_CASE(operator_with_self) {
 
 BOOST_AUTO_TEST_CASE(check_ONE) {
     uint256 one = uint256S(
-        "0100000000000000000000000000000000000000000000000000000000000000");
+        "0000000000000000000000000000000000000000000000000000000000000001");
     BOOST_CHECK_EQUAL(one, uint256::ONE);
 }
 
 BOOST_AUTO_TEST_CASE(parse) {
     {
         std::string s_12{
-            "1200000000000000000000000000000000000000000000000000000000000000"};
+            "0000000000000000000000000000000000000000000000000000000000000012"};
         BOOST_CHECK_EQUAL(uint256S("12\0").GetHex(), s_12);
         BOOST_CHECK_EQUAL(uint256S(std::string{"12\0", 3}).GetHex(), s_12);
         BOOST_CHECK_EQUAL(uint256S("0x12").GetHex(), s_12);
@@ -468,7 +366,7 @@ BOOST_AUTO_TEST_CASE(parse) {
         BOOST_CHECK_EQUAL(uint256S(" 12").GetHex(), s_12);
     }
     {
-        std::string s_1{"10" + std::string(62, '0')};
+        std::string s_1{uint256::ONE.GetHex()};
         BOOST_CHECK_EQUAL(uint256S("1\0").GetHex(), s_1);
         BOOST_CHECK_EQUAL(uint256S(std::string{"1\0", 2}).GetHex(), s_1);
         BOOST_CHECK_EQUAL(uint256S("0x1").GetHex(), s_1);
@@ -490,11 +388,11 @@ BOOST_AUTO_TEST_CASE(from_user_hex) {
     BOOST_CHECK_EQUAL(uint256::FromUserHex("0x").value(), uint256::ZERO);
     BOOST_CHECK_EQUAL(uint256::FromUserHex("0").value(), uint256::ZERO);
     BOOST_CHECK_EQUAL(uint256::FromUserHex("00").value(), uint256::ZERO);
-    BOOST_CHECK_EQUAL(uint256::FromUserHex("1").value().GetHex(), std::string(63, '0') + "1");
-    BOOST_CHECK_EQUAL(uint256::FromUserHex("0x10").value().GetHex(), std::string(62, '0') + "10");
-    BOOST_CHECK_EQUAL(uint256::FromUserHex("10").value().GetHex(), std::string(62, '0') + "10");
-    BOOST_CHECK_EQUAL(uint256::FromUserHex("0xFf").value().GetHex(), std::string(62, '0') + "ff");
-    BOOST_CHECK_EQUAL(uint256::FromUserHex("Ff").value().GetHex(), std::string(62, '0') + "ff");
+    BOOST_CHECK_EQUAL(uint256::FromUserHex("1").value(), uint256::ONE);
+    BOOST_CHECK_EQUAL(uint256::FromUserHex("0x10").value(), uint256{0x10});
+    BOOST_CHECK_EQUAL(uint256::FromUserHex("10").value(), uint256{0x10});
+    BOOST_CHECK_EQUAL(uint256::FromUserHex("0xFf").value(), uint256{0xff});
+    BOOST_CHECK_EQUAL(uint256::FromUserHex("Ff").value(), uint256{0xff});
     const std::string valid_hex_64{
         "0x0123456789abcdef0123456789abcdef0123456789ABDCEF0123456789ABCDEF"};
     // 0x prefix and 64 hex digits

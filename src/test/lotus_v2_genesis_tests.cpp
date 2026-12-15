@@ -9,8 +9,6 @@
 #include <limits>
 #include <thread>
 #include <chainparams.h>
-#include <checkpoints.h>
-#include <span.h>
 #include <consensus/tx_verify.h>
 #include <consensus/validation.h>
 #include <lotus_v2/header.h>
@@ -196,64 +194,6 @@ BOOST_AUTO_TEST_CASE(regtest_genesis) {
     BOOST_CHECK(CreateChainParams(ArgsManager{}, ChainType::REGTEST)
                     ->UnsetLaunchConstants()
                     .empty());
-}
-
-// The bytes of the chain parameters, written here as raw bytes and compared
-// as raw bytes, so that no hex helper stands between the pin and the value.
-// How a hash or a number is written in the source or shown to a person may
-// change; these bytes are what blocks commit to and may not.
-BOOST_AUTO_TEST_CASE(chain_parameters_keep_their_bytes) {
-    const auto raw = [](const auto &value) {
-        return HexStr(Span<const uint8_t>(value.begin(), value.end()));
-    };
-    struct Network {
-        ChainType type;
-        // Null: not pinned (mainnet's genesis is not final).
-        const char *genesis_id;
-        // The limit as stored: the number's bytes, least significant first.
-        const char *pow_limit;
-    };
-    const Network networks[] = {
-        {ChainType::MAIN, nullptr,
-         "ffffffffffffffffffffffffffffffffffffffffffffffffffffffff00000000"},
-        {ChainType::TESTNET,
-         "5041555a85275ac0428b7aa9c65b65f70b2095e7cfa557676653d1bc03000000",
-         "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f0000"},
-        {ChainType::REGTEST,
-         "a5333ff94c5e5c1d82649917d3f6ed5def793feebd91a9afbf4ec7e349d5c440",
-         "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f"},
-    };
-    for (const Network &network : networks) {
-        const auto params = CreateChainParams(ArgsManager{}, network.type);
-        const Consensus::Params &consensus = params->GetConsensus();
-        if (network.genesis_id) {
-            BOOST_CHECK_EQUAL(raw(consensus.hashGenesisBlock),
-                              network.genesis_id);
-        }
-        BOOST_CHECK_EQUAL(raw(consensus.powLimit), network.pow_limit);
-        BOOST_CHECK_EQUAL(raw(consensus.nMinimumChainWork),
-                          std::string(64, '0'));
-        BOOST_CHECK_EQUAL(raw(consensus.defaultAssumeValid),
-                          std::string(64, '0'));
-        BOOST_CHECK(params->Checkpoints().mapCheckpoints.empty());
-    }
-
-    // The snapshots regtest accepts.
-    const auto regtest = CreateChainParams(ArgsManager{}, ChainType::REGTEST);
-    const auto snapshot_110 = regtest->AssumeutxoForHeight(110).value();
-    BOOST_CHECK_EQUAL(
-        raw(snapshot_110.hash_serialized),
-        "11193ef556ada5d5b48998cd9ac97327f083199424657daaaf473092b6451849");
-    BOOST_CHECK_EQUAL(
-        raw(snapshot_110.blockhash),
-        "8ef4f64ed1116550b630f35d1136ffa6864d52f1573dbe50c4e0212bd9a5535a");
-    const auto snapshot_299 = regtest->AssumeutxoForHeight(299).value();
-    BOOST_CHECK_EQUAL(
-        raw(snapshot_299.hash_serialized),
-        "dbd4c8038085bec01d6f892161a32a8dec8dbc7a0c0db75e265af1bd52111eec");
-    BOOST_CHECK_EQUAL(
-        raw(snapshot_299.blockhash),
-        "cca3c548ff462d7db7f7a224ff30df62dabdd0fead363823759c96f65aec9d0a");
 }
 
 // Not a test: finds the nonces of the testnet and regtest genesis blocks.

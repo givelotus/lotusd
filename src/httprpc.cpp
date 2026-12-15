@@ -833,14 +833,6 @@ static boost::asio::awaitable<bool> HandlePoolJobsHTTPAsync(
             req->WriteReply(HTTP_OK, job_json.write() + "\n");
         }
         co_return true;
-    } catch (const lotus::v2::node::MiningInitialSync &e) {
-        req->WriteHeader("Content-Type", "application/json");
-        req->WriteHeader("Retry-After", "10");
-        UniValue err(UniValue::VOBJ);
-        err.pushKV("error", e.what());
-        err.pushKV("code", "initial_sync");
-        req->WriteReply(HTTP_SERVICE_UNAVAILABLE, err.write() + "\n");
-        co_return false;
     } catch (const lotus::v2::node::MiningJobRetry &e) {
         // Not a failure of the request: the chain moved under the job. The
         // status, the header and the code all tell a client to ask again.
@@ -852,10 +844,6 @@ static boost::asio::awaitable<bool> HandlePoolJobsHTTPAsync(
         req->WriteReply(HTTP_SERVICE_UNAVAILABLE, err.write() + "\n");
         co_return false;
     } catch (const std::exception &e) {
-        // The node's own tree store failed: answered, and the node stops.
-        if (const auto *store = dynamic_cast<const V2StateCacheError *>(&e)) {
-            StopOnTreeStoreFailure(context, *store);
-        }
         req->WriteHeader("Content-Type", "application/json");
         UniValue err(UniValue::VOBJ);
         err.pushKV("error", e.what());
@@ -939,10 +927,6 @@ static boost::asio::awaitable<bool> HandlePoolSubmitHTTPAsync(
         req->WriteReply(HTTP_OK, res.ToUniValue().write() + "\n");
         co_return true;
     } catch (const std::exception &e) {
-        // The node's own tree store failed: answered, and the node stops.
-        if (const auto *store = dynamic_cast<const V2StateCacheError *>(&e)) {
-            StopOnTreeStoreFailure(context, *store);
-        }
         req->WriteHeader("Content-Type", "application/json");
         UniValue err(UniValue::VOBJ);
         err.pushKV("accepted", false);
@@ -1003,10 +987,6 @@ static boost::asio::awaitable<bool> HandlePoolStatsHTTPAsync(
         }
         co_return true;
     } catch (const std::exception &e) {
-        // The node's own tree store failed: answered, and the node stops.
-        if (const auto *store = dynamic_cast<const V2StateCacheError *>(&e)) {
-            StopOnTreeStoreFailure(context, *store);
-        }
         req->WriteHeader("Content-Type", "application/json");
         UniValue err(UniValue::VOBJ);
         err.pushKV("error", e.what());

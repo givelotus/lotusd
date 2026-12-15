@@ -1412,7 +1412,7 @@ BOOST_AUTO_TEST_CASE(keccak_tests) {
     // iterations of KeccakF. Verified against an independent implementation.
     BOOST_CHECK_EQUAL(
         out.ToString(),
-        "4fe3f7d58ead27fe47046262ec92803267fcb477a0f1f90e74577dca2e7f4a5f");
+        "5f4a7f2eca7d57740ef9f1a077b4fc67328092ec62620447fe27ad8ed5f7e34f");
 }
 
 BOOST_AUTO_TEST_CASE(sha3_256_tests) {
@@ -2122,8 +2122,8 @@ BOOST_AUTO_TEST_CASE(muhash_tests) {
     acc *= FromInt(1);
     acc /= FromInt(2);
     acc.Finalize(out);
-    BOOST_CHECK_EQUAL(out, uint256S("63587d602a00105f62d2683610fffc82340de44666"
-                                    "4a02da2ad3cb00b112d310"));
+    BOOST_CHECK_EQUAL(out, uint256S("10d312b100cbd32ada024a6646e40d3482fcff1036"
+                                    "68d2625f10002a607d5863"));
 
     MuHash3072 acc2 = FromInt(0);
     uint8_t tmp[32] = {1, 0};
@@ -2131,8 +2131,8 @@ BOOST_AUTO_TEST_CASE(muhash_tests) {
     uint8_t tmp2[32] = {2, 0};
     acc2.Remove(tmp2);
     acc2.Finalize(out);
-    BOOST_CHECK_EQUAL(out, uint256S("63587d602a00105f62d2683610fffc82340de44666"
-                                    "4a02da2ad3cb00b112d310"));
+    BOOST_CHECK_EQUAL(out, uint256S("10d312b100cbd32ada024a6646e40d3482fcff1036"
+                                    "68d2625f10002a607d5863"));
 
     // Test MuHash3072 serialization
     MuHash3072 serchk = FromInt(1);

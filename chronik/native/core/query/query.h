@@ -6,7 +6,6 @@
 #define CHRONIK_NATIVE_CORE_QUERY_QUERY_H
 
 #include <chronik/native/avalanche.h>
-#include <chronik/native/codec/hex.h>
 #include <chronik/native/extension.h>
 #include <chronik/native/host.h>
 #include <chronik/native/index/blocks.h>
@@ -83,22 +82,6 @@ inline std::string HashStr(const Hash32 &hash) {
 }
 
 /**
- * The value of an output, a spent coin or a UTXO, the one place a served
- * value is split: native atoms in `sats` (NativeSats), and for a Lotus token
- * output its quantity in `token` (token_id = the id in hex, as the node
- * writes it; atoms = the quantity; no token_type; entry_idx -1).
- */
-template <typename P> void SetOutputValue(P &p, const TxOutput &output) {
-    p.set_sats(NativeSats(output));
-    if (output.token_id) {
-        proto::Token *token = p.mutable_token();
-        token->set_token_id(HashToHex(*output.token_id));
-        token->set_entry_idx(-1);
-        token->set_atoms(uint64_t(output.sats));
-    }
-}
-
-/**
  * Rust's `Ord` of hashes (TxId, BlockHash): compares the big-endian bytes,
  * i.e. the internal bytes from the last to the first. Note Hash32's own
  * operator<=> compares the internal (LE) bytes, so the C++ mempool's
@@ -128,8 +111,8 @@ inline bool TimeTxidLessBe(const std::pair<int64_t, TxId> &a,
     return HashLessBe(a.second, b.second);
 }
 
-/** A txid, block hash or token id from its 64 hex digits in digest order. */
-std::optional<Hash32> ParseHashHex(std::string_view hex);
+/** Rust `Sha256d::from_be_hex` (TxId/BlockHash/TokenId FromStr). */
+std::optional<Hash32> ParseHashBeHex(std::string_view hex);
 
 /** Rust `HashOrHeight::from_str`: "400: Not a hash or height: {0}" */
 struct HashOrHeight {
@@ -215,23 +198,12 @@ struct MakeTxProtoParams {
     const Avalanche &avalanche;
     const TxTokenData *token = nullptr;
     bool is_final_preconsensus = false;
-    /** Host::AreFrozen of a mempool tx; ignored for a confirmed one. */
-    bool is_frozen = false;
 };
 /** Rust `make_tx_proto` (plugins always empty). */
 proto::Tx MakeTxProto(const MakeTxProtoParams &params);
 
 /** Host::IsFinalizedPreConsensus, nullopt => false. */
 bool IsFinalPreconsensus(const Host &host, const TxId &txid);
-
-/**
- * The one rule for TxStatus, on every surface: a tx in a block is
- * confirmed; one in the mempool is frozen when the host says so at query
- * time, else unconfirmed.
- */
-proto::TxStatus TxStatusOf(bool confirmed, bool frozen);
-/** Host::AreFrozen of one txid. */
-bool IsFrozen(const Host &host, const TxId &txid);
 
 // ------------------------------------------------- tx rendering plans ----
 
@@ -369,11 +341,6 @@ private:
 template <typename P> struct UtxoPlan {
     std::vector<P> utxos;
     std::vector<std::pair<size_t, TxId>> preconsensus;
-    /**
-     * Confirmed coins that are not legacy, with the script Chronik indexed
-     * for each, whose token the host reads in phase 2.
-     */
-    std::vector<std::pair<size_t, Bytes>> coin_scripts;
 };
 void FinishUtxos(const Host &host, UtxoPlan<proto::ScriptUtxo> &plan);
 void FinishUtxos(const Host &host, UtxoPlan<proto::Utxo> &plan);

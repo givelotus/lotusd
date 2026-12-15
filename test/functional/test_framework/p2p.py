@@ -69,7 +69,6 @@ from test_framework.messages import (
     msg_headers,
     msg_inv,
     msg_invshort,
-    msg_netsize,
     msg_mempool,
     msg_merkleblock,
     msg_notfound,
@@ -180,7 +179,6 @@ MESSAGEMAP = {
     b"invshort": msg_invshort,
     b"mempool": msg_mempool,
     b"merkleblock": msg_merkleblock,
-    b"netsize": msg_netsize,
     b"notfound": msg_notfound,
     b"ping": msg_ping,
     b"pong": msg_pong,
@@ -657,9 +655,6 @@ class P2PInterface(P2PConnection):
         pass
 
     def on_invshort(self, message):
-        pass
-
-    def on_netsize(self, message):
         pass
 
     def on_getshorttx(self, message):

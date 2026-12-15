@@ -575,7 +575,7 @@ public:
     size_t DynamicMemoryUsage() const;
 
     //! Check whether all prevouts of the transaction are present in the UTXO
-    //! set represented by this view (::HaveInputs)
+    //! set represented by this view
     bool HaveInputs(const CTransaction &tx) const;
 
     //! Force a reallocation of the cache map. This is required when downsizing
@@ -626,15 +626,6 @@ private:
      */
     CCoinsMap::iterator FetchCoin(const COutPoint &outpoint) const;
 };
-
-/**
- * Whether every input of tx that spends a coin finds it, as `have` says: a
- * coinbase spends none, and a token mint input (flags 3) names a token, not
- * a coin. The one rule of which inputs need a coin, for CCoinsViewCache and
- * for a caller that also counts outputs not yet in a view.
- */
-bool HaveInputs(const CTransaction &tx,
-                const std::function<bool(const COutPoint &)> &have);
 
 //! Utility function to add all of a transaction's outputs to a cache.
 //! When check is false, this assumes that overwrites are only possible for

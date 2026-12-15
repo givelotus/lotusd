@@ -55,7 +55,7 @@ def expired_spend_tx(txid: str, vout: int, value: int, root: bytes) -> str:
     """A version 7 transaction whose one input is an expired spend of the
     coin (the outpoint, the sequence and input kind 4, nothing else) and
     whose one output pays `value` atoms to the branch root `root`."""
-    tx_input = bytes.fromhex(txid) + struct.pack("<IIB", vout, 0xFFFFFFFF, 4)
+    tx_input = bytes.fromhex(txid)[::-1] + struct.pack("<IIB", vout, 0xFFFFFFFF, 4)
     tx_output = struct.pack("<BQ", 0, value) + b"\x01" + root + b"\x01\x01\x00"
     return (struct.pack("<IQHH", 7, 0, 1, 1) + tx_input + tx_output).hex()
 # The script hash of the MiniWallet's coins.
@@ -102,7 +102,8 @@ class ChronikCoinExpiryTest(BitcoinTestFramework):
     def output_record(self, txid, index):
         """The coin's record on GET /outputs, which names transactions in wire
         order."""
-        return self.get_json(f"/outputs/{txid}/{index}")["output"]
+        wire = bytes.fromhex(txid)[::-1].hex()
+        return self.get_json(f"/outputs/{wire}/{index}")["output"]
 
     def mine(self, wallet, count):
         # In batches, so no single call outlasts the RPC timeout.
@@ -157,7 +158,7 @@ class ChronikCoinExpiryTest(BitcoinTestFramework):
         unconfirmed = [
             utxo
             for utxo in chronik.script("p2sh", SCRIPT_HASH).utxos().ok().utxos
-            if utxo.outpoint.txid.hex() == txid
+            if utxo.outpoint.txid[::-1].hex() == txid
         ]
         assert_equal(len(unconfirmed), 1)
         assert_equal(unconfirmed[0].block_height, -1)
@@ -183,13 +184,13 @@ class ChronikCoinExpiryTest(BitcoinTestFramework):
         record = self.output_record(txid, 0)
         assert_equal(int(record["expiry_height"]), expiry)
         assert "spend" not in record
-        wire = txid
+        wire = bytes.fromhex(txid)[::-1].hex()
         listed = self.get_json(f"/explorer/transactions/by-id/{wire}/outputs")
         assert_equal(int(listed["items"][0]["expiry_height"]), expiry)
         [utxo] = [
             utxo
             for utxo in chronik.script("p2sh", SCRIPT_HASH).utxos().ok().utxos
-            if utxo.outpoint.txid.hex() == txid
+            if utxo.outpoint.txid[::-1].hex() == txid
         ]
         assert_equal(utxo.block_height, creation)
         assert utxo.HasField("expiry_height")
@@ -238,7 +239,7 @@ class ChronikCoinExpiryTest(BitcoinTestFramework):
         assert node.gettxout(txid, 0) is None
 
         self.log.info("Chronik reports who took the coin, and that it expired")
-        sweep_wire = sweep_txid
+        sweep_wire = bytes.fromhex(sweep_txid)[::-1].hex()
         taken = self.output_record(txid, 0)
         assert "expiry_height" not in taken
         assert_equal(taken["spend"]["expired"], True)
@@ -254,7 +255,7 @@ class ChronikCoinExpiryTest(BitcoinTestFramework):
         assert_equal(int(taking["resolved_coin"]["output"]["value"]), value)
         confirmed = chronik.tx(sweep_txid).ok()
         assert confirmed.inputs[0].expired_spend
-        assert_equal(confirmed.inputs[0].prev_out.txid.hex(), txid)
+        assert_equal(confirmed.inputs[0].prev_out.txid[::-1].hex(), txid)
         assert_equal(confirmed.inputs[0].sats, value)
         # The stranger's new coin has an expiry height of its own.
         assert int(self.output_record(sweep_txid, 0)["expiry_height"]) > expiry

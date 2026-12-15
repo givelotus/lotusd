@@ -91,12 +91,12 @@ class ChronikTxTest(BitcoinTestFramework):
         from test_framework.chronik.client import pb
 
         proto_tx = pb.Tx(
-            txid=bytes.fromhex(txid),
+            txid=bytes.fromhex(txid)[::-1],
             version=tx.nVersion,
             inputs=[
                 pb.TxInput(
                     is_legacy=True,
-                    prev_out=pb.OutPoint(txid=bytes.fromhex(cointx), out_idx=0),
+                    prev_out=pb.OutPoint(txid=bytes.fromhex(cointx)[::-1], out_idx=0),
                     input_script=bytes(tx.vin[0].scriptSig),
                     output_script=bytes(P2SH_OP_TRUE),
                     sats=coinvalue,
@@ -126,12 +126,11 @@ class ChronikTxTest(BitcoinTestFramework):
         # Set the `block` field, now that we mined it
         proto_tx.block.CopyFrom(
             pb.BlockMetadata(
-                hash=bytes.fromhex(txblockhash),
+                hash=bytes.fromhex(txblockhash)[::-1],
                 height=102,
                 timestamp=1333333355,
             )
         )
-        proto_tx.tx_status = pb.TX_STATUS_CONFIRMED
         assert_equal(chronik.tx(txid).ok(), proto_tx)
 
         node.setmocktime(1333333338)
@@ -153,12 +152,12 @@ class ChronikTxTest(BitcoinTestFramework):
         txid2 = node.sendrawtransaction(tx2.serialize().hex())
 
         proto_tx2 = pb.Tx(
-            txid=bytes.fromhex(txid2),
+            txid=bytes.fromhex(txid2)[::-1],
             version=tx2.nVersion,
             inputs=[
                 pb.TxInput(
                     is_legacy=True,
-                    prev_out=pb.OutPoint(txid=bytes.fromhex(txid), out_idx=i),
+                    prev_out=pb.OutPoint(txid=bytes.fromhex(txid)[::-1], out_idx=i),
                     input_script=bytes(tx2.vin[i].scriptSig),
                     output_script=bytes(script),
                     sats=value,
@@ -207,17 +206,16 @@ class ChronikTxTest(BitcoinTestFramework):
             chronik.tx(txid2).err(404).msg,
             f"404: Transaction {txid2} not found in the index",
         )
-        proto_tx2.txid = bytes.fromhex(conflict_tx.txid_hex)
+        proto_tx2.txid = bytes.fromhex(conflict_tx.txid_hex)[::-1]
         proto_tx2.lock_time = 13
         proto_tx2.time_first_seen = 0
         proto_tx2.block.CopyFrom(
             pb.BlockMetadata(
-                hash=bytes.fromhex(block.hash_hex),
+                hash=bytes.fromhex(block.hash_hex)[::-1],
                 height=103,
                 timestamp=1333333500,
             )
         )
-        proto_tx2.tx_status = pb.TX_STATUS_CONFIRMED
 
         assert_equal(chronik.tx(conflict_tx.txid_hex).ok(), proto_tx2)
 

@@ -19,12 +19,7 @@ import time
 from test_framework.address import ADDRESS_ECREG_P2SH_OP_TRUE
 from test_framework.messages import MSG_TX
 from test_framework.p2p import P2PInterface, p2p_lock
-from test_framework.snowstorm import (
-    MESH_ARGS,
-    MESH_JOB_SLOTS,
-    MESH_SIZE,
-    SnowstormMesh,
-)
+from test_framework.snowstorm import MESH_ARGS, MESH_SIZE, SnowstormMesh
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.wallet import MiniWallet
 
@@ -50,9 +45,6 @@ class InvCounter(P2PInterface):
 
 
 class SnowstormStalledRelayTest(SnowstormMesh, BitcoinTestFramework):
-    # A whole mesh: as heavy as several ordinary tests side by side.
-    job_slots = MESH_JOB_SLOTS
-
     def set_test_params(self):
         self.num_nodes = NODES
         self.setup_clean_chain = True
@@ -122,9 +114,6 @@ class SnowstormStalledRelayTest(SnowstormMesh, BitcoinTestFramework):
         self.wait_until(lambda: slow.getbestblockhash() == tip, timeout=60)
         self.wait_until(lambda: all(cut_off_id in n.getrawmempool()
                                     for n in self.nodes[:SLOW]), timeout=60)
-        self.wait_until(lambda: self.info(miner)["frozen"]["overlay_size"]
-                        == miner.getmempoolinfo()["size"], timeout=150)
-        self.close_overlay(self.wallet, [miner])
         self.wait_until(lambda: cut_off_id in {
             tx["txid"] for tx in miner.getblocktemplate()["transactions"]}, timeout=150)
 

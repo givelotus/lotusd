@@ -15,7 +15,6 @@ from test_framework.messages import COutPoint, CTransaction, CTxIn, CTxOut
 from test_framework.script import OP_EQUAL, OP_HASH160, CScript
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal
-from test_framework.v7tx import new_v7_tx, p2sh_bridge_input, v2_op_true_txout
 
 
 class ChronikRawTxTest(BitcoinTestFramework):
@@ -96,27 +95,6 @@ class ChronikRawTxTest(BitcoinTestFramework):
         # Mined block still works
         self.generatetoaddress(node, 1, ADDRESS_ECREG_UNSPENDABLE)
         assert_equal(chronik.raw_tx(txid).ok(), pb.RawTx(raw_tx=raw_tx))
-
-        # A version 7 transaction that reaches the mempool through the node
-        # (not through Chronik's broadcast) is served in its wire form too.
-        native = new_v7_tx()
-        native.vin = [
-            p2sh_bridge_input(COutPoint(int(txid, 16), 0), send_redeem_scripts[0], [])
-        ]
-        native.vout = [v2_op_true_txout(send_values[0] - 10000)]
-        raw_native = native.serialize()
-        native_txid = node.sendrawtransaction(raw_native.hex())
-        assert_equal(native_txid, native.txid_hex)
-        assert_equal(chronik.raw_tx(native_txid).ok(), pb.RawTx(raw_tx=raw_native))
-        assert_equal(
-            node.decoderawtransaction(chronik.raw_tx(native_txid).ok().raw_tx.hex())[
-                "txid"
-            ],
-            native_txid,
-        )
-
-        self.generatetoaddress(node, 1, ADDRESS_ECREG_UNSPENDABLE)
-        assert_equal(chronik.raw_tx(native_txid).ok(), pb.RawTx(raw_tx=raw_native))
 
 
 if __name__ == "__main__":

@@ -93,7 +93,6 @@ CloneChainStateOnly(const ChainAndMempoolSnapshot *prev) {
     next->headers_height = prev->headers_height;
     next->best_block_hash = prev->best_block_hash;
     next->finalized_block_hash = prev->finalized_block_hash;
-    next->avalanche_finalized_height = prev->avalanche_finalized_height;
     next->difficulty = prev->difficulty;
     next->time = prev->time;
     next->mediantime = prev->mediantime;
@@ -392,25 +391,11 @@ void PopulateMempoolFieldsLocked(ChainAndMempoolSnapshot &snap,
     PopulateMempoolVectorsLocked(snap, mempool, prev);
 }
 
-/**
- * While BlockAssembler builds this node's templates (AssemblerBuildsTemplates,
- * node/miner.h) the selection here is nobody's to read, so nothing pays to
- * sort the mempool for it. The snapshot says plainly that it holds no
- * template.
- */
-bool LeaveTemplateToAssembler(ChainAndMempoolSnapshot &snap) {
-    if (!AssemblerBuildsTemplates()) return false;
-    snap.mining_template = MiningTemplateSnapshot{};
-    snap.mining_template_ready = true;
-    return true;
-}
-
 void PopulateMiningTemplate(ChainAndMempoolSnapshot &snap,
                             const CTxMemPool *mempool_locked,
                             const ChainAndMempoolSnapshot *prev,
                             SnapshotPublisher &publisher)
      NO_THREAD_SAFETY_ANALYSIS {
-    if (LeaveTemplateToAssembler(snap)) return;
     if (!snap.chain_valid || snap.height < 0 || !snap.consensus_params) {
         return;
     }
@@ -544,7 +529,7 @@ void PopulateMiningTemplate(ChainAndMempoolSnapshot &snap,
                     tmpl.total_fees = blockFitter.nFees;
                     tmpl.non_cb_serialized_size =
                         blockFitter.nBlockSize -
-                        BlockFitter::CoinbaseAndHeaderSize();
+                        BlockFitter::COINBASE_RESERVED_SIZE;
                     tmpl.total_sigchecks =
                         int64_t(blockFitter.nBlockSigChecks -
                                 BlockFitter::COINBASE_RESERVED_SIGCHECKS);
@@ -871,7 +856,6 @@ void InitLazyMiningTemplateStub(ChainAndMempoolSnapshot &snap,
                                 const ChainAndMempoolSnapshot *prev,
                                 SnapshotPublisher &publisher)
     NO_THREAD_SAFETY_ANALYSIS {
-    if (LeaveTemplateToAssembler(snap)) return;
     if (!snap.chain_valid || snap.height < 0 || !snap.consensus_params) {
         return;
     }
@@ -1165,11 +1149,6 @@ void PublishChainTipSnapshot(ChainstateManager &chainman,
     next->finalized_block_hash =
         avalanche_finalized_tip ? avalanche_finalized_tip->GetBlockHash()
                                 : chainparams.GenesisBlock().GetHash();
-    next->avalanche_finalized_height.reset();
-    if (avalanche_finalized_tip &&
-        active_chainstate.m_chain.Contains(avalanche_finalized_tip)) {
-        next->avalanche_finalized_height = avalanche_finalized_tip->nHeight;
-    }
     next->difficulty = ComputeDifficultyFromBits(tip->nBits);
     next->time = tip->GetBlockTime();
     next->mediantime = tip->GetMedianTimePast();
@@ -1214,10 +1193,6 @@ void PublishChainTipSnapshot(ChainstateManager &chainman,
     try {
         next->next_dust_limit =
             V2DustLimitAfter(tip->GetBlockHash(), uint64_t(tip->nHeight));
-    } catch (const V2StateCacheError &failure) {
-        // As for the tree below: the tip is published, and the node stops.
-        next->next_dust_limit = NodeV2MonetaryProfile().dust_limit;
-        StopOnTreeStoreFailure(chainman.GetNotifications(), failure);
     } catch (const std::runtime_error &) {
         // The tip's state is not held, so no block can be built on it yet.
         next->next_dust_limit = NodeV2MonetaryProfile().dust_limit;
@@ -1237,19 +1212,8 @@ void PublishChainTipSnapshot(ChainstateManager &chainman,
         next->has_utxo_snapshot = true;
     } else {
         next->tip_mon_state = lotus::v2::GetInitialV2MonetaryState();
-        // Every coin that exists after the tip: its tree and the coins of
-        // its coinbase, which enter the tree with the next block.
-        try {
-            next->has_utxo_snapshot = GetV2ChildBaseState(
-                tip->GetBlockHash(), next->tip_utxo_root, next->tip_mon_state);
-        } catch (const V2StateCacheError &failure) {
-            // Putting the tip's coinbase coins into its tree reads the
-            // tree store. The tip is published without a tree, so that no
-            // reader is left with the last tip's, and the node stops.
-            next->tip_utxo_root.reset();
-            next->has_utxo_snapshot = false;
-            StopOnTreeStoreFailure(chainman.GetNotifications(), failure);
-        }
+        next->has_utxo_snapshot = GetV2BlockStateSnapshot(
+            tip->GetBlockHash(), next->tip_utxo_root, next->tip_mon_state);
     }
 
     if (mempool) {

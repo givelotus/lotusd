@@ -10,10 +10,8 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
-#include <optional>
 #include <stdexcept>
 #include <string>
-#include <string_view>
 
 class uint256;
 
@@ -298,28 +296,7 @@ public:
 
     friend uint256 ArithToUint256(const arith_uint256 &);
     friend arith_uint256 UintToArith256(const uint256 &);
-    friend std::optional<arith_uint256> ArithFromUserHex(std::string_view);
 };
-
-/**
- * Read a number written in hex, most significant digit first, with an
- * optional "0x" prefix: up to 64 digits, nothing else. This and
- * base_uint::GetHex are the numeric hex of the node, for chain work and
- * proof-of-work targets and limits. A hash is not a number and is never
- * read or written this way: its hex is its bytes in order (uint256.h).
- */
-std::optional<arith_uint256> ArithFromUserHex(std::string_view hex);
-
-/**
- * The bytes that hold a number, for a source literal of a proof-of-work
- * limit or an amount of chain work kept in a uint256: the number's bytes
- * least significant first, as proof of work reads them, so the reverse of
- * the digits. The literal must be valid numeric hex (ArithFromUserHex). Only
- * a number is written this way; a hash literal is the hex of its bytes in
- * order (uint256S, FromHex).
- */
-uint256 Uint256FromNumericHex(std::string_view hex);
-
 
 uint256 ArithToUint256(const arith_uint256 &);
 arith_uint256 UintToArith256(const uint256 &);

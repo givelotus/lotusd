@@ -143,9 +143,6 @@ include(Deprecation)
 deprecate_build_flag(BUILD_BITCOIN_CHRONIK BUILD_CHRONIK)
 
 option(BUILD_CHRONIK "Activate the Chronik indexer" ON)
-if(BUILD_CHRONIK)
-	include(chronik/native/storage_options.cmake)
-endif()
 
 enable_testing()
 add_subdirectory(src)

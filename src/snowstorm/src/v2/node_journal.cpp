@@ -146,7 +146,6 @@ void SnowstormNode::Impl::reset_for_tip(const TipChanged &event, bool track) {
     const std::uint64_t previous_size = sketch_.size();
     release_round();
     round_ = detail::Round{};
-    adoption_run_ = {};
     memory_ = detail::RoundMemory{};
     next_shape_.reset();
     prefix_cells_ = 0;
@@ -244,79 +243,14 @@ void SnowstormNode::Impl::handle(const TipChanged &event) {
     if (std::adjacent_find(keys.begin(), keys.end()) != keys.end()) { error_ = ApiError::host_contract_error; return; }
     // §11.3: a tip cannot be refused. Beyond M it moves, tracks none and waits for a resync.
     const bool track = keys.size() <= limits_.max_set_size && per_body_ok && inputs <= limits_.max_indexed_inputs;
-    const auto kept = kept_batches(event.consumed_epochs, event.kept_epochs);
     reset_for_tip(event, track);
     // §8.1: on or off for the whole tip, from D now.
-    on_ = gate_open();
+    on_ = pollable_peers() >= SAMPLE_SIZE;
     if (!track) {
         resync_pending_ = true;
         error_ = ApiError::capacity;
         return;
     }
-    // §11.3 [2026-12-13]: only a tip that's on keeps them, since only it can freeze after them.
-    if (on_) carry_batches(kept);
     if (config_.auto_cut && on_) perform_cut();
-}
-std::vector<std::vector<TxKey>> SnowstormNode::Impl::kept_batches(std::uint32_t consumed, std::uint32_t kept) const {
-    std::vector<std::vector<TxKey>> out;
-    if (consumed == 0 || kept == 0) return out;
-    // Each batch's members by the epoch that froze them, in key order, never through IDs that collide.
-    // An absent member is one of them: whether its body is there to carry is the live set's to say, in
-    // carry_batches, so the host's live set alone decides what is kept.
-    std::vector<std::vector<TxKey>> members(batches_.size());
-    for (const auto &body : bodies_) {
-        if (body.cls == BodyClass::frozen && body.frozen_in >= 1 && body.frozen_in <= members.size()) {
-            members[body.frozen_in - 1].push_back(body.key());
-        }
-    }
-    for (std::size_t i = consumed; i < batches_.size() && out.size() < kept; ++i) {
-        if (members[i].size() != batches_[i].size) break;
-        out.push_back(std::move(members[i]));
-    }
-    return out;
-}
-void SnowstormNode::Impl::carry_batches(const std::vector<std::vector<TxKey>> &kept) {
-    for (const auto &keys : kept) {
-        std::vector<BodyPtr> members;
-        std::vector<ShortId> ids;
-        for (const auto &key : keys) {
-            const auto found = bodies_.find(key);
-            // A member that left the pool in the tip change: this batch and every later one start over in U.
-            if (found == bodies_.end() || found->cls != BodyClass::open) break;
-            members.push_back(&*found);
-            ids.push_back(found->id);
-        }
-        if (members.size() != keys.size()) break;
-        // Two members of one ID on this tip: a freeze here holds one body per ID (§8.5), so peers can't hold
-        // this batch on it. It and every later one start over in U.
-        std::sort(ids.begin(), ids.end());
-        if (std::adjacent_find(ids.begin(), ids.end()) != ids.end()) break;
-        Frozen frozen;
-        frozen.tip = tip_;
-        frozen.tip_generation = generation_;
-        frozen.epoch = epoch_;
-        frozen.prefix_root = prefix_root_;
-        frozen.carried = true;
-        const auto view = commitment_->apply(prefix_view_, keys, {});
-        frozen.overlay_root = view->root();
-        frozen.overlay_view = view;
-        for (const auto body : members) {
-            body->cls = BodyClass::frozen;
-            body->incumbent = false;
-            body->frozen_in = static_cast<std::uint32_t>(epoch_);
-            --open_bodies_;
-            ++frozen_bodies_;
-            frozen.batch.push_back({body->key(), body->incarnation, body->tx});
-        }
-        record_batch(std::move(ids), members.size(), frozen.overlay_root, now_);
-        prefix_view_ = working_view_ = view;
-        prefix_root_ = working_root_ = frozen.overlay_root;
-        ++epoch_;
-        out_.emplace_back(std::move(frozen));
-    }
-    if (epoch_ == 1) return;
-    // As after a freeze: the next cut is due only with open bodies left, and sizing starts a new epoch.
-    cut_due_ = open_bodies_ != 0;
-    sizing_policy_->on_epoch_rollover();
 }
 } // namespace snowstorm::v2

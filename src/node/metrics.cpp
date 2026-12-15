@@ -10,7 +10,6 @@
 #include <metrics/process.h>
 #include <protocol.h>
 #include <tinyformat.h>
-#include <util/bounded_task_queue.h>
 #include <util/time.h>
 #include <util/translation.h>
 
@@ -152,7 +151,6 @@ namespace metric_labels {
                                                      "bloom_filter",
                                                      "avalanche",
                                                      "avalanche_proof",
-                                                     "netsize",
                                                      "other"};
         return labels;
     }
@@ -160,17 +158,6 @@ namespace metric_labels {
         static const std::vector<std::string> labels{
             "discouraged", "disconnected_local", "exempt_noban",
             "exempt_manual"};
-        return labels;
-    }
-    const std::vector<std::string> &SnowstormPolled() {
-        static const std::vector<std::string> labels{
-            "1", "2", "3", "4", "5", "6", "7-14", "15-36", "37+"};
-        return labels;
-    }
-    const std::vector<std::string> &BlockRebuildSources() {
-        static const std::vector<std::string> labels{
-            "frozen_newest", "frozen_older", "avalanche_epoch", "announced",
-            "mempool",       "empty",        "fallback",        "not_requested"};
         return labels;
     }
     const std::vector<std::string> &ChronikEndpoints() {
@@ -215,7 +202,6 @@ namespace metric_labels {
 } // namespace metric_labels
 
 namespace {
-    using metrics::CollectedCounter;
     using metrics::Counter;
     using metrics::EventHistogram;
     using metrics::Gauge;
@@ -290,27 +276,6 @@ namespace {
         0.0005, 0.001, 0.0025, 0.005, 0.01, 0.015, 0.02,
         0.05,   0.1,   0.25,   0.5,   1,    5};
 
-    //! Peers polled per round
-    const std::vector<double> SNOWSTORM_POLLED_BUCKETS{0, 1,  2,  3,  4,
-                                                       5, 6, 14, 36, 63};
-    //! Rounds per epoch to its freeze
-    const std::vector<double> SNOWSTORM_ROUND_BUCKETS{
-        1, 2, 3, 4, 5, 6, 7, 8, 10, 14, 20, 30, 42, 60, 100, 200, 500};
-    const std::vector<std::string> SNOWSTORM_WIRE_KINDS{
-        "poll", "match", "reply", "diff", "abstain", "other"};
-    //! Frozen layers back (MAX_SNOWSTORM_SEALED_LAYERS is 64)
-    const std::vector<double> LAYERS_BACK_BUCKETS{0, 1, 2,  3,  4,
-                                                  6, 8, 16, 32, 64};
-    //! Bytes per block relay, from a sealed header to a large block
-    const std::vector<double> BYTES_BUCKETS{
-        256,     512,     1024,     2048,     4096,     8192,
-        16384,   32768,   65536,    131072,   262144,   524288,
-        1048576, 4194304, 16777216, 67108864, 268435456};
-    //! Transactions missing from a compact block
-    const std::vector<double> MISSING_TX_BUCKETS{0,   1,   2,    4,    8,
-                                                 16,  32,  64,   128,  256,
-                                                 512, 1024, 4096, 16384, 65536};
-
     std::vector<std::string> SortedWithOther(std::vector<std::string> v) {
         std::sort(v.begin(), v.end());
         v.erase(std::unique(v.begin(), v.end()), v.end());
@@ -336,11 +301,6 @@ namespace {
         return reg.Add(std::make_unique<T>(std::forward<Args>(args)...));
     }
 } // namespace
-
-BoundedTaskQueueStats &ChronikQueueStats() noexcept {
-    static BoundedTaskQueueStats stats;
-    return stats;
-}
 
 size_t MetricDatabaseIndex(const std::string &path) noexcept {
     const auto has{[&](std::string_view part) {
@@ -972,179 +932,6 @@ NodeMetrics::NodeMetrics(std::vector<std::string> rpc_methods)
                             "Subnets banned (setban, or a ban by the node).")},
       p2p_banned{Add<Gauge>(registry, MetricName("p2p_banned_subnets"),
                             "Subnets currently on the ban list.")},
-      estimated_network_size{
-          Add<Gauge>(registry, MetricName("estimated_network_size"),
-                     "Estimated number of nodes that speak the netsize "
-                     "message, from recent blocks' smallest ids; absent with "
-                     "too few blocks. Keys are free, so a peer can inflate "
-                     "it; peers that withhold make it smaller. Informational "
-                     "only.")
-              .HideWhenNaN()},
-      estimated_network_size_blocks{Add<Gauge>(
-          registry, MetricName("estimated_network_size_blocks"),
-          "Settled blocks with a smallest id, behind "
-          "the estimated network size.")},
-      netsize_claims_sent{Add<CollectedCounter>(
-          registry, MetricName("netsize_claims_sent_total"),
-          "netsize claims sent to peers, this node's own and those it relays "
-          "(one per message; getnetworksizeinfo sent).")},
-      netsize_claims_received{Add<CollectedCounter>(
-          registry, MetricName("netsize_claims_received_total"),
-          "netsize claims received, by check: unverified (dropped before "
-          "the proof check: it names a block outside the window, or "
-          "improves nothing and its sender has delivered a checked claim), "
-          "verified (proof good), bad_proof (the sender is punished). They "
-          "add up to getnetworksizeinfo received.",
-          std::vector<LabelDim>{
-              {"check", {"unverified", "verified", "bad_proof"}}})},
-      netsize_minimum_changes{Add<CollectedCounter>(
-          registry, MetricName("netsize_minimum_changes_total"),
-          "Times a block's smallest id changed on this node (its own "
-          "claims and improvements received).")},
-      netsize_verify_seconds{Add<CollectedCounter>(
-          registry, MetricName("netsize_verify_seconds_total"),
-          "Wall time spent checking received netsize claims' proofs.",
-          std::vector<LabelDim>{}, /*divisor=*/1e9)},
-      netsize_peers{Add<Gauge>(
-          registry, MetricName("netsize_peers"),
-          "Connected peers that speak the netsize message, by direction.",
-          std::vector<LabelDim>{{"direction", L::Directions()}})},
-      netsize_sources{Add<Gauge>(
-          registry, MetricName("netsize_sources"),
-          "Connected peers that have delivered a netsize claim whose proof "
-          "checked (getnetworksizeinfo sources).")},
-      snowstorm_pollable_peers{Add<Gauge>(
-          registry, MetricName("snowstorm_pollable_peers"),
-          "Outbound Snowstorm peers past initial block download that a round "
-          "may poll (D; getsnowstorminfo host.pollable_peers).")},
-      snowstorm_polled_peers{Add<Gauge>(
-          registry, MetricName("snowstorm_polled_peers"),
-          "Peers a round polls now: min(D, sample size) "
-          "(host.polled_per_round).")},
-      snowstorm_tip_polled_peers{Add<EventHistogram>(
-          registry, MetricName("snowstorm_tip_polled_peers"),
-          "Peers polled per round at each tip reset, min(D, sample size); 0 "
-          "means no pollable peer.",
-          SNOWSTORM_POLLED_BUCKETS, /*divisor=*/1)},
-      snowstorm_tips{Add<CollectedCounter>(
-          registry, MetricName("snowstorm_tips_total"),
-          "Tip resets seen by the Snowstorm host (several blocks connected "
-          "together count once), by state: on, no_peer (no pollable peer, as "
-          "during initial block download), refused (peers to poll, but fewer "
-          "than the minimum, which is the sample size outside regtest).",
-          std::vector<LabelDim>{{"state", {"on", "no_peer", "refused"}}})},
-      snowstorm_rounds_may_open{Add<Gauge>(
-          registry, MetricName("snowstorm_rounds_may_open"),
-          "1 while rounds may open, else 0: off for the tip, or paused within "
-          "it while fewer than the minimum peers can be polled "
-          "(host.rounds_may_open, host.rounds_closed).")},
-      snowstorm_freeze_rounds{Add<EventHistogram>(
-          registry, MetricName("snowstorm_freeze_rounds"),
-          "Rounds opened in the epoch that froze, per frozen batch, by the "
-          "number polled by the round that froze it.",
-          SNOWSTORM_ROUND_BUCKETS, /*divisor=*/1,
-          std::vector<LabelDim>{{"polled", L::SnowstormPolled()}})},
-      snowstorm_freeze_seconds{Add<EventHistogram>(
-          registry, MetricName("snowstorm_freeze_seconds"),
-          "Time from the cut that started an epoch to its freeze, per frozen "
-          "batch, by the number polled by the round that froze it.",
-          FINALIZATION_BUCKETS, /*divisor=*/1e6,
-          std::vector<LabelDim>{{"polled", L::SnowstormPolled()}})},
-      snowstorm_frozen_batches{Add<CollectedCounter>(
-          registry, MetricName("snowstorm_frozen_batches_total"),
-          "Batches frozen (getsnowstorminfo frozen.batches).")},
-      snowstorm_frozen_transactions{Add<CollectedCounter>(
-          registry, MetricName("snowstorm_frozen_transactions_total"),
-          "Transactions frozen, bodies and absent members "
-          "(frozen.bodies).")},
-      snowstorm_rounds{Add<CollectedCounter>(
-          registry, MetricName("snowstorm_rounds_total"),
-          "Snowstorm rounds ended, by number polled and result: succeeded "
-          "(root success), failed_silent (some polled peer had not answered "
-          "at the deadline), failed_abstained (none silent, some abstained), "
-          "failed_other (disagreement, or the working set moved).",
-          std::vector<LabelDim>{{"polled", L::SnowstormPolled()},
-                                {"result",
-                                 {"succeeded", "failed_silent",
-                                  "failed_abstained", "failed_other"}}})},
-      snowstorm_run_resets{Add<CollectedCounter>(
-          registry, MetricName("snowstorm_run_resets_total"),
-          "Rounds that cleared a running root or item run because they "
-          "polled a different number of peers (core.run_resets_polled_change).")},
-      snowstorm_contested_bounds{Add<CollectedCounter>(
-          registry, MetricName("snowstorm_contested_bounds_total"),
-          "Conflict sets still split at the contested bound, marked until the "
-          "tip (core.contested_bounds_reached).")},
-      snowstorm_prefix_isolated_rounds{Add<CollectedCounter>(
-          registry, MetricName("snowstorm_prefix_isolated_rounds_total"),
-          "Rounds in which more polled peers held a different epoch prefix "
-          "than the round could lose and still succeed: this node is on "
-          "another epoch than its peers (core.prefix_isolated_rounds).")},
-      snowstorm_repairs{Add<CollectedCounter>(
-          registry, MetricName("snowstorm_repairs_total"),
-          "Body repair: sessions started, completed (no range left "
-          "differing), aborted; and failed rounds that wanted one but had "
-          "fewer same-ID reporters than it needs, max(2, ceil(n/8)) "
-          "(short_of_reporters).",
-          std::vector<LabelDim>{{"outcome",
-                                 {"started", "completed", "aborted",
-                                  "short_of_reporters"}}})},
-      snowstorm_frames{Add<CollectedCounter>(
-          registry, MetricName("snowstorm_frames_total"),
-          "Snowstorm core frames (polls, replies, ...), by direction and wire "
-          "kind (getsnowstorminfo diag.sent / diag.received).",
-          std::vector<LabelDim>{{"direction", {"sent", "received"}},
-                                {"kind", SNOWSTORM_WIRE_KINDS}})},
-      snowstorm_bytes{Add<CollectedCounter>(
-          registry, MetricName("snowstorm_bytes_total"),
-          "Payload bytes of those frames, by direction and wire kind.",
-          std::vector<LabelDim>{{"direction", {"sent", "received"}},
-                                {"kind", SNOWSTORM_WIRE_KINDS}})},
-      block_rebuilds{Add<Counter>(
-          registry, MetricName("block_rebuilds_total"),
-          "Sealed headers that reached the rebuild, by how the block was "
-          "rebuilt (frozen_newest, frozen_older, avalanche_epoch, announced, "
-          "mempool, empty) or not (fallback: compact block requested; "
-          "not_requested: left to the block downloader), and whether this "
-          "node had a frozen overlay on the block's parent.",
-          std::vector<LabelDim>{{"source", L::BlockRebuildSources()},
-                                {"parent_frozen", {"false", "true"}}})},
-      block_rebuild_layers_back{Add<EventHistogram>(
-          registry, MetricName("block_rebuild_layers_back"),
-          "Per block rebuilt from a frozen overlay: layers below this node's "
-          "newest complete one (0 = the newest).",
-          LAYERS_BACK_BUCKETS, /*divisor=*/1)},
-      block_relay_seconds{Add<EventHistogram>(
-          registry, MetricName("block_relay_seconds"),
-          "Time from a block's first sealed header to its connection (as "
-          "notified to the P2P layer), by rebuild source.",
-          NETWORK_BUCKETS, /*divisor=*/1e9,
-          std::vector<LabelDim>{{"source", L::BlockRebuildSources()}})},
-      block_relay_received_bytes{Add<EventHistogram>(
-          registry, MetricName("block_relay_received_bytes"),
-          "Per connected block: payload bytes received for its relay "
-          "(sealedheader, cmpctblock, blocktxn and block messages for it), "
-          "by rebuild source.",
-          BYTES_BUCKETS, /*divisor=*/1,
-          std::vector<LabelDim>{{"source", L::BlockRebuildSources()}})},
-      block_relay_block_bytes{Add<Counter>(
-          registry, MetricName("block_relay_block_bytes_total"),
-          "Declared sizes of those blocks, by rebuild source: with "
-          "block_relay_received_bytes_sum, the share of a block relay costs.",
-          std::vector<LabelDim>{{"source", L::BlockRebuildSources()}})},
-      block_rebuild_fallback_fetches{Add<Counter>(
-          registry, MetricName("block_rebuild_fallback_fetches_total"),
-          "Fallback blocks at their connection, by the most that was "
-          "received for them: full_block, missing_transactions (blocktxn), "
-          "compact_block, or none.",
-          std::vector<LabelDim>{
-              {"fetched",
-               {"compact_block", "missing_transactions", "full_block",
-                "none"}}})},
-      block_rebuild_missing_transactions{Add<EventHistogram>(
-          registry, MetricName("block_rebuild_missing_transactions"),
-          "Per fallback block: transactions asked for by getblocktxn.",
-          MISSING_TX_BUCKETS, /*divisor=*/1)},
       p2p_discouragements{Add<Counter>(
           registry, MetricName("p2p_discouragements_total"),
           "Peers punished for misbehaving: discouraged (disconnected, and "
@@ -1262,55 +1049,6 @@ NodeMetrics::NodeMetrics(std::vector<std::string> rpc_methods)
         MetricName("log_journal_failures_total"),
         "Journal sends that failed and fell back to stderr.",
         [] { return LogInstance().JournalFailures(); }));
-    {
-        const BoundedTaskQueueStats &q{ChronikQueueStats()};
-        const auto counter{[&](std::string_view name, std::string help,
-                               const std::atomic<uint64_t> &value,
-                               double divisor = 1) {
-            registry.Add(std::make_unique<metrics::FunctionCounter>(
-                MetricName(name), std::move(help),
-                [&value] { return value.load(std::memory_order_relaxed); },
-                divisor));
-        }};
-        counter("chronik_queue_events_total",
-                "Events (transactions, blocks, finalizations) Chronik's queue "
-                "accepted from the validation event thread.",
-                q.enqueued);
-        counter("chronik_queue_lock_wait_seconds_total",
-                "Time the validation event thread waited for the lock of "
-                "Chronik's queue.",
-                q.lock_wait_ns, 1e9);
-        counter("chronik_queue_full_waits_total",
-                "Events that found Chronik's queue full, so that the "
-                "validation event thread waited for Chronik.",
-                q.full_waits);
-        counter("chronik_queue_full_wait_seconds_total",
-                "Time the validation event thread waited for room in "
-                "Chronik's full queue.",
-                q.full_wait_ns, 1e9);
-        counter("chronik_queue_depth_at_enqueue_total",
-                "Sum over accepted events of the queue depth just after each "
-                "(itself included); divided by chronik_queue_events_total, the "
-                "average depth.",
-                q.depth_sum);
-        counter("chronik_queue_tasks_total",
-                "Events Chronik finished indexing.", q.tasks_run);
-        counter("chronik_queue_task_seconds_total",
-                "Time Chronik's worker spent indexing events; divided by "
-                "chronik_queue_tasks_total, the time per event.",
-                q.task_ns, 1e9);
-        auto &depth{Add<Gauge>(registry, MetricName("chronik_queue_depth"),
-                               "Events in Chronik's queue, waiting or being "
-                               "indexed, at scrape time.")};
-        auto &depth_peak{Add<Gauge>(
-            registry, MetricName("chronik_queue_depth_peak"),
-            "Largest number of events Chronik's queue held at once.")};
-        registry.AddCollector([&q, &depth, &depth_peak] {
-            depth.Set(double(q.depth.load(std::memory_order_relaxed)));
-            depth_peak.Set(
-                double(q.depth_peak.load(std::memory_order_relaxed)));
-        });
-    }
     initial_block_download.Set(1);
     registry.AddCollector([this] {
         const auto process{metrics::ReadProcessStats()};
@@ -1382,9 +1120,6 @@ MisbehaviorReason ClassifyMisbehavior(std::string_view message) noexcept {
     }
     if (has("bloom filter") || has("filteradd")) {
         return R::BLOOM_FILTER;
-    }
-    if (has("netsize")) {
-        return R::NETSIZE;
     }
     if (has("avaproof")) {
         return R::AVALANCHE_PROOF;

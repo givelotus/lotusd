@@ -6,7 +6,6 @@
 #include <snowstorm/v2/commitment.h>
 #include <snowstorm/v2/types.h>
 #include <atomic>
-#include <optional>
 #include <set>
 #include <vector>
 
@@ -45,34 +44,20 @@ class TestCommitment final : public CommitmentFunction {
 public:
     TestCommitment();
     CommitmentViewRef empty() const noexcept override;
-    /** §1.6 from v5.39: ρ over keys. Neither overload says `override`, so this compiles against either
-     * declaration of CommitmentFunction::apply (v539.h). */
-    CommitmentViewRef apply(const CommitmentViewRef &base, std::span<const TxKey> inserted,
-                            std::span<const TxKey> erased) const noexcept;
-    /** §1.6 before v5.39: the handles' keys, through the overload above. */
     CommitmentViewRef apply(const CommitmentViewRef &base, std::span<const TxHandle> inserted,
-                            std::span<const TxHandle> erased) const noexcept;
+                            std::span<const TxHandle> erased) const noexcept override;
     /** Body hashes performed across all calls. */
     std::uint64_t hash_operations() const noexcept { return hashes_.load(); }
     std::uint64_t apply_calls() const noexcept { return calls_.load(); }
     /** Largest |inserted|+|erased| seen in one call. */
     std::uint64_t largest_delta() const noexcept { return largest_.load(); }
-    /** Set when a call broke §1.6's ordering, disjointness or membership preconditions, or left one TxId
-     * with two keys in the result (§1.6; v5.39 §§3.1, 8.5 keep one key per TxId in ρ). */
+    /** Set when a call broke §1.6's ordering, disjointness or membership preconditions. */
     bool discipline_broken() const noexcept { return broken_.load(); }
 private:
     CommitmentViewRef empty_;
     mutable std::atomic<std::uint64_t> hashes_{}, calls_{}, largest_{};
     mutable std::atomic<bool> broken_{};
 };
-/** Whether `view`, one of TestCommitment's, holds `key`: an absent member's key in an overlay view (§5.5, v5.39). */
-bool view_contains(const CommitmentViewRef &view, const TxKey &key);
-/** v5.39 §7.3: the TxId of a body built here with this hash. The daemon fills a refused row's body_txid from the
- * parsed body; the harness fills it from this. */
-std::optional<TxId> txid_of_hash(const TxHash &hash);
-/** The txid a refused row carries for `hash`: the built body's, or, for a synthetic hash no body was built with, the hash's
- * own bytes, standing in for the TxId the daemon would parse from the refused body. */
-TxId refusal_txid(const TxHash &hash);
 /** §1.6: from-scratch evaluation with separate code. */
 Root oracle_root(const std::set<TxKey> &bodies);
 } // namespace snowstorm::v2::test

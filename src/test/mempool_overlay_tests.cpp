@@ -11,14 +11,11 @@
 #include <primitives/block.h>
 #include <primitives/transaction.h>
 #include <script/script.h>
-#include <addresstype.h>
-#include <test/util/logging.h>
 #include <test/util/random.h>
 #include <test/util/parallel_range.h>
 #include <test/util/setup_common.h>
 #include <test/util/txmempool.h>
 #include <txmempool.h>
-#include <validation.h>
 
 #include <boost/test/unit_test.hpp>
 
@@ -608,7 +605,7 @@ BOOST_AUTO_TEST_CASE(mempool_overlay_layer_matches_full_block_state_root) {
     std::shared_ptr<const lotus::v2::SmtNode> base_utxo_root;
     lotus::v2::MonetaryState base_mon_state{};
     BOOST_REQUIRE(
-        GetV2ChildBaseState(base_hash, base_utxo_root, base_mon_state));
+        GetV2BlockStateSnapshot(base_hash, base_utxo_root, base_mon_state));
 
     lotus::v2::Hash base_id_hash{};
     std::memcpy(base_id_hash.data(), base_hash.begin(), 32);
@@ -695,7 +692,8 @@ BOOST_AUTO_TEST_CASE(mempool_overlay_layer_matches_full_block_state_root) {
 
     const uint256 expected_state_root = ComputeV2BlockStateRoot(
         block2, base_hash, next_height, parent_mtp, /*record=*/false);
-    const uint256 fast_state_root = ComputeV2StateRootFromOverlay(spec_overlay, block2.nBits);
+    const uint256 fast_state_root = ComputeV2StateRootFromOverlay(
+        *cb2, spec_overlay, block2.nBits);
     BOOST_CHECK_EQUAL(fast_state_root, expected_state_root);
 }
 
@@ -786,7 +784,8 @@ BOOST_FIXTURE_TEST_CASE(txmempool_speculative_merklix_overlay, TestingSetup) {
     const uint256 expected_state =
         ComputeV2BlockStateRoot(b2, b1_hash, 2, 1000, false);
     const uint256 overlay_state =
-        ComputeV2StateRootFromOverlay(spec, b2.nBits);
+        ComputeV2StateRootFromOverlay(
+        *b2.vtx[0], spec, b2.nBits);
     BOOST_CHECK_EQUAL(overlay_state, expected_state);
 
     // Exercise arena Reserve, UtxoOverlayArena(root) constructor,
@@ -1170,7 +1169,7 @@ BOOST_FIXTURE_TEST_CASE(phase2_hotspots_coalesced_batch_and_schnorr_msm, Testing
     std::shared_ptr<const lotus::v2::SmtNode> base_utxo_root;
     lotus::v2::MonetaryState base_mon_state{};
     BOOST_REQUIRE(
-        GetV2ChildBaseState(base_hash, base_utxo_root, base_mon_state));
+        GetV2BlockStateSnapshot(base_hash, base_utxo_root, base_mon_state));
 
     lotus::v2::Hash base_id_hash{};
     std::memcpy(base_id_hash.data(), base_hash.begin(), 32);
@@ -1242,8 +1241,10 @@ BOOST_FIXTURE_TEST_CASE(phase2_hotspots_coalesced_batch_and_schnorr_msm, Testing
                 lotus::v2::SmtRoot(serial_spec.GetUtxoRoot()));
 
     const CTransactionRef cb2 = MakeCoinbaseTx(next_height);
-    const uint256 serial_state_root = ComputeV2StateRootFromOverlay(serial_spec, 0x207fffff);
-    const uint256 batch_state_root = ComputeV2StateRootFromOverlay(batch_spec, 0x207fffff);
+    const uint256 serial_state_root = ComputeV2StateRootFromOverlay(
+        *cb2, serial_spec, 0x207fffff);
+    const uint256 batch_state_root = ComputeV2StateRootFromOverlay(
+        *cb2, batch_spec, 0x207fffff);
     BOOST_CHECK_EQUAL(batch_state_root, serial_state_root);
 
     // Verify CTxMemPool ScopedSnapshotDefer coalesces addUnchecked into a single
@@ -1266,7 +1267,8 @@ BOOST_FIXTURE_TEST_CASE(phase2_hotspots_coalesced_batch_and_schnorr_msm, Testing
                     serial_spec.GetSubtreeARoot());
         BOOST_CHECK(pool_spec.GetUtxoRootDigest() ==
                     serial_spec.GetUtxoRootDigest());
-        const uint256 pool_state_root = ComputeV2StateRootFromOverlay(pool_spec, 0x207fffff);
+        const uint256 pool_state_root = ComputeV2StateRootFromOverlay(
+        *cb2, pool_spec, 0x207fffff);
         BOOST_CHECK_EQUAL(pool_state_root, serial_state_root);
     }
 
@@ -2019,62 +2021,6 @@ BOOST_FIXTURE_TEST_CASE(fast_filter_does_not_hide_a_mempool_spend, TestingSetup)
                                                 prevout.GetN());
     pool.removeRecursive(*ref, MemPoolRemovalReason::MANUAL);
     BOOST_CHECK(!pool.isSpent(prevout));
-}
-
-// The mempool's overlay is a local cache of the state a block of its
-// transactions would reach. A stale or wrong overlay never makes a valid
-// block invalid: when its root disagrees with the root the block commits,
-// the node builds the state again from the parent's state and the block's
-// transactions, and only that result decides. Here the overlay holds the
-// block's transaction on the right tree but was anchored with a monetary
-// state that is not the parent's, so it gives another state root, while the
-// block itself is valid.
-BOOST_FIXTURE_TEST_CASE(overlay_root_mismatch_does_not_invalidate_block,
-                        TestChain100Setup) {
-    const CScript keyScript =
-        GetScriptForDestination(PKHash(coinbaseKey.GetPubKey()));
-    const Amount fee = 10000 * SATOSHI;
-    const CMutableTransaction tx = CreateValidMempoolTransaction(
-        m_coinbase_txns[0], 0, 1, coinbaseKey, keyScript,
-        m_coinbase_txns[0]->vout[0].nValue - fee, /*submit=*/true);
-
-    // CreateBlock commits the root computed from the parent's state, without
-    // the mempool.
-    const CBlock block =
-        CreateBlock({tx}, keyScript, m_node.chainman->ActiveChainstate());
-    {
-        LOCK2(cs_main, m_node.mempool->cs);
-        const CBlockIndex *tip = m_node.chainman->ActiveChain().Tip();
-        std::shared_ptr<const lotus::v2::SmtNode> base;
-        lotus::v2::MonetaryState monetary;
-        BOOST_REQUIRE(GetV2ChildBaseState(tip->GetBlockHash(), base, monetary));
-        lotus::v2::Hash tip_id{};
-        std::memcpy(tip_id.data(), tip->GetBlockHash().begin(), 32);
-        lotus::v2::MerklixOverlayManager &overlay =
-            m_node.mempool->GetOverlayManager();
-        BOOST_REQUIRE_EQUAL(overlay.GetSpeculativeOverlay().GetTxCount(), 1U);
-        // The fault: a monetary state that is not the parent's.
-        monetary.bootstrap_reserve -= 1;
-        overlay.ReanchorExistingTxs(tip_id, base, monetary,
-                                    uint64_t(tip->nHeight + 1),
-                                    uint64_t(tip->GetMedianTimePast()));
-        BOOST_REQUIRE(overlay.IsAnchoredAt(tip_id, uint64_t(tip->nHeight + 1),
-                                           uint64_t(tip->GetMedianTimePast())));
-        BOOST_CHECK(ComputeV2StateRootFromOverlay(
-                        overlay.GetSpeculativeOverlay(), block.nBits) !=
-                    block.hashStateRoot);
-    }
-    {
-        ASSERT_DEBUG_LOG("Local fault: the mempool overlay gives state root");
-        BOOST_REQUIRE(m_node.chainman->ProcessNewBlock(
-            std::make_shared<const CBlock>(block), true, true, nullptr));
-    }
-    LOCK(cs_main);
-    const CBlockIndex *index =
-        m_node.chainman->m_blockman.LookupBlockIndex(block.GetHash());
-    BOOST_REQUIRE(index);
-    BOOST_CHECK(!index->nStatus.isInvalid());
-    BOOST_CHECK_EQUAL(m_node.chainman->ActiveChain().Tip(), index);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

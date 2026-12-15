@@ -19,7 +19,6 @@
 
 #include <array>
 #include <atomic>
-#include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <deque>
@@ -39,7 +38,6 @@ struct Params;
 } // namespace Consensus
 
 namespace node {
-struct MiningTemplateSnapshot;
 struct NodeContext;
 } // namespace node
 
@@ -132,17 +130,6 @@ public:
 };
 
 /**
- * The node is in initial sync, so no job is handed out
- * (::node::MayHandOutBlockTemplate). The caller should ask again later.
- */
-class MiningInitialSync : public std::runtime_error {
-public:
-    MiningInitialSync()
-        : std::runtime_error(
-              "The node is in initial sync and waiting for blocks") {}
-};
-
-/**
  * Built-in non-custodial HTTP/SSE Mining Pool & Newsletter Hashpower
  * Paywall Engine for lotusd.
  */
@@ -152,18 +139,6 @@ public:
 
     /** Exact floor commission; rejects negative amounts or bps above 10000. */
     static Amount OperatorCommission(Amount miner_slice, uint16_t bps);
-
-    /**
-     * Whether a change of the mempool alone is reason to assemble the pool's
-     * template again (see AssembledTemplate): at once while a build is
-     * cheap, and otherwise only when twenty times the last build's duration
-     * has passed since it, so that assembling for the pool holds the chain
-     * lock for a twentieth of the time at most, however fast transactions
-     * arrive. A new tip or a change of what a Snowstorm host froze never
-     * waits for this.
-     */
-    static bool AssembleAgainForMempool(std::chrono::microseconds since_built,
-                                        std::chrono::microseconds build_took);
     /** Parse 0..100 percent with at most two decimal places, exactly. */
     static uint16_t ParseOperatorFeePercent(const std::string &percent);
 
@@ -254,20 +229,6 @@ private:
     private:
         MiningPoolManager &m_pool;
     };
-    /**
-     * The template jobs are built from while the block assembler builds this
-     * node's templates (::node::AssemblerBuildsTemplates): what
-     * CreateNewBlock builds on the tip, from the overlay a Snowstorm host
-     * froze. It is built again at once when the tip or what the host froze
-     * changes, and when the mempool changes as AssembleAgainForMempool allows.
-     */
-    std::shared_ptr<const ::node::MiningTemplateSnapshot>
-    AssembledTemplate(const Config &config, ::node::NodeContext &node,
-                      ChainstateManager &chainman);
-    struct AssembledTemplateCache;
-    //! Guards m_assembled; taken with cs_main held, never the other way.
-    std::mutex m_assembled_mutex;
-    std::shared_ptr<AssembledTemplateCache> m_assembled;
     //! Held for the whole of SyncUnpaid, before cs_main and m_mutex.
     std::mutex m_unpaid_sync_mutex;
     mutable std::mutex m_mutex;

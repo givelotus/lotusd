@@ -120,13 +120,12 @@ struct Params {
      * Avalanche policy, not consensus, on this network: the smallest stake a
      * proof may hold, how many confirmations a stake needs, and the total
      * stake a usable quorum needs, as an amount and as thousandths of the
-     * issued supply, and how many connected avalanche nodes it needs.
+     * issued supply.
      */
     Amount avalancheStakeDust;
     int avalancheStakeMaturity;
     Amount avalancheMinQuorumStake;
     uint64_t avalancheMinQuorumSupplyPermille;
-    uint32_t avalancheMinQuorumNodes;
 
     /** Proof of work parameters */
     uint256 powLimit;

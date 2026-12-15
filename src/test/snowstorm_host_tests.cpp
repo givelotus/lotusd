@@ -2,9 +2,6 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
-#include <chainparams.h>
-#include <common/args.h>
-#include <crypto/common.h>
 #include <crypto/sha256.h>
 #include <lotus_v2/tx_merklix.h>
 #include <net.h>
@@ -13,9 +10,7 @@
 #include <net/snowstorm_net.h>
 #include <node/snowstorm_journal.h>
 #include <node/snowstorm_policy.h>
-#include <primitives/v2_outputs.h>
 #include <script/script.h>
-#include <snowstorm/v2/evidence.h>
 
 #include <test/util/random.h>
 #include <test/util/setup_common.h>
@@ -24,7 +19,6 @@
 
 #include <algorithm>
 #include <cstring>
-#include <iterator>
 #include <thread>
 #include <vector>
 
@@ -82,142 +76,8 @@ CTransactionRef SomeTx(FastRandomContext &rng) { return RandomTx(rng); }
 
 BOOST_FIXTURE_TEST_SUITE(snowstorm_host_tests, BasicTestingSetup)
 
-// -snowstormsamplesize takes odd values from 7 to 63, and says why it refuses
-// another.
-BOOST_AUTO_TEST_CASE(sample_size_option_is_odd_and_bounded) {
-    using node::SnowstormSampleSize;
-    for (const int64_t value : {7, 9, 15, 37, 63}) {
-        const auto size{SnowstormSampleSize(value)};
-        BOOST_REQUIRE(size);
-        BOOST_CHECK_EQUAL(*size, value);
-    }
-    for (const int64_t value : {8, 36, 38, 62}) {
-        const auto size{SnowstormSampleSize(value)};
-        BOOST_REQUIRE(!size);
-        BOOST_CHECK(util::ErrorString(size).original.find(
-                        "it must be odd, so that no round can be a tie") !=
-                    std::string::npos);
-    }
-    for (const int64_t value :
-         std::initializer_list<int64_t>{-1, 0, 5, 6, 64, 65, 128,
-                                        int64_t{1} << 33}) {
-        const auto size{SnowstormSampleSize(value)};
-        BOOST_REQUIRE(!size);
-        BOOST_CHECK(util::ErrorString(size).original.find(
-                        "it must be from 7 to 63") != std::string::npos);
-    }
-}
-
-// Each network has its own sample size, 15 on the testnet and 37 on mainnet
-// and regtest, and -snowstormsamplesize overrides it on any of them.
-BOOST_AUTO_TEST_CASE(sample_size_is_the_networks_unless_set) {
-    ArgsManager args;
-    const auto main{CreateChainParams(args, ChainType::MAIN)};
-    const auto test{CreateChainParams(args, ChainType::TESTNET)};
-    const auto reg{CreateChainParams(args, ChainType::REGTEST)};
-    BOOST_CHECK_EQUAL(main->SnowstormSampleSize(), 37U);
-    BOOST_CHECK_EQUAL(test->SnowstormSampleSize(), 15U);
-    BOOST_CHECK_EQUAL(reg->SnowstormSampleSize(), 37U);
-    for (const auto *params : {main.get(), test.get(), reg.get()}) {
-        const auto size{node::SnowstormSampleSize(args, *params)};
-        BOOST_REQUIRE(size);
-        BOOST_CHECK_EQUAL(*size, params->SnowstormSampleSize());
-        // Every network's own value is one the option would take.
-        BOOST_CHECK(node::SnowstormSampleSize(int64_t(*size)));
-    }
-    args.ForceSetArg("-snowstormsamplesize", "9");
-    for (const auto *params : {main.get(), test.get(), reg.get()}) {
-        BOOST_CHECK_EQUAL(*node::SnowstormSampleSize(args, *params), 9U);
-    }
-    args.ForceSetArg("-snowstormsamplesize", "8");
-    BOOST_CHECK(!node::SnowstormSampleSize(args, *test));
-}
-
-// The one rule for how many peers a round polls: with D pollable peers and a
-// sample size K, K of them from K up and every one below it; none at zero,
-// which opens no round and leaves a tip off.
-BOOST_AUTO_TEST_CASE(a_round_polls_every_peer_below_the_sample_size) {
-    using snowstorm::v2::polled_peers;
-    for (const uint32_t k : {15U, 37U}) {
-        BOOST_CHECK_EQUAL(polled_peers(0, k), 0U);
-        BOOST_CHECK_EQUAL(polled_peers(1, k), 1U);
-        BOOST_CHECK_EQUAL(polled_peers(2, k), 2U);
-        BOOST_CHECK_EQUAL(polled_peers(6, k), 6U);
-        BOOST_CHECK_EQUAL(polled_peers(7, k), 7U);
-        BOOST_CHECK_EQUAL(polled_peers(k - 1, k), k - 1);
-        BOOST_CHECK_EQUAL(polled_peers(k, k), k);
-        BOOST_CHECK_EQUAL(polled_peers(k + 1, k), k);
-        BOOST_CHECK_EQUAL(polled_peers(1024, k), k);
-    }
-}
-
-// What a round that polled n peers needs. Below 7, every one of them: the
-// root and both item sides succeed only at n of n, and staying IN takes all n;
-// a run qualifies at the length where n peers agreeing at p0 = 3/5 for that
-// many rounds in a row has chance at most epsilon (root) or epsilon/2 (item).
-// From 7 up, the table's row for n, as for K: at n = K nothing changed.
-BOOST_AUTO_TEST_CASE(the_evidence_of_a_round_follows_the_number_polled) {
-    namespace ss = snowstorm::v2;
-    const auto &table{ss::default_run_table()};
-    // Below 7 polled, the root and an item side alike qualify after three
-    // unanimous rounds in a row.
-    BOOST_CHECK_EQUAL(ss::UNANIMOUS_RUN_LENGTH, 3U);
-    for (uint32_t n{1}; n < ss::UNANIMOUS_BELOW; ++n) {
-        const uint32_t root{3}, item{3};
-        BOOST_TEST_CONTEXT("n=" << n) {
-            BOOST_CHECK_EQUAL(ss::round_threshold(table, n), n);
-            const auto bars{ss::vote_thresholds(n, n)};
-            BOOST_CHECK_EQUAL(bars.t_in, n);
-            BOOST_CHECK_EQUAL(bars.final_in_gate, n);
-            BOOST_CHECK_EQUAL(ss::round_max_run_length(table, n, ss::RunScope::root), root);
-            BOOST_CHECK_EQUAL(ss::round_max_run_length(table, n, ss::RunScope::item_side), item);
-            BOOST_CHECK_EQUAL(ss::round_score(table, n, n), 1U);
-            BOOST_CHECK_EQUAL(ss::round_score(table, n, n - 1), 0U);
-            BOOST_CHECK(!ss::round_run_qualifies(table, n, ss::RunScope::root, root - 1, root - 1));
-            BOOST_CHECK(ss::round_run_qualifies(table, n, ss::RunScope::root, root, root));
-            BOOST_CHECK(!ss::round_run_qualifies(table, n, ss::RunScope::item_side, item - 1, item - 1));
-            BOOST_CHECK(ss::round_run_qualifies(table, n, ss::RunScope::item_side, item, item));
-        }
-    }
-    BOOST_CHECK_EQUAL(ss::round_max_run_length(table, 0, ss::RunScope::root), 0U);
-    BOOST_CHECK(!ss::round_run_qualifies(table, 0, ss::RunScope::root, 4096, 4096));
-    // From 7 up, the table's lengths: three unanimous rounds are not enough at 7.
-    BOOST_CHECK(!ss::round_run_qualifies(table, 7, ss::RunScope::root, 3, 3 * ss::round_score(table, 7, 7)));
-    // {n, a, t_in, t_out, FINAL-in gate}: the existing derivation at n.
-    const std::array<std::array<uint32_t, 5>, 8> derived{{{7, 5, 6, 4, 6},
-                                                          {8, 6, 7, 5, 7},
-                                                          {9, 6, 7, 5, 8},
-                                                          {14, 9, 10, 8, 12},
-                                                          {15, 10, 11, 8, 13},
-                                                          {16, 11, 12, 9, 14},
-                                                          {36, 23, 24, 19, 30},
-                                                          {37, 23, 24, 19, 31}}};
-    for (const auto &[n, a, t_in, t_out, gate] : derived) {
-        BOOST_TEST_CONTEXT("n=" << n) {
-            BOOST_CHECK_EQUAL(ss::round_threshold(table, n), a);
-            BOOST_CHECK_EQUAL(ss::round_threshold(table, n), table.threshold(n));
-            const auto bars{ss::vote_thresholds(n, a)};
-            BOOST_CHECK_EQUAL(bars.t_in, t_in);
-            BOOST_CHECK_EQUAL(bars.t_out, t_out);
-            BOOST_CHECK_EQUAL(bars.final_in_gate, gate);
-            BOOST_CHECK_EQUAL(ss::round_max_run_length(table, n, ss::RunScope::root),
-                              table.max_run_length(n, ss::RunScope::root));
-            for (uint32_t y{0}; y <= n; ++y) {
-                BOOST_CHECK_EQUAL(ss::round_score(table, n, y), table.score(n, y));
-            }
-            for (uint64_t length{0}; length <= 8; ++length) {
-                for (const uint64_t score : {0ULL, 500ULL, 3000ULL}) {
-                    BOOST_CHECK_EQUAL(
-                        ss::round_run_qualifies(table, n, ss::RunScope::root, length, score),
-                        ss::run_qualifies(table, n, ss::RunScope::root, length, score));
-                }
-            }
-        }
-    }
-}
-
-// A full round samples 37 outbound peers on mainnet, so a Snowstorm node aims
-// for far more than the 16 full-relay connections of a node without it.
+// A poll needs 37 outbound peers, so a Snowstorm node aims for far more than
+// the 16 full-relay connections of a node without it.
 BOOST_AUTO_TEST_CASE(outbound_target_fills_what_avalanche_leaves) {
     using node::SnowstormOutboundFullRelay;
     // The default node: 150 Avalanche, 2 block relay only, 98 full relay.
@@ -279,80 +139,6 @@ BOOST_AUTO_TEST_CASE(commitment_is_path_independent_and_views_are_immutable) {
     }
     reader.join();
     BOOST_CHECK(view->root() == TransactionSetRoot(second));
-}
-
-namespace {
-//! A version 7 transaction with these inputs and one output.
-CTransactionRef NativeTx(std::vector<CTxIn> inputs) {
-    CMutableTransaction mtx;
-    mtx.nVersion = 7;
-    mtx.vin = std::move(inputs);
-    lotus::v2::BranchWitness witness;
-    witness.script = {V2_OP_TRUE};
-    for (auto &in : mtx.vin) {
-        in.vWitnesses = {witness};
-    }
-    CTxOut out(1000 * SATOSHI, CScript());
-    out.vBranches = {lotus::v2::Hash32{}};
-    out.vPaths = {{0}};
-    mtx.vout = {std::move(out)};
-    return MakeTransactionRef(std::move(mtx));
-}
-
-//! An input with these flags: 1 spends an output, 3 mints under a token.
-CTxIn NativeInput(uint8_t flags, const uint256 &txid, uint32_t n) {
-    CTxIn in{COutPoint(TxId{txid}, n)};
-    in.nFlags = flags;
-    return in;
-}
-} // namespace
-
-BOOST_AUTO_TEST_CASE(mint_inputs_are_not_conflict_keys) {
-    // A mint spends nothing, so two transactions minting under one reference don't
-    // conflict for it. Only the ordinary spend beside it is a key.
-    const auto mixed{NativeTx({NativeInput(3, uint256S("02"), 0), NativeInput(1, uint256::ONE, 4)})};
-    const auto body{Handle(mixed)};
-    BOOST_REQUIRE_EQUAL(body->spent_inputs().size(), 1U);
-    BOOST_CHECK(body->spent_inputs()[0].txid == Bytes32Of(uint256::ONE));
-    BOOST_CHECK_EQUAL(body->spent_inputs()[0].index, 4U);
-
-    // The transaction identity refuses a body of mints alone, so none reaches this
-    // path. If that ever changes, this test should say so.
-    BOOST_CHECK_THROW(NativeTx({NativeInput(3, uint256S("02"), 0)}), std::ios_base::failure);
-}
-
-BOOST_AUTO_TEST_CASE(two_mints_of_one_token_share_no_conflict_key) {
-    // The core treats two bodies as conflicting when their keys intersect. Two
-    // transactions that mint the same token and spend different coins are both
-    // valid in one block, so they must have no key in common.
-    const uint256 token{uint256S("02")};
-    const auto first{Handle(NativeTx({NativeInput(1, uint256S("0a"), 0), NativeInput(3, token, 0)}))};
-    const auto second{Handle(NativeTx({NativeInput(1, uint256S("0b"), 0), NativeInput(3, token, 0)}))};
-    BOOST_REQUIRE(first->txid() != second->txid());
-    std::vector<snowstorm::v2::OutPointKey> shared;
-    std::set_intersection(first->spent_inputs().begin(), first->spent_inputs().end(),
-                          second->spent_inputs().begin(), second->spent_inputs().end(),
-                          std::back_inserter(shared));
-    BOOST_CHECK(shared.empty());
-}
-
-BOOST_AUTO_TEST_CASE(body_spending_nothing_gets_a_key_of_its_own) {
-    // The core requires every body to spend something. A transaction with no keys
-    // takes one derived from its TxId, which can't conflict with anything else.
-    CMutableTransaction mtx;
-    mtx.nVersion = 2;
-    mtx.vout.emplace_back(Amount::zero(), CScript() << OP_TRUE);
-    const auto tx{MakeTransactionRef(mtx)};
-    const auto body{Handle(tx)};
-    BOOST_REQUIRE_EQUAL(body->spent_inputs().size(), 1U);
-    std::array<uint8_t, 32> expected;
-    CSHA256().Write(tx->GetId().begin(), 32).Finalize(expected.data());
-    BOOST_CHECK(body->spent_inputs()[0].txid == expected);
-    BOOST_CHECK_EQUAL(body->spent_inputs()[0].index, 0xFFFFFFFFu);
-
-    mtx.nLockTime = 1;
-    const auto other{Handle(MakeTransactionRef(mtx))};
-    BOOST_CHECK(!(other->spent_inputs()[0] == body->spent_inputs()[0]));
 }
 
 BOOST_AUTO_TEST_CASE(tx_handle_inputs_are_sorted) {
@@ -486,9 +272,8 @@ BOOST_AUTO_TEST_CASE(admission_failures_map_to_the_right_outcome) {
     // A duplicate is an admission only of the very same body.
     BOOST_CHECK(classify(TxValidationResult::TX_DUPLICATE, "", true) == AdmissionVerdict::ADMITTED);
     BOOST_CHECK(classify(TxValidationResult::TX_DUPLICATE, "", false) == AdmissionVerdict::REFUSED_CONTEXT);
-    // Another body of the same TxId conflicts with the one in the mempool.
     BOOST_CHECK(classify(TxValidationResult::TX_DUPLICATE, "txn-already-in-mempool", false) ==
-                AdmissionVerdict::HOLD_CANDIDATE);
+                AdmissionVerdict::REFUSED_CONTEXT);
 }
 
 BOOST_AUTO_TEST_CASE(tip_keys_depend_on_the_tip_and_have_separate_domains) {
@@ -504,28 +289,6 @@ BOOST_AUTO_TEST_CASE(tip_keys_depend_on_the_tip_and_have_separate_domains) {
     uint64_t context_k0;
     std::memcpy(&context_k0, keys.context.data(), 8);
     BOOST_CHECK(context_k0 != keys.k0);
-}
-
-BOOST_AUTO_TEST_CASE(tip_keys_are_derived_under_the_lotus_domain_tags) {
-    // The context and the short-ID key are SHA-256 over a tag, the tip and the
-    // height as eight little-endian bytes. The tags name this network.
-    const BlockHash tip{uint256S("11")};
-    const int height{258};
-    const auto tagged{[&](const std::string &tag) {
-        uint8_t height_le[8] = {0x02, 0x01, 0, 0, 0, 0, 0, 0};
-        std::array<uint8_t, 32> digest;
-        CSHA256()
-            .Write(reinterpret_cast<const uint8_t *>(tag.data()), tag.size())
-            .Write(tip.begin(), 32)
-            .Write(height_le, sizeof(height_le))
-            .Finalize(digest.data());
-        return digest;
-    }};
-    const auto keys{node::snowstorm_policy::DeriveTipKeys(tip, height)};
-    BOOST_CHECK(keys.context == tagged("Lotus/snowstorm/context"));
-    const auto short_id_key{tagged("Lotus/snowstorm/short-id-key")};
-    BOOST_CHECK_EQUAL(keys.k0, ReadLE64(short_id_key.data()));
-    BOOST_CHECK_EQUAL(keys.k1, ReadLE64(short_id_key.data() + 8));
 }
 
 BOOST_AUTO_TEST_CASE(body_messages_round_trip_and_reject_bad_frames) {

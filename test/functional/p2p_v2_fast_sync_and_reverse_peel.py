@@ -11,15 +11,12 @@ Forward Block Mining on a Fast-Synced Node, and Bijective Reverse Block Peeling
 from test_framework.currency import RpcCurrency
 from test_framework.messages import (
     NODE_UTXO_SHARD,
-    CBlock,
     COutPoint,
     CTransaction,
     CTxIn,
     CTxOut,
-    FromHex,
     _lotus_v2_encode_output,
     lotus_v2_branch_leaf,
-    msg_block,
     msg_getblockundo,
     msg_getutxoroots,
     msg_getutxoshard,
@@ -76,7 +73,7 @@ def build_v2_op_true_tx(
 
 
 def block_hash_to_v2_id(blockhash_hex: str) -> bytes:
-    return bytes.fromhex(blockhash_hex)
+    return bytes.fromhex(blockhash_hex)[::-1]
 
 
 class FastSyncPeer(P2PInterface):
@@ -105,18 +102,8 @@ class SwarmServerPeer(P2PInterface):
     with optional adversarial corruption of a target shard (e.g. shard 0x3F).
     """
 
-    def __init__(
-        self,
-        roots_raw: bytes,
-        shards_by_key: dict,
-        corrupt_shard_bits=None,
-        pivot_block=None,
-    ):
+    def __init__(self, roots_raw: bytes, shards_by_key: dict, corrupt_shard_bits=None):
         super().__init__()
-        # The pivot block, served when the node asks for it: the pivot's own
-        # coinbase coins are not in its coin tree and come from the block.
-        self.pivot_block = pivot_block
-        self.pivot_block_requests = 0
         self.roots_raw = roots_raw
         self.shards_by_key = shards_by_key
         self.corrupt_shard_bits = corrupt_shard_bits
@@ -130,14 +117,6 @@ class SwarmServerPeer(P2PInterface):
         m = msg_utxoroots()
         m.raw_payload = self.roots_raw
         self.send_without_ping(m)
-
-    def on_getdata(self, message):
-        if self.pivot_block is None:
-            return
-        for inv in message.inv:
-            if inv.hash == self.pivot_block.hash_int:
-                self.pivot_block_requests += 1
-                self.send_without_ping(msg_block(self.pivot_block))
 
     def on_getutxoshard(self, message):
         key = (message.prefix_depth, message.prefix_bits)
@@ -209,7 +188,7 @@ class FastSyncAndReversePeelTest(BitcoinTestFramework):
             cand = build_v2_op_true_tx(
                 cb1_txid, cb1_vout, [cb1_sats - 5_000 - fee_bump]
             )
-            if bytes.fromhex(cand.txid_hex)[0] == 0x3F:
+            if (cand.txid_int & 0xFF) == 0x3F:
                 tx_3f = cand
                 break
         assert tx_3f is not None
@@ -357,8 +336,6 @@ class FastSyncAndReversePeelTest(BitcoinTestFramework):
         )
 
         self.log.info("Import verified fast-sync pivot at height 104 on node1")
-        # node1 has stored the pivot block, which gives the pivot's own
-        # coinbase coins: they are not in its coin tree.
         pivot_res = node1.setfastsyncpivot(
             pivot_hash_hex, roots_msg.raw_payload.hex(), shard_hex_list
         )
@@ -392,10 +369,7 @@ class FastSyncAndReversePeelTest(BitcoinTestFramework):
         )
         peer_good = node2.add_p2p_connection(
             SwarmServerPeer(
-                roots_msg.raw_payload,
-                shards_by_key,
-                corrupt_shard_bits=None,
-                pivot_block=FromHex(CBlock(), node0.getblock(pivot_hash_hex, 0)),
+                roots_msg.raw_payload, shards_by_key, corrupt_shard_bits=None
             ),
             services=SWARM_PEER_SERVICES,
         )
@@ -432,9 +406,6 @@ class FastSyncAndReversePeelTest(BitcoinTestFramework):
             lambda: node2.getfastsyncinfo()["swarm_state"] == "completed",
             timeout=15,
         )
-        # The node had only headers: it fetched the pivot block before it
-        # activated the pivot.
-        assert_equal(peer_good.pivot_block_requests, 1)
         fs_done = node2.getfastsyncinfo()
         assert_equal(fs_done["fast_sync_active"], True)
         assert_equal(fs_done["earliest_verified_height"], 104)
@@ -481,9 +452,15 @@ class FastSyncAndReversePeelTest(BitcoinTestFramework):
         live_tip = node2.getbestblockhash()
         live_coin = node2.gettxout(spend_tx.txid_hex, 0)
         assert live_coin is not None
-        # Node2 joined from headers and shards. It stored the pivot block when
-        # it activated the pivot (the pivot's own coinbase coins come from
-        # it); the block body may still be supplied with the undo.
+        # Node2 joined from headers and shards, so exercise the optional block
+        # body rather than relying on history already downloaded from genesis.
+        assert_raises_rpc_error(
+            -25,
+            "Failed to read block",
+            node2.peelfastsyncblock,
+            pivot_hash_hex,
+            undo_104.raw_payload.hex(),
+        )
         supplied = node2.peelfastsyncblock(
             pivot_hash_hex, undo_104.raw_payload.hex(), historical_block
         )

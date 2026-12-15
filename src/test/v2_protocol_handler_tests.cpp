@@ -152,12 +152,8 @@ void FundTxInputInCoinsTip(ChainstateManager &chainman,
     lotus::v2::HeaderHistoryFrontier tip_frontier{};
     BOOST_REQUIRE(chainman.ActiveChainstate().m_header_history_tree.GetFrontierAt(
         tip->nHeight, tip_frontier));
-    // The tip's own coinbase coins stay beside its tree, as they were.
-    std::vector<lotus::v2::Coin> tip_pending;
-    BOOST_REQUIRE(GetV2BlockPendingCoinbase(tip->GetBlockHash(), tip_pending));
-    BOOST_REQUIRE(ImportV2BlockStateCoinsAndMonetary(
-        tip->GetBlockHash(), state_coins, monetary, tip_frontier, tip_pending,
-        tip->nBits));
+    ImportV2BlockStateCoinsAndMonetary(tip->GetBlockHash(), state_coins, monetary,
+                                       tip_frontier, tip->nBits);
     if (auto *pool = chainman.ActiveChainstate().GetMempool()) {
         LOCK(pool->cs);
         pool->ConnectBlockReset(tip->GetBlockHash(), tip->nHeight + 1,
@@ -473,23 +469,6 @@ BOOST_AUTO_TEST_CASE(sealedheader_fast_path_and_fallback_getdata) {
     BOOST_CHECK_EQUAL(
         metrics.m.sealed_headers.Value(size_t(SealedHeaderOutcome::INVALID)),
         0U);
-    // The rebuild sources split the same outcomes: no frozen overlay here,
-    // and the block holds nothing but its coinbase
-    {
-        using node::BlockRebuildSource;
-        const auto rebuilds{[&](BlockRebuildSource source) {
-            const auto &c{metrics.m.block_rebuilds};
-            const std::array<size_t, 2> no{size_t(source), 0};
-            const std::array<size_t, 2> yes{size_t(source), 1};
-            BOOST_CHECK_EQUAL(c.Value(c.SeriesIndex(yes)), 0U);
-            return c.Value(c.SeriesIndex(no));
-        }};
-        BOOST_CHECK_EQUAL(rebuilds(BlockRebuildSource::FALLBACK), 1U);
-        BOOST_CHECK_EQUAL(rebuilds(BlockRebuildSource::NOT_REQUESTED), 3U);
-        BOOST_CHECK_EQUAL(rebuilds(BlockRebuildSource::EMPTY), 1U);
-        BOOST_CHECK_EQUAL(rebuilds(BlockRebuildSource::MEMPOOL), 0U);
-        BOOST_CHECK_EQUAL(rebuilds(BlockRebuildSource::FROZEN_NEWEST), 0U);
-    }
 
     {
         LOCK(cs_main);
@@ -1506,135 +1485,16 @@ BOOST_AUTO_TEST_CASE(bursts_wait_for_the_relay_tick) {
     SetMockTime(0);
 }
 
-BOOST_AUTO_TEST_CASE(live_mempool_short_ids_only_serve_fetchable_txs) {
-    LOCK(NetEventsInterface::g_msgproc_mutex);
-    MockRelayTick tick{std::chrono::milliseconds{13'000'001}};
-    const Config &config = m_node.chainman->GetConfig();
-    auto connman =
-        std::make_unique<ConnmanTestMsg>(config, 0x97, 0x98, *m_node.addrman);
-    PeerManager::Options peer_opts;
-    peer_opts.deterministic_rng = true;
-    auto peerman =
-        PeerManager::make(*connman, *m_node.addrman, nullptr, *m_node.chainman,
-                          *m_node.mempool, nullptr, peer_opts);
-    CConnman::Options opts;
-    opts.m_msgproc = {peerman.get()};
-    opts.nSendBufferMaxSize = 1024 * 1024;
-    connman->Init(opts);
-    SetMockTime(1'700'000'000);
-
-    CAddress addr(MakeTestIp(0xa0b0c0b0), NODE_NONE);
-    CNode node(/*id=*/960, nullptr, addr, 0, 0, 0, CAddress(), "",
-               ConnectionType::OUTBOUND_FULL_RELAY, false);
-    connman->Handshake(node, true, NODE_NETWORK, NODE_NETWORK, PROTOCOL_VERSION,
-                       /*relay_txs=*/true);
-    // A block-relay-only peer gets no transactions from us at all.
-    CNode blocks_only(/*id=*/961, nullptr,
-                      CAddress(MakeTestIp(0xa0b0c0b1), NODE_NONE), 0, 0, 0,
-                      CAddress(), "", ConnectionType::BLOCK_RELAY, false);
-    connman->Handshake(blocks_only, true, NODE_NETWORK, NODE_NETWORK,
-                       PROTOCOL_VERSION, /*relay_txs=*/false);
-    BOOST_REQUIRE(peerman->SendMessages(config, &node));
-    BOOST_REQUIRE(peerman->SendMessages(config, &blocks_only));
-    WITH_LOCK(node.cs_vSend, node.vSendMsg.clear());
-
-    FastRandomContext rng(uint256{78});
-    auto tx = MakeNonCoinbaseTx(rng, 0xb1);
-    BOOST_REQUIRE(tx);
-    {
-        // Give the entry a mempool sequence as validation does.
-        LOCK2(cs_main, m_node.mempool->cs);
-        TestMemPoolEntryHelper entry;
-        m_node.mempool->addUnchecked(
-            entry.Sequence(m_node.mempool->GetAndIncrementSequence())
-                .FromTx(tx));
-    }
-    peerman->RelayTransaction(tx->GetId());
-
-    auto *handler = peerman->GetV2ProtocolHandler();
-    BOOST_REQUIRE(handler);
-    const auto [k0, k1] =
-        DeriveReconSipHashKey(ReconScope::LIVE_MEMPOOL, uint256{}, 0);
-    auto served = [&](const CNode &peer) {
-        return handler->GetScopedTransactions(ReconScope::LIVE_MEMPOOL,
-                                              uint256{}, peer.GetId());
-    };
-    std::chrono::microseconds recv_time{GetTime<std::chrono::microseconds>()};
-    auto request = [&]() {
-        WITH_LOCK(node.cs_vSend, node.vSendMsg.clear());
-        ShortTxRequest req;
-        req.scope = static_cast<uint8_t>(ReconScope::LIVE_MEMPOOL);
-        req.salt_k0 = k0;
-        req.salt_k1 = k1;
-        req.short_ids = {ComputeMerklixShortId(k0, k1, tx->GetId())};
-        DataStream ss{};
-        ss << req;
-        std::atomic<bool> interrupt{false};
-        // Stay clear of the per-peer rate limit window.
-        recv_time += 2s;
-        peerman->ProcessMessage(config, node, NetMsgType::GETSHORTTX, ss,
-                                NodeClock::time_point{recv_time}, interrupt);
-        std::vector<TxId> got;
-        V1TransportDeserializer deser(config, node.GetId());
-        LOCK(node.cs_vSend);
-        for (const auto &chunk : node.vSendMsg) {
-            Span<const uint8_t> bytes{chunk};
-            while (!bytes.empty()) {
-                BOOST_REQUIRE_GE(deser.Read(config, bytes), 0);
-                if (!deser.Complete()) {
-                    continue;
-                }
-                bool rejected = false;
-                auto msg =
-                    deser.GetMessage(NodeClock::time_point{0us}, rejected);
-                BOOST_REQUIRE(!rejected);
-                if (msg.m_type == NetMsgType::SHORTTX) {
-                    ShortTxResponse response;
-                    msg.m_recv >> response;
-                    for (const auto &sent_tx : response.txs) {
-                        got.push_back(sent_tx->GetId());
-                    }
-                }
-            }
-        }
-        node.vSendMsg.clear();
-        return got;
-    };
-
-    // The whole mempool, as our own view, has it.
-    BOOST_CHECK_EQUAL(handler
-                          ->GetScopedTransactions(ReconScope::LIVE_MEMPOOL,
-                                                  uint256{})
-                          .size(),
-                      1U);
-    // Not announced to the peer yet: a short-id request may not
-    // hand it out.
-    BOOST_CHECK(served(node).empty());
-    BOOST_CHECK(request().empty());
-
-    // At the next relay tick it is announced, and from then on it can be
-    // fetched by short id just as by getdata.
-    tick.Set(std::chrono::milliseconds{13'000'020});
-    BOOST_REQUIRE(peerman->SendMessages(config, &node));
-    BOOST_REQUIRE(peerman->SendMessages(config, &blocks_only));
-    BOOST_CHECK_EQUAL(served(node).size(), 1U);
-    BOOST_CHECK(request() == std::vector<TxId>{tx->GetId()});
-    BOOST_CHECK(served(blocks_only).empty());
-
-    peerman->FinalizeNode(config, node);
-    peerman->FinalizeNode(config, blocks_only);
-    WITH_LOCK(m_node.mempool->cs, m_node.mempool->clear());
-    SetMockTime(0);
-}
-
 BOOST_AUTO_TEST_CASE(inventory_broadcast_constants) {
     // Verify Stage H1 inventory broadcast constants
     static_assert(INBOUND_INVENTORY_BROADCAST_INTERVAL ==
                   std::chrono::milliseconds{5000});
     static_assert(OUTBOUND_INVENTORY_BROADCAST_INTERVAL ==
                   std::chrono::milliseconds{2000});
+    static_assert(INVENTORY_MAX_RECENT_RELAY == 350000);
     BOOST_CHECK_EQUAL(INBOUND_INVENTORY_BROADCAST_INTERVAL.count(), 5000);
     BOOST_CHECK_EQUAL(OUTBOUND_INVENTORY_BROADCAST_INTERVAL.count(), 2000);
+    BOOST_CHECK_EQUAL(INVENTORY_MAX_RECENT_RELAY, 350000U);
 }
 
 
@@ -2652,7 +2512,7 @@ BOOST_AUTO_TEST_CASE(relay_epoch_responses_use_authoritative_requests) {
     auto requested_tx{MakeNonCoinbaseTx(rng, 0x71)};
     BOOST_REQUIRE(requested_tx);
     const auto sid{short_id(requested_tx)};
-    CTransactionRef colliding_tx, unrequested_tx, late_tx;
+    CTransactionRef colliding_tx, unrequested_tx, expired_tx;
     for (unsigned attempt = 0; attempt < 1024 && !colliding_tx; ++attempt) {
         const auto tx{MakeNonCoinbaseTx(rng, 0x74)};
         BOOST_REQUIRE(tx);
@@ -2664,20 +2524,20 @@ BOOST_AUTO_TEST_CASE(relay_epoch_responses_use_authoritative_requests) {
         if (short_id(tx) != sid) unrequested_tx = tx;
     }
     BOOST_REQUIRE(colliding_tx && unrequested_tx);
-    for (unsigned attempt = 0; attempt < 1024 && !late_tx; ++attempt) {
+    for (unsigned attempt = 0; attempt < 1024 && !expired_tx; ++attempt) {
         const auto tx{MakeNonCoinbaseTx(rng, 0x73)};
         BOOST_REQUIRE(tx);
         if (short_id(tx) != sid && short_id(tx) != short_id(unrequested_tx)) {
-            late_tx = tx;
+            expired_tx = tx;
         }
     }
-    BOOST_REQUIRE(late_tx);
-    for (const auto &tx : {requested_tx, colliding_tx, unrequested_tx, late_tx}) {
+    BOOST_REQUIRE(expired_tx);
+    for (const auto &tx : {requested_tx, colliding_tx, unrequested_tx, expired_tx}) {
         FundTxInputInCoinsTip(chainman, *tx);
     }
     std::vector<uint64_t> ids;
     for (uint64_t i = 1; ids.size() < 4999; ++i) {
-        if (i != sid && i != short_id(unrequested_tx) && i != short_id(late_tx)) {
+        if (i != sid && i != short_id(unrequested_tx) && i != short_id(expired_tx)) {
             ids.push_back(i);
         }
     }
@@ -2747,16 +2607,17 @@ BOOST_AUTO_TEST_CASE(relay_epoch_responses_use_authoritative_requests) {
     }
     BOOST_CHECK(m_node.mempool->exists(requested_tx->GetId()));
     BOOST_CHECK(m_node.mempool->exists(colliding_tx->GetId()));
-    const auto late_sid{short_id(late_tx)};
-    announce({late_sid});
+    const auto expired_sid{short_id(expired_tx)};
+    announce({expired_sid});
     BOOST_REQUIRE_EQUAL(send_requests().size(), 1U);
     SetMockTime(1'700'000'003);
     tick.Set(12'003'000ms);
-    // Past the short interval, but the only announcer's request has not
-    // expired, and a request answered late is still answered.
+    // A response cannot satisfy an expired request before the next send sweep.
+    respond(*peers[0], epoch.epoch_id, expired_tx);
+    BOOST_CHECK(!m_node.mempool->exists(expired_tx->GetId()));
     send_requests();
-    respond(*peers[0], epoch.epoch_id, late_tx);
-    BOOST_CHECK(m_node.mempool->exists(late_tx->GetId()));
+    respond(*peers[0], epoch.epoch_id, expired_tx);
+    BOOST_CHECK(!m_node.mempool->exists(expired_tx->GetId()));
     for (CNode *peer : peers) {
         peerman->FinalizeNode(config, *peer);
     }
@@ -3717,9 +3578,7 @@ BOOST_AUTO_TEST_CASE(
         const auto st = v2_handler->GetFastSyncSwarmStatus();
         BOOST_CHECK_EQUAL(st.state, FastSyncSwarmState::PIVOT_ACTIVE_PEELING);
         BOOST_CHECK_EQUAL(st.verified_shards, non_empty_d8.size() + 1);
-        // The pivot's tree: the coinbase coins of blocks 1 to 5. Block 6's
-        // own enters with block 7 and came from the pivot block.
-        BOOST_CHECK_EQUAL(st.coins_imported, 5U);
+        BOOST_CHECK_EQUAL(st.coins_imported, 6U);
 
         LOCK(cs_main);
         Chainstate &cs = m_node.chainman->ActiveChainstate();
@@ -3967,44 +3826,6 @@ BOOST_AUTO_TEST_CASE(
     verify_cut({tx1, tx2, tx3});
     // Repeat to exercise the cached SubtreeARoot fast path.
     verify_cut({tx1, tx2});
-}
-
-BOOST_AUTO_TEST_CASE(block_relay_tracker) {
-    using Part = BlockRelayTracker::Part;
-    BlockRelayTracker tracker;
-    const auto t0{std::chrono::steady_clock::time_point{} + 1s};
-    const BlockHash a{uint256{1}}, b{uint256{2}};
-    // Untracked: nothing is kept
-    tracker.AddPart(a, Part::COMPACT, 100);
-    BOOST_CHECK(!tracker.Connected(a, t0));
-    BOOST_CHECK_EQUAL(tracker.Size(), 0U);
-
-    tracker.Start(a, /*source=*/6, t0, /*bytes=*/120, /*block_size=*/5000);
-    // A second header: its bytes count, the first outcome stays
-    tracker.Start(a, /*source=*/7, t0 + 1s, 120, 5000);
-    tracker.AddPart(a, Part::COMPACT, 300);
-    tracker.AddMissing(a, 2);
-    tracker.AddPart(a, Part::TXNS, 400);
-    tracker.AddPart(b, Part::FULL, 9999);
-    const auto done{tracker.Connected(a, t0 + 3s)};
-    BOOST_REQUIRE(done);
-    BOOST_CHECK_EQUAL(done->source, 6U);
-    BOOST_CHECK(done->elapsed == std::chrono::seconds{3});
-    BOOST_CHECK_EQUAL(done->bytes, 120U + 120U + 300U + 400U);
-    BOOST_CHECK_EQUAL(done->block_size, 5000U);
-    BOOST_CHECK(done->compact && done->txns && !done->full);
-    BOOST_CHECK_EQUAL(done->missing, 2U);
-    // Forgotten once connected
-    BOOST_CHECK(!tracker.Connected(a, t0 + 4s));
-    BOOST_CHECK_EQUAL(tracker.Size(), 0U);
-
-    // Bounded: the oldest goes first
-    for (size_t i = 0; i < BlockRelayTracker::MAX_BLOCKS + 1; ++i) {
-        tracker.Start(BlockHash{uint256{uint8_t(10 + i)}}, 0, t0, 1, 1);
-    }
-    BOOST_CHECK_EQUAL(tracker.Size(), BlockRelayTracker::MAX_BLOCKS);
-    BOOST_CHECK(!tracker.Connected(BlockHash{uint256{uint8_t(10)}}, t0));
-    BOOST_CHECK(tracker.Connected(BlockHash{uint256{uint8_t(11)}}, t0));
 }
 
 BOOST_AUTO_TEST_SUITE_END()

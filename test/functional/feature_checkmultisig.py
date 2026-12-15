@@ -279,17 +279,17 @@ class CheckMultisigTest(BitcoinTestFramework):
                 spend = chronik.tx(spend_txid).ok()
                 assert_equal(spend.version, 7)
                 assert_equal(len(spend.inputs), 1)
-                assert_equal(spend.inputs[0].prev_out.txid.hex(), funding_txid)
+                assert_equal(spend.inputs[0].prev_out.txid[::-1].hex(), funding_txid)
                 assert_equal(spend.inputs[0].sats, COIN_ATOMS)
                 assert spend.block.height > indexed.block.height
             # The funding output is marked spent by the transaction that spent it.
             assert_equal(
-                indexed.outputs[3].spent_by.txid.hex(), good.txid_hex
+                indexed.outputs[3].spent_by.txid[::-1].hex(), good.txid_hex
             )
             # An unspent coin is not, and the index agrees with the node's tip.
             assert not indexed.outputs[COINS - 1].HasField("spent_by")
             assert_equal(
-                chronik.blockchain_info().ok().tip_hash.hex(),
+                chronik.blockchain_info().ok().tip_hash[::-1].hex(),
                 node.getbestblockhash(),
             )
 

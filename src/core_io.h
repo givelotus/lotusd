@@ -42,10 +42,6 @@ std::string ScriptToAsmStr(const CScript &script,
                            const bool fAttemptSighashDecode = false);
 [[nodiscard]] bool DecodeHexTx(CMutableTransaction &tx,
                                const std::string &strHexTx);
-/** As DecodeHexTx; on failure, error is the decoder's reason, if any. */
-[[nodiscard]] bool DecodeHexTx(CMutableTransaction &tx,
-                               const std::string &strHexTx,
-                               std::string &error);
 [[nodiscard]] bool DecodeHexBlk(CBlock &, const std::string &strHexBlk);
 bool DecodeHexBlockHeader(CBlockHeader &, const std::string &hex_header);
 
@@ -59,12 +55,6 @@ std::string SighashToStr(uint8_t sighash_type);
 void ScriptPubKeyToUniv(const CScript &scriptPubKey, UniValue &out,
                         bool fIncludeHex);
 void ScriptToUniv(const CScript &script, UniValue &out, bool include_address);
-/**
- * An output's or coin's own fields: flags, value in atoms (an integer),
- * token id, state root, branch roots and paths; for a coin in the inherited
- * format its value and script. Hashes are in digest order.
- */
-UniValue OutputFieldsToUniv(const CTxOut &txout);
 void TxToUniv(const CTransaction &tx, const BlockHash &hashBlock,
               UniValue &entry, bool include_hex = true,
               const CTxUndo *txundo = nullptr,

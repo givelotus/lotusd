@@ -350,22 +350,6 @@ ApiError success_threshold(std::uint32_t k, Rational beta, std::uint32_t &thresh
     threshold = threshold_of(k, Binomial::of(k, reduced(beta)));
     return ApiError::ok;
 }
-std::uint32_t round_threshold(const RunTable &table, std::uint32_t n) noexcept {
-    return n < UNANIMOUS_BELOW ? n : table.threshold(n);
-}
-std::uint64_t round_score(const RunTable &table, std::uint32_t n, std::uint32_t y) noexcept {
-    if (n >= UNANIMOUS_BELOW) return table.score(n, y);
-    return n != 0 && y >= n ? 1 : 0;
-}
-std::uint32_t round_max_run_length(const RunTable &table, std::uint32_t n, RunScope scope) noexcept {
-    if (n >= UNANIMOUS_BELOW) return table.max_run_length(n, scope);
-    return n != 0 ? UNANIMOUS_RUN_LENGTH : 0;
-}
-bool round_run_qualifies(const RunTable &table, std::uint32_t n, RunScope scope, std::uint64_t run_length,
-                         std::uint64_t run_score) noexcept {
-    if (n >= UNANIMOUS_BELOW) return run_qualifies(table, n, scope, run_length, run_score);
-    return n != 0 && run_length >= UNANIMOUS_RUN_LENGTH;
-}
 ApiError build_run_table(Rational beta, Rational epsilon, std::uint32_t max_k, RunTable &out) {
     if (max_k < 3 || max_k > MAX_SAMPLE_SIZE || !beta_in_domain(beta) || !epsilon_in_domain(epsilon)) return ApiError::invalid_argument;
     auto table = std::make_shared<RunTable::Impl>();

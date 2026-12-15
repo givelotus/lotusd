@@ -10,9 +10,7 @@
 #include <config.h>
 #include <logging.h>
 #include <node/metrics.h>
-#include <primitives/block.h>
 #include <rpc/async_waiter.h>
-#include <rpc/server_util.h>
 #include <rpc/util.h>
 #include <shutdown.h>
 #include <sync.h>
@@ -756,10 +754,6 @@ static bool ExecuteCommand(const Config &config, const CRPCCommand &command,
         }
     } catch (const UniValue::type_error &e) {
         throw JSONRPCError(RPC_TYPE_ERROR, e.what());
-    } catch (const V2StateCacheError &e) {
-        // The node's own tree store failed: answered, and the node stops.
-        StopOnTreeStoreFailure(request.context, e);
-        throw JSONRPCError(RPC_MISC_ERROR, e.what());
     } catch (const std::exception &e) {
         throw JSONRPCError(RPC_MISC_ERROR, e.what());
     }
@@ -781,10 +775,6 @@ ExecuteCommandAsync(const Config &config, const CRPCCommand &command,
         }
     } catch (const UniValue::type_error &e) {
         throw JSONRPCError(RPC_TYPE_ERROR, e.what());
-    } catch (const V2StateCacheError &e) {
-        // The node's own tree store failed: answered, and the node stops.
-        StopOnTreeStoreFailure(request.context, e);
-        throw JSONRPCError(RPC_MISC_ERROR, e.what());
     } catch (const std::exception &e) {
         throw JSONRPCError(RPC_MISC_ERROR, e.what());
     }

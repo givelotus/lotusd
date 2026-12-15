@@ -830,28 +830,6 @@ public:
                it->GetState() == State::REQUESTED && it->m_time > now;
     }
 
-    bool WasRequested(NodeId peer, const uint256 &invid) const override {
-        const auto it = m_index.get<ByPeer>().find(
-            ByPeerView{peer, false, invid});
-        return it != m_index.get<ByPeer>().end() &&
-               (it->GetState() == State::REQUESTED ||
-                it->GetState() == State::COMPLETED);
-    }
-
-    void CapRequestExpiry(const uint256 &invid, NodeId other_peer,
-                          std::chrono::microseconds latest) override {
-        // At most one REQUESTED announcement exists per invid.
-        auto it = m_index.get<ByInvId>().lower_bound(
-            ByInvIdView{invid, State::REQUESTED, 0});
-        if (it != m_index.get<ByInvId>().end() && it->m_invid == invid &&
-            it->GetState() == State::REQUESTED && it->m_peer != other_peer &&
-            it->m_time > latest) {
-            Modify<ByInvId>(it, [latest](Announcement &ann) {
-                ann.m_time = latest;
-            });
-        }
-    }
-
     size_t CountInFlight(NodeId peer) const override {
         auto it = m_peerinfo.find(peer);
         if (it != m_peerinfo.end()) {

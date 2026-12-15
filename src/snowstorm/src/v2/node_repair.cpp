@@ -91,7 +91,6 @@ void SnowstormNode::Impl::start_repair() {
         if (slot.same_ids) reporters.push_back(slot.peer);
     }
     const auto required = std::max<std::uint64_t>(2, (std::uint64_t{round_.k} + 7) / 8);
-    if (!reporters.empty() && reporters.size() < required) ++counters_.repairs_short_of_reporters;
     if (reporters.size() < required || repairs_.size() >= config_.repair_concurrency) return;
     std::erase_if(reporters, [&](PeerId peer) {
         const auto running = std::any_of(repairs_.begin(), repairs_.end(), [&](const auto &session) { return session.peer == peer; });
@@ -284,7 +283,6 @@ void SnowstormNode::Impl::handle_repair_reply(PeerId peer, ByteSpan bytes) {
         out_.emplace_back(FetchBody{peer, id, fetch.token, hash});
     }
     if (differing.empty()) {
-        ++counters_.repairs_completed;
         end_repair(index);
         return;
     }

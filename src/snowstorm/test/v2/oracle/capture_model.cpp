@@ -205,4 +205,9 @@ PeelOutcome peel(std::span<const wire::Cell> cells, std::span<const u64> indices
     if (std::all_of(residual.begin(), residual.end(), is_zero)) result.complete = result.partial;
     return result;
 }
+std::vector<u64> trial_proof_ids(const IdSet &prefix_ids, const IdSet &yield_working_ids) {
+    IdSet all = prefix_ids;
+    all.insert(yield_working_ids.begin(), yield_working_ids.end());
+    return {all.begin(), all.end()};
+}
 } // namespace snowstorm_v2_oracle::capture

@@ -106,11 +106,10 @@ class ChronikScriptUtxosTest(BitcoinTestFramework):
                     pb.ScriptUtxo(
                         is_legacy=True,
                         outpoint=pb.OutPoint(
-                            txid=bytes.fromhex(cointx),
+                            txid=bytes.fromhex(cointx)[::-1],
                             out_idx=0,
                         ),
                         block_height=1,
-                        tx_status=pb.TX_STATUS_CONFIRMED,
                         is_coinbase=True,
                         sats=coinvalue,
                         is_final=False,
@@ -141,7 +140,7 @@ class ChronikScriptUtxosTest(BitcoinTestFramework):
             pb.ScriptUtxo(
                 is_legacy=True,
                 outpoint=pb.OutPoint(
-                    txid=bytes.fromhex(txid),
+                    txid=bytes.fromhex(txid)[::-1],
                     out_idx=i,
                 ),
                 block_height=-1,
@@ -161,7 +160,6 @@ class ChronikScriptUtxosTest(BitcoinTestFramework):
         tip = self.generatetoaddress(node, 1, ADDRESS_ECREG_UNSPENDABLE)[-1]
         for i, expected_utxo in enumerate(expected_utxos):
             expected_utxo.block_height = 102
-            expected_utxo.tx_status = pb.TX_STATUS_CONFIRMED
             # A confirmed coin carries the node's record of its expiry height.
             expected_utxo.expiry_height = node.gettxout(txid, i)["expiryheight"]
         assert_equal(
@@ -185,7 +183,7 @@ class ChronikScriptUtxosTest(BitcoinTestFramework):
             pb.ScriptUtxo(
                 is_legacy=True,
                 outpoint=pb.OutPoint(
-                    txid=bytes.fromhex(txid2),
+                    txid=bytes.fromhex(txid2)[::-1],
                     out_idx=0,
                 ),
                 block_height=-1,
@@ -254,7 +252,6 @@ class ChronikScriptUtxosTest(BitcoinTestFramework):
         node.invalidateblock(tip)
         for expected_utxo in expected_utxos:
             expected_utxo.block_height = -1
-            expected_utxo.tx_status = pb.TX_STATUS_UNCONFIRMED
             expected_utxo.ClearField("expiry_height")
 
         # Mempool UTXOs are sorted by txid:out_idx. Note: `sorted` is stable.

@@ -349,7 +349,7 @@ BOOST_AUTO_TEST_CASE(T26_bounded_fallback_with_floor) {
                            Row{std::numeric_limits<std::uint64_t>::max(), ROOM_AT_128}}) {
         auto spy = std::make_shared<SpyPolicy>();
         spy->fallback = row.policy;
-        Scripted s(0x7271, MIN_PEERS, 128, {c}, with_policy(spy));
+        Scripted s(0x7271, 1, 128, {c}, with_policy(spy));
         const auto peer = s.peers[0];
         const auto id = s.host.id_of(s.node, c);
         // A large fallback's extension can outrun one connection's balance. §12 then abstains and
@@ -384,7 +384,7 @@ BOOST_AUTO_TEST_CASE(T26_residual_list_and_workspace_are_borrowed) {
     const auto c = make_body(726008);
     auto spy = std::make_shared<SpyPolicy>();
     spy->fallback = 16;
-    Scripted s(0x7272, MIN_PEERS, 128, {c}, with_policy(spy));
+    Scripted s(0x7272, 1, 128, {c}, with_policy(spy));
     const auto peer = s.peers[0];
     const auto id = s.host.id_of(s.node, c);
     const auto frame = ow::encode(residual_poll(s.host.stats(s.node), id, false, 1));
@@ -415,7 +415,7 @@ BOOST_AUTO_TEST_CASE(T26_all_empty_and_all_nonempty_residuals_are_safe) {
         {
             auto spy = std::make_shared<SpyPolicy>();
             spy->fallback = 16;
-            Scripted s(0x7273, MIN_PEERS, 128, {c}, with_policy(spy));
+            Scripted s(0x7273, 1, 128, {c}, with_policy(spy));
             const auto id = s.host.id_of(s.node, c);
             s.host.inject(s.node, s.peers[0], ow::encode(residual_poll(s.host.stats(s.node), id, all_nonempty, 1)));
             BOOST_REQUIRE_EQUAL(spy->fallbacks.size(), 1U);
@@ -429,7 +429,7 @@ BOOST_AUTO_TEST_CASE(T26_all_empty_and_all_nonempty_residuals_are_safe) {
             BOOST_CHECK_EQUAL(empties, seen.input.zero_residuals);
         }
         // The built-in sees the same frames, at the largest poll a peer can send as well.
-        Scripted s(0x7274, MIN_PEERS, 128, {c});
+        Scripted s(0x7274, 1, 128, {c});
         const auto peer = s.peers[0];
         const auto id = s.host.id_of(s.node, c);
         s.host.inject(s.node, peer, ow::encode(residual_poll(s.host.stats(s.node), id, all_nonempty, 1)));
@@ -480,7 +480,7 @@ BOOST_AUTO_TEST_CASE(T26_short_fallback_can_only_leave_a_reply_undecoded) {
         const auto a_id = s.host.id_of(s.node, a);
         const auto c_id = s.host.id_of(s.node, c);
         const auto polls = await_polls(s, 0);
-        // §8.2: under a=23 votes are ignored at K=37, so all 37 peers answer alike.
+        // §8.2: under a=5 votes are ignored at K=7, so all seven peers answer alike.
         for (std::size_t peer = 0; peer < MIN_PEERS; ++peer) {
             s.host.inject(s.node, polls[peer].peer, fallback_reply(polls[peer].poll, claim_of(s.host, s.node, {c}, {0x4401, 0x4402}), cells));
         }
@@ -541,7 +541,7 @@ BOOST_AUTO_TEST_CASE(T26_bounded_banks_stop_growing) {
 BOOST_AUTO_TEST_CASE(T26_default_fallback_floor_is_the_profile_value) {
     BOOST_CHECK_EQUAL(Config{}.sizing.fallback_floor_cells, 128U);
     const auto c = make_body(726018);
-    Scripted s(0x727a, MIN_PEERS, 128, {c});
+    Scripted s(0x727a, 1, 128, {c});
     const auto id = s.host.id_of(s.node, c);
     s.host.inject(s.node, s.peers[0], ow::encode(undecodable_poll(s.host.stats(s.node), {id}, 1)));
     const auto reply = reply_from(s.host, s.node, s.peers[0]);
@@ -589,7 +589,7 @@ public:
 BOOST_AUTO_TEST_CASE(T26_an_empty_residual_never_takes_the_builtin_below_the_floor_and_lower_bounds) {
     const auto c = make_body(726019);
     const auto model = std::make_shared<PlusFiveModel>();
-    Scripted s(0x727b, MIN_PEERS, 128, {c}, [model](Config &config) { config.sizing_model = model; });
+    Scripted s(0x727b, 1, 128, {c}, [model](Config &config) { config.sizing_model = model; });
     const auto id = s.host.id_of(s.node, c);
     constexpr std::uint64_t remote = 300;
     s.host.inject(s.node, s.peers[0], ow::encode(empty_residual_poll(s.host.stats(s.node), id, remote, 1)));
@@ -611,7 +611,7 @@ BOOST_AUTO_TEST_CASE(T26_a_host_policy_reading_an_empty_residual_still_gets_the_
     const auto c = make_body(726020);
     auto spy = std::make_shared<SpyPolicy>();
     spy->fallback = 1;
-    Scripted s(0x727c, MIN_PEERS, 128, {c}, with_policy(spy));
+    Scripted s(0x727c, 1, 128, {c}, with_policy(spy));
     const auto id = s.host.id_of(s.node, c);
     constexpr std::uint64_t remote = 300;
     s.host.inject(s.node, s.peers[0], ow::encode(empty_residual_poll(s.host.stats(s.node), id, remote, 1)));

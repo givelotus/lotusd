@@ -106,16 +106,14 @@ def _address_polymod(symbols):
     return checksum
 
 
-def regtest_native_address(payload32, address_type=0):
-    """The regtest address of a 32-byte payload: a type 0 address pays that
-    branch root; a type 1 (keyhash) address names a key hash and pays the
-    branch leaf of its keyhash_program."""
+def regtest_native_address(root):
+    """The regtest address paying a type 0 native branch root."""
     charset = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
-    bits = int.from_bytes(payload32, "big") << 4
+    bits = int.from_bytes(root, "big") << 4
     payload = [bits >> (5 * (51 - i)) & 31 for i in range(52)]
-    mod = _address_polymod([address_type] + payload + [0] * 8) ^ 0x8172B45D63
+    mod = _address_polymod([0] + payload + [0] * 8) ^ 0x8172B45D63
     checksum = [mod >> (5 * (7 - i)) & 31 for i in range(8)]
-    return "rxpi1" + "".join(charset[s] for s in [address_type] + payload + checksum)
+    return "rxpi1" + "".join(charset[s] for s in [0] + payload + checksum)
 
 
 def keyhash_program(xonly_key):

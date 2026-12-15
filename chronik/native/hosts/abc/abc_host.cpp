@@ -9,7 +9,6 @@
 
 #include <chronik/native/http.h>
 #include <chronik/native/tx/legacy_tx.h>
-#include <ext/lotus_v2/groups/groups.h>
 #include <ext/lotus_v2/types.h>
 
 #include <blockindex.h>
@@ -24,7 +23,6 @@
 #include <protocol.h>
 #include <node/coin.h>
 #include <node/context.h>
-#include <node/kernel_notifications.h>
 #include <node/transaction.h>
 #include <primitives/block.h>
 #include <primitives/transaction.h>
@@ -42,7 +40,6 @@
 
 #include <algorithm>
 #include <cstring>
-#include <map>
 #include <set>
 #include <source_location>
 #include <stdexcept>
@@ -120,15 +117,68 @@ template <typename TxOutT>
 constexpr bool kV2Outputs = requires(const TxOutT &o) { o.vBranches; };
 
 /**
- * Script of an output as Chronik indexes it: the node's scriptPubKey. A
- * Lotus V2 output's is its wire encoding, 0x6a-prefixed for a burn
- * (CTxOut::V2ScriptPubKey, set when the node reads the output).
+ * Script of an output as Chronik indexes it. A Lotus V2 native output
+ * (empty or one-byte scriptPubKey with branches) becomes the synthetic
+ * native output frame `flags || value LE8 || [token_id] || [state_root] ||
+ * branches || paths`, byte for byte as the Rust bridge's
+ * BridgeTxOutputScript builds it, so the script group keys and responses
+ * match Rust.
  */
 template <typename TxOutT> Bytes OutputScript(const TxOutT &output) {
-    if constexpr (requires { output.vBranches; output.ToV2Output(); }) {
-        if (output.scriptPubKey.empty() && !output.vBranches.empty()) {
-            const CScript script = TxOutT::V2ScriptPubKey(output.ToV2Output());
-            return Bytes(script.begin(), script.end());
+    if constexpr (requires {
+                      output.vBranches;
+                      output.nFlags;
+                      output.tokenId;
+                      output.vPaths;
+                  }) {
+        if (output.scriptPubKey.size() <= 1 && !output.vBranches.empty()) {
+            uint8_t flags = output.nFlags & 0x07;
+            const bool has_token =
+                !output.tokenId.IsNull() || (flags & 1) != 0;
+            if (has_token) {
+                flags |= 1;
+            }
+            const bool is_burn = (flags & 2) != 0;
+            Bytes out;
+            out.push_back(flags);
+            const uint64_t val = static_cast<uint64_t>(
+                std::max<int64_t>(0, output.nValue / Amount::satoshi()));
+            for (int i = 0; i < 8; ++i) {
+                out.push_back(static_cast<uint8_t>((val >> (8 * i)) & 0xff));
+            }
+            if (has_token) {
+                out.insert(out.end(), output.tokenId.begin(),
+                           output.tokenId.end());
+            }
+            if constexpr (requires { output.stateRoot; }) {
+                if (flags & 0x04) {
+                    out.insert(out.end(), output.stateRoot.begin(),
+                               output.stateRoot.end());
+                }
+            } else {
+                flags &= 0x03;
+                out[0] = flags;
+            }
+            out.push_back(static_cast<uint8_t>(output.vBranches.size()));
+            for (const auto &branch : output.vBranches) {
+                out.insert(out.end(), branch.begin(), branch.end());
+            }
+            if (is_burn) {
+                out.push_back(0);
+            } else if (!output.vPaths.empty()) {
+                out.push_back(static_cast<uint8_t>(output.vPaths.size()));
+                for (const auto &path : output.vPaths) {
+                    out.push_back(static_cast<uint8_t>(path.size()));
+                    out.insert(out.end(), path.begin(), path.end());
+                }
+            } else {
+                out.push_back(static_cast<uint8_t>(output.vBranches.size()));
+                for (size_t idx = 0; idx < output.vBranches.size(); ++idx) {
+                    out.push_back(1);
+                    out.push_back(static_cast<uint8_t>(idx));
+                }
+            }
+            return out;
         }
     }
     return Bytes(output.scriptPubKey.begin(), output.scriptPubKey.end());
@@ -160,7 +210,7 @@ template <typename TxInT> Bytes InputScript(const TxInT &input) {
     return Bytes(input.scriptSig.begin(), input.scriptSig.end());
 }
 
-/** Lotus mint inputs (flags 3) name a token and spend no coin. */
+/** Lotus V2 mint inputs (flags 3) spend no coin and are not indexed. */
 template <typename TxInT> bool IsMintInput(const TxInT &input) {
     if constexpr (requires { input.nFlags; }) {
         return input.nFlags == 3;
@@ -170,37 +220,27 @@ template <typename TxInT> bool IsMintInput(const TxInT &input) {
 
 /**
  * The state root of a Lotus V2 HAS_STATE output, or empty: the Rust
- * make_tx_proto's v2_state_root.
+ * make_tx_proto's v2_state_root, which decodes the indexed script as a
+ * canonical V2 output frame (or `0x6a || frame`, see
+ * decode_v2_output_script).
  */
 Bytes V2StateRoot(ByteView script) {
-    const std::optional<lotus_v2::Output> out =
-        lotus_v2::DecodeV2OutputScript(script);
+    std::optional<lotus_v2::Output> out = lotus_v2::Output::Decode(script);
+    if (!out && script.size() >= 44 && script[0] == 0x6a) {
+        out = lotus_v2::Output::Decode(script.subspan(1));
+    }
     if (!out || !out->HasState()) {
         return {};
     }
     return Bytes(out->state_root.b.begin(), out->state_root.b.end());
 }
 
-/** The token a Lotus V2 indexed output script carries, if any. */
-std::optional<Hash32> V2TokenId(ByteView script) {
-    const std::optional<lotus_v2::Output> out =
-        lotus_v2::DecodeV2OutputScript(script);
-    if (!out || !out->HasToken()) {
-        return std::nullopt;
-    }
-    return out->token_id;
-}
-
-/**
- * Fill the facts a Lotus V2 output's frame holds (state root, token) for a
- * transaction's own outputs.
- */
-void FillV2OutputFacts(Tx &tx) {
+/** Fill the V2 state roots of a transaction's own outputs. */
+void FillV2StateRoots(Tx &tx) {
     if (tx.version < 7) return;
     if constexpr (kV2Outputs<CTxOut>) {
         for (TxOutput &output : tx.outputs) {
             output.state_root = V2StateRoot(output.script);
-            output.token_id = V2TokenId(output.script);
         }
     }
 }
@@ -215,16 +255,12 @@ TxOutput ConvertOutput(const CTxOut &output) {
 Coin ConvertCoin(const ::Coin &coin) {
     const int32_t height =
         coin.GetHeight() == 0x7fff'ffff ? -1 : int32_t(coin.GetHeight());
-    Coin out{
+    return Coin{
         .output = ConvertOutput(coin.GetTxOut()),
         .height = height,
         .is_coinbase = coin.IsCoinBase(),
         .is_legacy = coin.IsLegacy(),
     };
-    if (!out.is_legacy) {
-        out.output.token_id = V2TokenId(out.output.script);
-    }
-    return out;
 }
 
 size_t GetFirstBlockTxOffset(const CBlock &block, size_t block_data_pos) {
@@ -238,21 +274,6 @@ size_t GetFirstUndoOffset(const CBlock &block, size_t block_undo_pos) {
     return block_undo_pos + GetSizeOfCompactSize(block.vtx.size() - 1);
 }
 
-/**
- * An input as the node has it, without its spent coin: every input of the
- * transaction, in the node's order, a mint input marked.
- */
-TxInput ConvertInput(const CTxIn &input) {
-    TxInput in;
-    in.prev_out.txid = ToHash(input.prevout.GetTxId());
-    in.prev_out.out_idx = input.prevout.GetN();
-    in.script = InputScript(input);
-    in.sequence = input.nSequence;
-    in.expired_spend = input.IsExpiredSpend();
-    in.is_mint = IsMintInput(input);
-    return in;
-}
-
 } // namespace
 
 Tx ConvertTx(bool is_coinbase, const CTransaction &tx,
@@ -262,11 +283,18 @@ Tx ConvertTx(bool is_coinbase, const CTransaction &tx,
     out.version = int32_t(tx.nVersion);
     out.inputs.reserve(tx.vin.size());
     for (size_t idx = 0; idx < tx.vin.size(); ++idx) {
-        TxInput in = ConvertInput(tx.vin[idx]);
-        if (in.is_mint) {
-            // A mint input spends no coin; the node's spent-coin record at
-            // its index is a placeholder (MintInputCoin), so none is set.
-        } else if (!is_coinbase) {
+        const CTxIn &input = tx.vin[idx];
+        if (!is_coinbase && IsMintInput(input)) {
+            // Like the Rust bridge; spent_coins stays indexed by vin index.
+            continue;
+        }
+        TxInput in;
+        in.prev_out.txid = ToHash(input.prevout.GetTxId());
+        in.prev_out.out_idx = input.prevout.GetN();
+        in.script = InputScript(input);
+        in.sequence = input.nSequence;
+        in.expired_spend = input.IsExpiredSpend();
+        if (!is_coinbase) {
             if (idx >= spent_coins.size()) {
                 throw std::runtime_error("Missing coin for input");
             }
@@ -281,19 +309,16 @@ Tx ConvertTx(bool is_coinbase, const CTransaction &tx,
     for (const CTxOut &output : tx.vout) {
         out.outputs.push_back(ConvertOutput(output));
     }
-    FillV2OutputFacts(out);
+    FillV2StateRoots(out);
     out.locktime = tx.nLockTime;
-    // The size of the transaction's own bytes.
-    out.wire_size = uint32_t(::GetSerializeSize(tx));
     if constexpr (kV2Outputs<CTxOut>) {
-        // Keep the node's bytes for /raw-tx of a mempool tx, which has no
-        // block file to load them from.
-        if (tx.nVersion == 7) {
-            DataStream wire{};
-            wire << tx;
-            const auto bytes = MakeUCharSpan(wire);
-            out.raw.assign(bytes.begin(), bytes.end());
-        }
+        // Lotus V2: the Rust Chronik reports the size of the legacy-shaped
+        // serialization of the converted tx (TxMut::ser_len over the
+        // native-frame output scripts and V2 input scripts), not that of the
+        // native V2 wire; keep its value.
+        out.wire_size = uint32_t(SerializeLegacyTx(out).size());
+    } else {
+        out.wire_size = uint32_t(::GetSerializeSize(tx));
     }
     return out;
 }
@@ -598,11 +623,21 @@ DecodedTx AbcHost::DecodeRawTx(std::span<const uint8_t> raw) const {
         if (node_tx) {
             const CTransaction ctx{std::move(*node_tx)};
             Tx tx = ConvertTx(/*is_coinbase=*/true, ctx, {});
-            // Coins unresolved: looked up when broadcast.
+            const bool is_coinbase = ctx.IsCoinBase();
             tx.inputs.clear();
             for (const CTxIn &input : ctx.vin) {
-                tx.inputs.push_back(ConvertInput(input));
+                if (!is_coinbase && IsMintInput(input)) {
+                    continue;
+                }
+                TxInput in;
+                in.prev_out.txid = ToHash(input.prevout.GetTxId());
+                in.prev_out.out_idx = input.prevout.GetN();
+                in.script = InputScript(input);
+                in.sequence = input.nSequence;
+                in.expired_spend = input.IsExpiredSpend();
+                tx.inputs.push_back(std::move(in));
             }
+            tx.wire_size = uint32_t(SerializeLegacyTx(tx).size());
             tx.raw = std::move(out.tx.raw);
             out.tx = std::move(tx);
             return out;
@@ -623,7 +658,7 @@ DecodedTx AbcHost::DecodeRawTx(std::span<const uint8_t> raw) const {
                                   CScript(o.script.begin(), o.script.end()));
         }
         out.tx.txid = ToHash(CTransaction(mtx).GetId());
-        FillV2OutputFacts(out.tx);
+        FillV2StateRoots(out.tx);
     } else {
         // The txid is that of the decoded fields.
         const Bytes ser = SerializeLegacyTx(out.tx);
@@ -642,10 +677,6 @@ SpentCoinLookup AbcHost::LookupSpentCoins(Tx &tx) const {
         m_node.chainman->GetChainstateForIndexing().CoinsTip();
     CCoinsViewMemPool coin_view(&coins_cache, *m_node.mempool);
     for (TxInput &input : tx.inputs) {
-        if (input.is_mint) {
-            // Names a token, not a coin.
-            continue;
-        }
         const COutPoint outpoint(::TxId(FromHash(input.prev_out.txid)),
                                  input.prev_out.out_idx);
         // Remember if coin was already cached
@@ -702,20 +733,10 @@ BroadcastResult AbcHost::Broadcast(std::span<const uint8_t> raw,
         }
         result.ok = true;
         result.txid = ToHash(tx_ref->GetId());
-    } catch (const V2StateCacheError &failure) {
-        // The node's own tree store failed: not the transaction's fault.
-        result.error = failure.what();
-        StopOnTreeStore(failure);
     } catch (const std::exception &e) {
         result.error = e.what();
     }
     return result;
-}
-
-void AbcHost::StopOnTreeStore(const V2StateCacheError &failure) const {
-    if (m_node.notifications) {
-        StopOnTreeStoreFailure(*m_node.notifications, failure);
-    }
 }
 
 int64_t AbcHost::CalcMaxFee(size_t tx_size) const {
@@ -753,20 +774,13 @@ std::optional<IndexedFeeRate> AbcHost::GetIndexedFeeRate() const {
         return std::nullopt;
     }
     try {
-        // One tip under one lock: the rate, its height and its block id all
-        // belong to the same block.
         LOCK(cs_main);
-        const CBlockIndex *tip = m_node.chainman->ActiveTip();
-        const V2IndexedFeeRate rate = GetV2IndexedFeeRate(tip);
-        IndexedFeeRate out{
+        const V2IndexedFeeRate rate =
+            GetV2IndexedFeeRate(m_node.chainman->ActiveTip());
+        return IndexedFeeRate{
             rate.atoms_per_kcu, uint64_t(rate.height),
             rate.floor_atoms_per_kcu, rate.dust_limit_atoms,
             lotus::v2::MonetaryInteger(rate.rent.per_block).str()};
-        std::copy_n(tip->GetBlockHash().begin(), 32, out.block_id.begin());
-        return out;
-    } catch (const V2StateCacheError &failure) {
-        StopOnTreeStore(failure);
-        return std::nullopt;
     } catch (const std::runtime_error &) {
         // The tip cannot be priced: report no rate.
         return std::nullopt;
@@ -833,13 +847,6 @@ AbcHost::CoinExpiryHeights(std::span<const OutPoint> outpoints) const {
     return result;
 }
 
-std::optional<Hash32> AbcHost::CoinTokenId(ByteView script) const {
-    if constexpr (kV2Outputs<CTxOut>) {
-        return V2TokenId(script);
-    }
-    return std::nullopt;
-}
-
 std::optional<bool>
 AbcHost::IsFinalizedPreConsensus(const TxId &txid) const {
     if (!m_node.mempool) {
@@ -849,46 +856,6 @@ AbcHost::IsFinalizedPreConsensus(const TxId &txid) const {
     return WITH_LOCK(m_node.mempool->cs,
                      return m_node.mempool->isAvalancheFinalizedPreConsensus(
                          ::TxId{FromHash(txid)}));
-}
-
-std::vector<bool> AbcHost::AreFrozen(const std::vector<TxId> &txids) const {
-    std::vector<bool> frozen(txids.size(), false);
-    if (!m_node.mempool || txids.empty()) {
-        return frozen;
-    }
-    ::BlockHash tip;
-    {
-        LOCK(cs_main);
-        const CBlockIndex *index = m_node.chainman->ActiveTip();
-        if (!index) {
-            return frozen;
-        }
-        tip = index->GetBlockHash();
-    }
-    // The newest complete frozen layer on the tip, the one the block
-    // rebuilder reads: null without Snowstorm, while it is off for the tip,
-    // and before the first freeze on it. Layers are immutable once
-    // published, so the walk needs no lock.
-    std::shared_ptr<const TemplateLayer> layer =
-        WITH_LOCK(m_node.mempool->cs,
-                  return m_node.mempool->Policy().LatestFrozenOverlay(tip));
-    std::map<TxId, std::vector<size_t>> wanted;
-    for (size_t i = 0; i < txids.size(); ++i) {
-        wanted[txids[i]].push_back(i);
-    }
-    for (; layer && !wanted.empty(); layer = layer->prev) {
-        for (const CTransactionRef &tx : layer->batch) {
-            const auto it = wanted.find(ToHash(tx->GetId()));
-            if (it == wanted.end()) {
-                continue;
-            }
-            for (const size_t i : it->second) {
-                frozen[i] = true;
-            }
-            wanted.erase(it);
-        }
-    }
-    return frozen;
 }
 
 void AbcHost::SyncWithIndexer() const {

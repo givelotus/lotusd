@@ -23,7 +23,6 @@
 //    the node's ScriptCompression, which is what the bridge exposed.
 
 #include <hosts/abc/abc_host.h>
-#include <hosts/abc/abc_subscriber.h>
 #include <hosts/abc/abc_v2.h>
 
 #include <chronik/native/codec/script_compress.h>
@@ -43,7 +42,6 @@
 #include <compressor.h>
 #include <consensus/tx_verify.h>
 #include <consensus/validation.h>
-#include <kernel/mempool_policy.h>
 #include <crypto/sha256.h>
 #include <feerate.h>
 #include <lotus_v2/output.h>
@@ -142,8 +140,15 @@ template <typename TxOutT> cn::Bytes ExpectedScript(const TxOutT &output) {
     return cn::Bytes(output.scriptPubKey.begin(), output.scriptPubKey.end());
 }
 
-/** Expected Tx::wire_size: the size of the node's bytes of the tx. */
-uint32_t ExpectedWireSize(const CTransaction &tx, const cn::Tx &) {
+/**
+ * Expected Tx::wire_size: the node's serialization size, except on V2 where
+ * the adapter keeps the Rust Chronik's size of the legacy-shaped
+ * serialization of the converted tx.
+ */
+uint32_t ExpectedWireSize(const CTransaction &tx, const cn::Tx &expected) {
+    if constexpr (kV2Outputs) {
+        return uint32_t(cn::SerializeLegacyTx(expected).size());
+    }
     return uint32_t(::GetSerializeSize(tx));
 }
 
@@ -278,54 +283,6 @@ void CheckRuntimeError(F &&f, const std::string &expected) {
 } // namespace
 
 BOOST_AUTO_TEST_SUITE(chronik_native_abc_tests)
-
-// A freeze extends the frozen chain: its new layers are the frozen txs. A
-// replaced chain (a new tip) is compared member by member: a tx in both
-// (carried across) has no event, one only in the old chain left the state.
-BOOST_AUTO_TEST_CASE(test_diff_frozen) {
-    const auto tx = [](uint32_t n) {
-        CMutableTransaction mtx;
-        mtx.nLockTime = n;
-        return MakeTransactionRef(mtx);
-    };
-    const auto id = [](const CTransactionRef &t) {
-        cn::TxId txid;
-        std::memcpy(txid.b.data(), t->GetId().begin(), 32);
-        return txid;
-    };
-    const auto layer = [](std::shared_ptr<const TemplateLayer> prev,
-                          std::vector<CTransactionRef> batch) {
-        auto l = std::make_shared<TemplateLayer>();
-        l->prev = std::move(prev);
-        l->batch = std::move(batch);
-        return std::shared_ptr<const TemplateLayer>(std::move(l));
-    };
-    const auto a = tx(1), b = tx(2), c = tx(3), d = tx(4);
-    const auto l1 = layer(nullptr, {a});
-    const auto l2 = layer(l1, {b, c});
-
-    auto change = cn::abc::DiffFrozen(nullptr, l1);
-    BOOST_CHECK(change.frozen == std::vector<cn::TxId>{id(a)});
-    BOOST_CHECK(change.unfrozen.empty());
-    change = cn::abc::DiffFrozen(l1, l2);
-    BOOST_CHECK((change.frozen == std::vector<cn::TxId>{id(b), id(c)}));
-    BOOST_CHECK(change.unfrozen.empty());
-
-    // A tip wipes everything: all three leave.
-    change = cn::abc::DiffFrozen(l2, nullptr);
-    BOOST_CHECK(change.frozen.empty());
-    std::vector<cn::TxId> all{id(a), id(b), id(c)};
-    std::sort(all.begin(), all.end());
-    BOOST_CHECK(change.unfrozen == all);
-
-    // A tip keeps c in a new chain and freezes d: only a and b leave.
-    const auto carried = layer(layer(nullptr, {c}), {d});
-    change = cn::abc::DiffFrozen(l2, carried);
-    BOOST_CHECK(change.frozen == std::vector<cn::TxId>{id(d)});
-    std::vector<cn::TxId> left{id(a), id(b)};
-    std::sort(left.begin(), left.end());
-    BOOST_CHECK(change.unfrozen == left);
-}
 
 // ---- bridgeprimitives_tests ----
 
@@ -1328,7 +1285,7 @@ BOOST_FIXTURE_TEST_CASE(test_fee_consumers_agree, LaunchChain100Setup) {
     {
         cn::abc::AbcV2ServiceExtension ext(m_node, host);
         cn::Router router;
-        ext.RegisterRoutes(router, /*indexer=*/nullptr);
+        ext.RegisterRoutes(router);
         ext.Open(m_path_root / "indexes", /*wipe=*/false);
         ext.Resync();
         cn::HttpRequest request;
@@ -1666,8 +1623,8 @@ BOOST_FIXTURE_TEST_CASE(test_decode_raw_tx, TestChain100Setup) {
 
     CMutableTransaction mtx;
     mtx.nVersion = 2;
-    mtx.vin = {CTxIn(COutPoint(TxId(uint256S("efcdab8967452301efcdab8967452301"
-                                             "efcdab8967452301efcdab8967452301")),
+    mtx.vin = {CTxIn(COutPoint(TxId(uint256S("0123456789abcdef0123456789abcdef"
+                                             "0123456789abcdef0123456789abcdef")),
                                7),
                      CScript() << OP_1 << OP_2, 0x12345678)};
     mtx.vout = {CTxOut(1234 * SATOSHI, CScript() << OP_3),
@@ -1884,8 +1841,8 @@ BOOST_AUTO_TEST_CASE(test_v2_native_output_frames) {
     BOOST_CHECK(legacyFrame(empty).script.empty());
 }
 
-// V2 inputs show their coinbase data or first branch witness script; a mint
-// input keeps its place, marked, with no coin. Legacy inputs show their
+// V2 inputs show their coinbase data or first branch witness script; mint
+// inputs spend no coin and are not indexed. Legacy inputs show their
 // scriptSig.
 BOOST_AUTO_TEST_CASE(test_v2_input_scripts_and_mints) {
     CMutableTransaction coinbase;
@@ -1918,48 +1875,23 @@ BOOST_AUTO_TEST_CASE(test_v2_input_scripts_and_mints) {
     opTwo.script = {0x52};
     tx.vin[2].nFlags = 1;
     tx.vin[2].vWitnesses = {opTwo};
-    // Output 1 carries the minted token: its value is a token quantity.
-    lotus::v2::Output token = V0LeafV2Output(1000 * SATOSHI, CScript() << OP_1);
-    token.flags |= 1;
-    token.token_id.fill(0x02);
-    tx.vout = {V0LeafOutput(SATOSHI, CScript() << OP_1),
-               CTxOut::FromV2Output(token)};
-    // The node's spent coins hold a placeholder at the mint input's index
-    // (MintInputCoin): a zero-value, empty-script coin. Input 2 spends a
-    // token coin.
+    tx.vout = {V0LeafOutput(SATOSHI, CScript() << OP_1)};
     const std::vector<::Coin> coins = {
         ::Coin(CTxOut(10 * SATOSHI, CScript() << OP_3), 5, false),
-        ::Coin(CTxOut(Amount::zero(), CScript()), 1, false),
-        ::Coin(CTxOut::FromV2Output(token), 6, true),
+        ::Coin(),
+        ::Coin(CTxOut(20 * SATOSHI, CScript() << OP_4), 6, true),
     };
     const cn::Tx out =
         cn::abc::ConvertTx(/*is_coinbase=*/false, CTransaction(tx), coins);
-    BOOST_REQUIRE_EQUAL(out.inputs.size(), 3u);
+    BOOST_REQUIRE_EQUAL(out.inputs.size(), 2u);
     BOOST_CHECK_EQUAL(HexStr(out.inputs[0].script), "ac51");
     BOOST_CHECK_EQUAL(out.inputs[0].prev_out.out_idx, 0u);
     BOOST_CHECK_EQUAL(out.inputs[0].coin->output.sats, 10);
-    BOOST_CHECK(!out.inputs[0].is_mint);
-    // The mint input: as the node has it, no coin.
-    BOOST_CHECK(out.inputs[1].is_mint);
-    BOOST_CHECK(!out.inputs[1].coin);
-    BOOST_CHECK(out.inputs[1].prev_out.txid == ToHash(uint256S("02")));
-    BOOST_CHECK_EQUAL(out.inputs[1].prev_out.out_idx, 0u);
-    BOOST_CHECK_EQUAL(HexStr(out.inputs[1].script), HexStr(mintWitness.script));
-    BOOST_CHECK_EQUAL(out.inputs[1].sequence, tx.vin[1].nSequence);
-    BOOST_CHECK_EQUAL(HexStr(out.inputs[2].script), "52");
-    BOOST_CHECK_EQUAL(out.inputs[2].prev_out.out_idx, 2u);
-    // The token is read from the output frame, for an output and a coin.
-    cn::Hash32 token_id;
-    token_id.b.fill(0x02);
-    BOOST_CHECK_EQUAL(out.inputs[2].coin->output.sats, 1000);
-    BOOST_CHECK(out.inputs[2].coin->output.token_id == token_id);
-    BOOST_CHECK(!out.inputs[0].coin->output.token_id);
-    BOOST_REQUIRE_EQUAL(out.outputs.size(), 2u);
-    BOOST_CHECK(!out.outputs[0].token_id);
-    BOOST_CHECK(out.outputs[1].token_id == token_id);
-    BOOST_CHECK_EQUAL(cn::NativeSats(out.outputs[1]), 0);
-    BOOST_CHECK(out.inputs[2].coin->is_coinbase);
-    BOOST_CHECK(!out.inputs[2].is_mint);
+    // The mint input is skipped; spent coins stay indexed by vin index.
+    BOOST_CHECK_EQUAL(HexStr(out.inputs[1].script), "52");
+    BOOST_CHECK_EQUAL(out.inputs[1].prev_out.out_idx, 2u);
+    BOOST_CHECK_EQUAL(out.inputs[1].coin->output.sats, 20);
+    BOOST_CHECK(out.inputs[1].coin->is_coinbase);
 
     // A legacy transaction's input shows its scriptSig.
     CMutableTransaction legacy;

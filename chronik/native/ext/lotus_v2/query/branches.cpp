@@ -79,27 +79,6 @@ bool BranchFilter::Matches(const Output &output) const {
                        });
 }
 
-std::vector<uint8_t>
-BranchFilter::MatchingPositions(const Output &output) const {
-    std::vector<uint8_t> matching;
-    for (size_t i = 0; i < output.branches.size(); ++i) {
-        const Hash32 &r = output.branches[i];
-        const bool any = std::find(any_branch.begin(), any_branch.end(), r) !=
-                         any_branch.end();
-        const bool pos =
-            std::any_of(positions.begin(), positions.end(),
-                        [&](const PositionClause &c) {
-                            return c.position == i &&
-                                   std::find(c.roots.begin(), c.roots.end(),
-                                             r) != c.roots.end();
-                        });
-        if (any || pos) {
-            matching.push_back(uint8_t(i));
-        }
-    }
-    return matching;
-}
-
 Hash32 BranchFilter::Digest(QueryKind kind, const Limits &limits,
                             const Sha256Fn &sha256) const {
     const BranchFilter f = Canonicalize(limits);
@@ -212,8 +191,25 @@ Page Query(const PostingSource &source, const BranchFilter &filter_in,
             kind.utxos ? !record->output.IsBurn() && !record->spend
                        : kind.include_burn || !record->output.IsBurn();
         if (eligible && filter.Matches(record->output)) {
-            std::vector<uint8_t> matching_positions =
-                filter.MatchingPositions(record->output);
+            std::vector<uint8_t> matching_positions;
+            const auto &branches = record->output.branches;
+            for (size_t i = 0; i < branches.size(); ++i) {
+                const Hash32 &r = branches[i];
+                const bool any =
+                    std::find(filter.any_branch.begin(),
+                              filter.any_branch.end(),
+                              r) != filter.any_branch.end();
+                const bool pos = std::any_of(
+                    filter.positions.begin(), filter.positions.end(),
+                    [&](const PositionClause &c) {
+                        return c.position == i &&
+                               std::find(c.roots.begin(), c.roots.end(), r) !=
+                                   c.roots.end();
+                    });
+                if (any || pos) {
+                    matching_positions.push_back(uint8_t(i));
+                }
+            }
             const auto wire = record->output.Encode();
             if (!wire) {
                 throw QueryError::Source("invalid output");

@@ -77,15 +77,11 @@ const std::unordered_map<std::string_view, StreamClass> &MessageClasses() {
         {"merklixbuck", StreamClass::TX_ANNOUNCE},
         {"sendinvshort", StreamClass::TX_ANNOUNCE},
         {"invshort", StreamClass::TX_ANNOUNCE},
-        {"snowstorm", StreamClass::TX_ANNOUNCE},
-        {"ssstate", StreamClass::TX_ANNOUNCE},
         {"mempool", StreamClass::TX_ANNOUNCE},
         // Transaction bodies.
         {"tx", StreamClass::TX_BODY},
         {"getshorttx", StreamClass::TX_BODY},
         {"shorttx", StreamClass::TX_BODY},
-        {"ssgetbody", StreamClass::TX_BODY},
-        {"ssbody", StreamClass::TX_BODY},
         // Blocks, headers, filters and chain state.
         {"getblocks", StreamClass::BLOCK},
         {"getheaders", StreamClass::BLOCK},
@@ -100,8 +96,6 @@ const std::unordered_map<std::string_view, StreamClass> &MessageClasses() {
         {"sealedblock", StreamClass::BLOCK},
         {"getblockundo", StreamClass::BLOCK},
         {"blockundo", StreamClass::BLOCK},
-        // Network-size claims name a block: after it, on its stream.
-        {"netsize", StreamClass::BLOCK},
         {"getutxoroots", StreamClass::BLOCK},
         {"utxoroots", StreamClass::BLOCK},
         {"getutxoshard", StreamClass::BLOCK},

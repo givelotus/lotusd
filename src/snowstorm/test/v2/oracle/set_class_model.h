@@ -8,6 +8,7 @@
 #pragma once
 #include "constraint_model.h"
 #include "cut_model.h"
+#include "vote_model.h"
 #include <functional>
 #include <map>
 #include <optional>
@@ -78,14 +79,21 @@ struct FreezeEffect {
     CutEffect cut;
 };
 
+/** §6.11 (v5.29, v5.30): one yield's plan, from the latest ordinary catch-up round's support. */
+struct YieldPlan {
+    IdSet candidates;              ///< Supported and eligible.
+    IdSet ready;                   ///< Candidates with a body in W_y.
+    IdSet followers;               ///< Supported descendants taken IN.
+    std::set<Key> yield_working;   ///< W_y.
+    std::set<Key> rivals;          ///< Direct rivals of ready candidates' bodies, taken OUT.
+};
 class Model;
 /** The one replaceable idle seam. */
 enum class IdleEvent : u8 {
     discovery_open_body,      ///< Row 2 while W is empty.
     discovery_dormant,        ///< Row 5 while W is empty.
     discovery_new,            ///< Row 8 while W is empty.
-    admission_current_target, ///< §7.4 item 2: a record targeting this epoch, W empty.
-    return_step,              ///< §5.4: before selection on every performed cut (v5.32, restored from v5.27).
+    return_step,              ///< §5.4: before selection on every performed cut. From v5.28 it keeps everything.
 };
 struct IdleArgs {
     u64 id{};
@@ -106,6 +114,7 @@ public:
         u32 contested_bound{30}; ///< §8.5's default from K=26 up. This model has no K, so a caller at lower K sets it.
         u64 contested_min_time{2000000}; ///< §8.5's default. Zero turns it off.
         u64 max_mark_records{UINT64_MAX}; ///< §12: max_indexed_inputs.
+        u64 max_final_out_markers{UINT64_MAX}; ///< §12: P.
     };
     explicit Model(Config config, IdleBehaviour idle = default_idle_behaviour);
 
@@ -138,7 +147,8 @@ public:
 
     // Evidence, supplied by vote_model or a test script.
     Item *item(u64 id);
-    /** §8.4: FINAL-out: bodies retire, or a Pending item and record end. */
+    /** §8.4: FINAL-out: bodies retire, or a Pending item's record ends and its item stays as a
+     * FINAL-out marker (v5.28). */
     void final_out(u64 id);
     void final_in(u64 id);
     /** §7.5: at round end: a retry if one is due, else nullopt. */
@@ -175,6 +185,19 @@ public:
     void set_suspended(bool value) { suspended_ = value; }
     const std::map<u64, Item> &items() const { return items_; }
     u64 idle_disclosures() const { return idle_disclosures_; }
+    /** §8.4 v5.28: IDs held as FINAL-out markers, and markers refused at the cap. */
+    const IdSet &final_out_markers() const { return markers_; }
+    /** §6.11: IDs that can be candidates: FINAL-out here this epoch (retired or a marker), or an
+     * in-rival of a live FINAL-in body (v5.30). */
+    IdSet yield_eligible() const;
+    /** §6.11: candidates, followers, rivals and W_y for `supported`, the IDs at least `a` decoded
+     * replies of the latest ordinary catch-up round listed. Nothing changes. */
+    YieldPlan plan_yield(const IdSet &supported) const;
+    /** §6.11: the yield at a qualifying run's round end: drops FINAL-out, markers and FINAL-in
+     * rivals' FINAL-in, applies the counter rules and activates candidates' and followers' bodies. */
+    void apply_yield(const YieldPlan &plan);
+    const std::map<u64, vote::yield::Direction> &yield_directions() const { return yield_directions_; }
+    u64 final_out_markers_refused() const { return final_out_markers_refused_; }
     bool dependency_closed() const;
     bool veto() const;
 
@@ -193,11 +216,6 @@ private:
     bool id_retired(u64 id) const;
     void register_donor(Record &record, u64 donor);
     constraint::Result evaluate() const;
-    constraint::Standing standing() const;
-    std::map<Key, Class> classes() const;
-    void arrivals_since(const std::map<Key, Class> &before);
-    void apply_stored_out(const std::vector<Key> &displaced);
-    Discovery discover_id(u64 id, u64 donor, bool over_quota);
     std::vector<Body> tracked_not_frozen() const;
     std::vector<Body> live_final_in() const;
     std::vector<Body> all_tracked() const;
@@ -209,8 +227,6 @@ private:
     std::map<u64, Record> records_;
     IdSet probation_, rejected_, local_rejected_, hold_backoff_;
     constraint::MarkStore marks_;
-    /** v5.41 §8.5: incumbency, moved only at arrivals and round ends. */
-    mutable constraint::Incumbents incumbents_;
     std::set<std::pair<u64, u64>> unavailable_;
     std::set<std::pair<u64, u64>> donor_backoff_;
     std::vector<std::vector<Key>> batches_;
@@ -219,5 +235,10 @@ private:
     bool resync_pending_{};
     bool suspended_{};
     u64 idle_disclosures_{};
+    IdSet markers_;
+    std::map<u64, Item> final_out_items_;  ///< Kept FINAL-out items of retired IDs and markers.
+    std::map<u64, vote::yield::Direction> yield_directions_;
+    u64 yield_cap(u64 id) const;
+    u64 final_out_markers_refused_{};
 };
 } // namespace snowstorm_v2_oracle::set_class

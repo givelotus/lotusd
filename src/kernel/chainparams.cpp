@@ -201,7 +201,7 @@ public:
         consensus.BIP65Height = 0;
         consensus.BIP66Height = 0;
         consensus.CSVHeight = 0;
-        consensus.powLimit = Uint256FromNumericHex(
+        consensus.powLimit = uint256S(
             "00000000ffffffffffffffffffffffffffffffffffffffffffffffffffffffff");
         // two weeks
         consensus.nPowTargetTimespan = 14 * 24 * 60 * 60;
@@ -223,8 +223,6 @@ public:
         consensus.avalancheStakeMaturity = 5040;
         consensus.avalancheMinQuorumStake = int64_t{62'500'000'000} * COIN;
         consensus.avalancheMinQuorumSupplyPermille = 10;
-        // A quorum needs 8 connected avalanche nodes.
-        consensus.avalancheMinQuorumNodes = 8;
         SetDefaultFundPayee(consensus,
                             KeyHashPayee(Hash32FromHex(FUND_KEY_HASH)));
 
@@ -256,7 +254,6 @@ public:
             ChainParamsConstants::MAINNET_ASSUMED_BLOCKCHAIN_SIZE;
         m_assumed_chain_state_size =
             ChainParamsConstants::MAINNET_ASSUMED_CHAINSTATE_SIZE;
-        m_snowstorm_sample_size = 37;
 
         m_v2_chain_id = V2_MAINNET_CHAIN_ID;
         m_monetary_network = lotus::v2::MonetaryNetwork::Mainnet;
@@ -319,7 +316,7 @@ public:
         consensus.BIP65Height = 0;
         consensus.BIP66Height = 0;
         consensus.CSVHeight = 0;
-        consensus.powLimit = Uint256FromNumericHex(
+        consensus.powLimit = uint256S(
             "00007fffffffffffffffffffffffffffffffffffffffffffffffffffffffffff");
         // two weeks
         consensus.nPowTargetTimespan = 14 * 24 * 60 * 60;
@@ -342,9 +339,6 @@ public:
         consensus.avalancheStakeMaturity = 5040;
         consensus.avalancheMinQuorumStake = int64_t{62'500'000'000} * COIN;
         consensus.avalancheMinQuorumSupplyPermille = 10;
-        // A quorum needs 15 connected avalanche nodes, where mainnet needs
-        // 8.
-        consensus.avalancheMinQuorumNodes = 15;
         SetDefaultFundPayee(consensus,
                             KeyHashPayee(Hash32FromHex(FUND_KEY_HASH)));
 
@@ -371,8 +365,6 @@ public:
             ChainParamsConstants::TESTNET_ASSUMED_BLOCKCHAIN_SIZE;
         m_assumed_chain_state_size =
             ChainParamsConstants::TESTNET_ASSUMED_CHAINSTATE_SIZE;
-        // The reset testnet has about 15 nodes.
-        m_snowstorm_sample_size = 15;
 
         m_v2_chain_id = V2_TESTNET_CHAIN_ID;
         m_monetary_network = lotus::v2::MonetaryNetwork::Testnet;
@@ -389,13 +381,9 @@ public:
         }
         CheckGenesisTargetIsTheWorkAnchor(genesis, m_monetary_network);
 
+        // Lotus V2 testnet has no DNS seeders or fixed seeds yet.
         vFixedSeeds.clear();
         vSeeds.clear();
-        // The testnet's public node, a first peer for a node that knows none.
-        // It is not a seeder: finding no seeder records under the name,
-        // ThreadDNSAddressSeed connects to the name itself to fetch addresses,
-        // and address gossip gives the rest.
-        vSeeds.emplace_back("testnet.lotus.net");
 
         base58Prefixes[PUBKEY_ADDRESS] = std::vector<uint8_t>(1, 111);
         base58Prefixes[SCRIPT_ADDRESS] = std::vector<uint8_t>(1, 196);
@@ -431,7 +419,7 @@ public:
         consensus.BIP65Height = 0;
         consensus.BIP66Height = 0;
         consensus.CSVHeight = 0;
-        consensus.powLimit = Uint256FromNumericHex(
+        consensus.powLimit = uint256S(
             "7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff");
         // two weeks
         consensus.nPowTargetTimespan = 14 * 24 * 60 * 60;
@@ -460,14 +448,13 @@ public:
         consensus.avalancheStakeMaturity = 2016;
         consensus.avalancheMinQuorumStake = 10'000 * COIN;
         consensus.avalancheMinQuorumSupplyPermille = 1;
-        consensus.avalancheMinQuorumNodes = 8;
         SetDefaultFundPayee(
             consensus,
             KeyHashPayee(lotus::v2::NativeKeyHash(std::span<const uint8_t, 32>(
                 Hash32FromHex(REGTEST_FUND_KEY)))));
 
         // The best chain should have at least this much work.
-        consensus.nMinimumChainWork = Uint256FromNumericHex("0x00");
+        consensus.nMinimumChainWork = uint256S("0x00");
 
         // By default assume that the signatures in ancestors of this block are
         // valid.
@@ -485,7 +472,6 @@ public:
         nPruneAfterHeight = opts.fastprune ? 100 : 1000;
         m_assumed_blockchain_size = 0;
         m_assumed_chain_state_size = 0;
-        m_snowstorm_sample_size = 37;
 
         if (opts.regtest_block_size_floor) {
             consensus.blockSizeLimit.floor = *opts.regtest_block_size_floor;
@@ -522,20 +508,20 @@ public:
         m_assumeutxo_data = {
             {.height = 110,
              .hash_serialized =
-                 AssumeutxoHash{uint256S("0x11193ef556ada5d5b48998cd9ac97327f083199424657daaaf473092b6451849")},
+                 AssumeutxoHash{uint256S("0xf2725ff7c61b36b098199f9646e22fa3e7885f73609fcf640c89cba2a208774f")},
              .m_chain_tx_count = 111,
              .blockhash =
-                 BlockHash{uint256S("0x8ef4f64ed1116550b630f35d1136ffa6864d52f1573dbe50c4e0212bd9a5535a")},
+                 BlockHash{uint256S("0x1faed04c8bcf307db66810f13af7d9f870e0adc2b7f04586e773055493c5e4e1")},
              .native_monetary_state = RegtestMonetaryStateAt(110)},
             {// For use by test/functional/feature_assumeutxo.py
              .height = 299,
              .hash_serialized =
-                 AssumeutxoHash{uint256S("0xdbd4c8038085bec01d6f892161a32a8dec8d"
-                                         "bc7a0c0db75e265af1bd52111eec")},
+                 AssumeutxoHash{uint256S("0x650fed6ad70e9ad82193236b41a6dd5ac5c1"
+                                         "a4c66e29795437eba5b002112efe")},
              .m_chain_tx_count = 334,
              .blockhash =
-                 BlockHash{uint256S("0xcca3c548ff462d7db7f7a224ff30df62dabd"
-                                    "d0fead363823759c96f65aec9d0a")},
+                 BlockHash{uint256S("0x106d5e73ab34e582e4c839d7e494c8ff7ceb"
+                                    "99be0331b3a598407a3bfd5133d2")},
              .native_monetary_state = RegtestMonetaryStateAt(299)},
         };
 

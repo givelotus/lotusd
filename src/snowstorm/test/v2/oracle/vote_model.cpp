@@ -56,9 +56,23 @@ void ItemState::clear_run() {
     run_score = 0;
 }
 Thresholds thresholds(u32 k, u32 a) {
-    return {a + 1, k / 2 + 1, std::max(a, (5 * k + 5) / 6)};
+    return {k <= 8 ? a : a + 1, k / 2 + 1, std::max(a, (5 * k + 5) / 6)};
+}
+u32 default_contested_bound(u32 k, const RunLaw &root) {
+    const auto rounds_at = [&](u32 y) -> std::optional<u64> {
+        if (y < root.a) return std::nullopt;
+        for (u64 r = 1; r <= root.run_max; ++r) {
+            if (root.qualifies(r, r * root.score(y))) return r;
+        }
+        return std::nullopt;
+    };
+    auto length = rounds_at(k - k / 5);
+    if (!length) length = rounds_at(k);
+    return length ? std::max<u32>(30, static_cast<u32>(*length) + 18) : 0;
 }
 void ItemState::update_counters(u32 k, u32 yes, u32 no, u32 a, RoundContext context) {
+    // §8.2 D19: the skip leaves what an ignored round leaves, and only where neither side reached a.
+    if (context.coin_skips && yes < a && no < a) return;
     enum class Count { none, in, out } count = Count::none;
     if (context.in_conflict_set) {
         if (2 * u64{yes} > k) count = Count::in;
@@ -80,10 +94,8 @@ void ItemState::update_counters(u32 k, u32 yes, u32 no, u32 a, RoundContext cont
         if (count_in > count_out + cap) count_out = count_in - cap;
         if (count_out > count_in + cap) count_in = count_out - cap;
     }
-    // v5.41 §8.2, "Both.": "It moves only when a round increments a counter and that counter then exceeds the other". So a
-    // body stored OUT ahead of its counters by a replacement (§8.5) stays OUT until an IN increment makes count_in the larger.
-    if (count == Count::in && count_in > count_out) stored_in = true;
-    if (count == Count::out && count_out > count_in) stored_in = false;
+    if (count_in > count_out) stored_in = true;
+    else if (count_out > count_in) stored_in = false;
 }
 void ItemState::round(u32 k, u32 yes, u32 no, const RunLaw &law, RoundContext context) {
     if (final_side != Side::none) return; // §8.4: immutable, no further updates.
@@ -124,6 +136,30 @@ void RootRun::clear() {
     length = 0;
     score = 0;
 }
+void Latch::reset() {
+    k = 0;
+    relatch = false;
+}
+void Latch::idle_cut() { relatch = true; }
+bool Latch::at_round_start(u32 d) {
+    if (d < 7) return false; // §8.1: D<7 opens no round, so nothing latches.
+    if (k == 0) {
+        k = std::min(d, sample_size);
+        relatch = false;
+        return false;
+    }
+    if (relatch) {
+        // §8.1, v5.28: the kept runs were counted under the old K, so any change clears them.
+        relatch = false;
+        const u32 next = std::min(d, sample_size);
+        const bool changed = next != k;
+        k = next;
+        return changed;
+    }
+    if (d >= k) return false;
+    k = d;
+    return true;
+}
 std::int64_t normal_duration(std::vector<std::int64_t> estimates, u32 threshold, u32 factor, std::int64_t cap) {
     std::sort(estimates.begin(), estimates.end());
     const std::int64_t t = estimates.at(threshold - 1);
@@ -150,10 +186,46 @@ std::vector<std::int64_t> impute(const std::vector<std::optional<std::int64_t>> 
     return out;
 }
 std::int64_t next_round_start(std::int64_t start, std::int64_t duration, std::int64_t ended, bool any_observation,
-                              bool idle, std::int64_t idle_interval) {
+                              bool idle, std::int64_t idle_interval, std::int64_t catchup_interval) {
     std::int64_t at = ended;
     if (!any_observation) at = std::max(at, start + duration);
     if (idle) at = std::max(at, start + idle_interval);
+    if (catchup_interval != 0) at = std::max(at, start + catchup_interval);
     return at;
 }
+namespace yield {
+std::set<u64> candidates(const std::vector<std::set<u64>> &decoded_listings, u32 a, const std::set<u64> &eligible) {
+    std::map<u64, u32> support;
+    for (const auto &listing : decoded_listings) {
+        for (const auto id : listing) {
+            if (eligible.contains(id)) ++support[id];
+        }
+    }
+    std::set<u64> out;
+    for (const auto &[id, count] : support) {
+        if (count >= a) out.insert(id);
+    }
+    return out;
+}
+bool trial_round(bool in_catchup, bool live_root_run, bool yield_root_differs, bool previous_was_failed_trial) {
+    return in_catchup && !live_root_run && yield_root_differs && !previous_was_failed_trial;
+}
+void take_in(ItemState &item, u64 cap, bool keep_final_in) {
+    if (keep_final_in && item.final_side == Side::in) return;
+    item.final_side = Side::none; // Nonfinal first, since clear_run keeps a FINAL item's run.
+    item.stored_in = true;
+    item.count_in = item.count_out + cap;
+    item.clear_run();
+}
+void take_out(ItemState &item, u64 cap) {
+    item.final_side = Side::none;
+    item.stored_in = false;
+    item.count_out = item.count_in + cap;
+    item.clear_run();
+}
+bool Directions::allows(u64 id, Direction direction) const {
+    const auto it = moved.find(id);
+    return it == moved.end() || it->second == direction;
+}
+} // namespace yield
 } // namespace snowstorm_v2_oracle::vote

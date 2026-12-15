@@ -31,9 +31,7 @@ class PackageRelayTest(BitcoinTestFramework):
     setup_clean_chain = True
     num_nodes = 4
     noban_tx_relay = True
-    # Ordinary transaction relay: with Snowstorm on, a node relays through
-    # its own exchange instead, which this test does not cover.
-    extra_args = [["-acceptnonstdtxn=1", "-maxmempool=5", "-snowstorm=0"]] * num_nodes
+    extra_args = [["-acceptnonstdtxn=1", "-maxmempool=5"]] * num_nodes
     supports_cli = False
 
     def raise_network_minfee(self):

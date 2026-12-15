@@ -173,26 +173,22 @@ BOOST_AUTO_TEST_CASE(atomic_batch_capacity_accounts_for_parent_child_links) {
     auto options = m_node.mempool->m_opts;
     options.signals = nullptr;
     size_t measured_usage;
-    size_t next_tx_growth;
     {
         CTxMemPool measured(GetConfig(), options);
         LOCK2(cs_main, measured.cs);
         measured.addUnchecked(TestMemPoolEntryHelper().FromTx(parent));
-        const size_t next_tx_before{measured.mapNextTx.DynamicMemoryUsage()};
         measured.addUnchecked(TestMemPoolEntryHelper().FromTx(child));
         measured_usage = measured.DynamicMemoryUsage();
-        next_tx_growth = measured.mapNextTx.DynamicMemoryUsage() - next_tx_before;
     }
-    // CanFitRawTxBatch reserves NextTxMap::EntryUsageUpperBound() per input: the
-    // entry and one interior node. The outpoint salt is drawn per process, so in
-    // some runs a route shares more nibbles and the child's inputs add more nodes;
-    // then the estimate falls short by exactly those, and by nothing else.
-    const size_t reserved =
-        child.vin.size() * CTxMemPool::NextTxMap::EntryUsageUpperBound();
-    const size_t short_by = next_tx_growth > reserved ? next_tx_growth - reserved : 0;
     for (const bool exact_fit : {false, true}) {
-        options.max_size_bytes = exact_fit ? (measured_usage + reserved)
-                                           : (measured_usage - 1 - short_by);
+        // CanFitRawTxBatch reserves NextTxMap::EntryUsageUpperBound() per input
+        // so interior radix-tree allocations never exceed the configured cap.
+        const size_t headroom =
+            exact_fit
+                ? child.vin.size() * CTxMemPool::NextTxMap::EntryUsageUpperBound()
+                : 0;
+        options.max_size_bytes =
+            exact_fit ? (measured_usage + headroom) : (measured_usage - 1);
         CTxMemPool bounded(GetConfig(), options);
         LOCK2(cs_main, bounded.cs);
         bounded.addUnchecked(TestMemPoolEntryHelper().FromTx(parent));

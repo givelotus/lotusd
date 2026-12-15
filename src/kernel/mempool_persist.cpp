@@ -132,10 +132,6 @@ bool LoadMempool(CTxMemPool &pool, const fs::path &load_path,
                 }
             }
         }
-    } catch (const V2StateCacheError &) {
-        // Not the file: the node's own tree store. The thread that loads the
-        // mempool stops the node.
-        throw;
     } catch (const std::exception &e) {
         LogInfoEvent(
             BCLog::ALL, "mempool_file_deserialize_failed",

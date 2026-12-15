@@ -2,7 +2,6 @@
 // Distributed under the MIT software license; see COPYING.
 #include "constraint_model.h"
 #include <algorithm>
-#include <iterator>
 #include <stdexcept>
 
 namespace snowstorm_v2_oracle::constraint {
@@ -188,222 +187,6 @@ bool MarkStore::restart_bit(const Outpoint &outpoint) const {
     const auto found = records_.find(outpoint);
     return found != records_.end() && found->second.restarted;
 }
-namespace {
-/** The tracked bodies an event reads, by index: each with its item if active, its working stored preference, and
- * its direct conflicts, found once through an index by outpoint. */
-struct EventView {
-    const Standing &standing;
-    std::vector<const Body *> body;
-    std::vector<const Active *> item;          ///< Null when not active.
-    std::vector<char> stored_in, prefix_conflict, holds;
-    std::vector<std::vector<std::size_t>> conflicts, rivals;
-    std::map<Key, std::size_t> index;
-    /** Bodies of this event's batch that haven't arrived yet: "a batch moves the roles that the same admissions
-     * one at a time would". One newly tracked isn't anyone's rival yet, and one made active is still open: it
-     * isn't active, so it counts as stored OUT at margin 0, and isn't a live FINAL-in body. */
-    std::vector<char> not_yet, not_yet_active;
-    EventView(const Standing &s, const std::set<Key> &incumbents) : standing(s) {
-        for (const auto &a : s.active) {
-            body.push_back(&a.body);
-            item.push_back(&a);
-        }
-        for (const auto &b : s.outside) {
-            body.push_back(&b);
-            item.push_back(nullptr);
-        }
-        const std::size_t n = body.size();
-        stored_in.assign(n, 0);
-        holds.assign(n, 0);
-        not_yet.assign(n, 0);
-        not_yet_active.assign(n, 0);
-        prefix_conflict.assign(n, 0);
-        conflicts.assign(n, {});
-        rivals.assign(n, {});
-        std::map<Outpoint, std::vector<std::size_t>> spenders;
-        for (std::size_t i = 0; i < n; ++i) {
-            index[body[i]->key] = i;
-            if (item[i]) stored_in[i] = item[i]->stored_in || item[i]->finality == Final::in;
-            holds[i] = incumbents.contains(body[i]->key);
-            for (const auto &input : body[i]->inputs) {
-                auto &list = spenders[input];
-                if (list.empty() || list.back() != i) list.push_back(i);
-            }
-        }
-        std::set<Outpoint> frozen_spent;
-        for (const auto &f : s.prefix) frozen_spent.insert(f.inputs.begin(), f.inputs.end());
-        for (std::size_t i = 0; i < n; ++i) {
-            std::vector<std::size_t> &c = conflicts[i];
-            for (const auto &input : body[i]->inputs) {
-                if (frozen_spent.contains(input)) prefix_conflict[i] = 1;
-                for (const auto j : spenders.at(input)) {
-                    if (j != i) c.push_back(j);
-                }
-            }
-            std::sort(c.begin(), c.end());
-            c.erase(std::unique(c.begin(), c.end()), c.end());
-            // Rivals for the role: not twins of one short ID.
-            for (const auto j : c) {
-                if (body[j]->id != body[i]->id) rivals[i].push_back(j);
-            }
-        }
-    }
-    bool is_active(std::size_t i) const { return item[i] != nullptr && !not_yet_active[i]; }
-    bool final_in(std::size_t i) const { return is_active(i) && item[i]->finality == Final::in; }
-    /** v5.41 §8.5: "A body that isn't active counts as stored OUT and ranks at margin 0, whatever its ID's item holds". */
-    bool stored_out(std::size_t i) const { return !is_active(i) || !stored_in[i]; }
-    __int128 rank_margin(std::size_t i) const { return is_active(i) ? margin(*item[i]) : 0; }
-    /** "isn't held off (it conflicts with no body of O_{k-1} and no other live FINAL-in body)". */
-    bool held_off(std::size_t i) const {
-        if (prefix_conflict[i]) return true;
-        return std::any_of(conflicts[i].begin(), conflicts[i].end(), [&](std::size_t j) { return final_in(j); });
-    }
-    std::vector<std::size_t> held_rivals(std::size_t i) const {
-        std::vector<std::size_t> out;
-        for (const auto j : rivals[i]) {
-            if (!not_yet[j] && holds[j]) out.push_back(j);
-        }
-        return out;
-    }
-    void write(std::set<Key> &keys) const {
-        for (std::size_t i = 0; i < body.size(); ++i) {
-            if (holds[i]) keys.insert(body[i]->key);
-            else keys.erase(body[i]->key);
-        }
-    }
-};
-/** Event 2's displacement: `taker` takes the role from `held`. "A displaced body is stored OUT ..., unless it is
- * FINAL-out or the body taking the role is FINAL-in". */
-void take_role(EventView &view, std::size_t taker, const std::vector<std::size_t> &held, std::vector<Key> &stored_out) {
-    view.holds[taker] = 1;
-    for (const auto r : held) {
-        view.holds[r] = 0;
-        if (view.is_active(r) && !view.final_in(taker) && view.stored_in[r]) {
-            view.stored_in[r] = 0;
-            stored_out.push_back(view.body[r]->key);
-        }
-    }
-}
-/** Event 2's condition for `i`, made active, against its incumbent rivals `held`. */
-bool takes_on_arrival(const EventView &view, std::size_t i, const std::vector<std::size_t> &held) {
-    if (!view.is_active(i) || view.stored_out(i) || view.held_off(i)) return false;
-    return std::none_of(held.begin(), held.end(), [&](std::size_t r) { return view.final_in(r); });
-}
-} // namespace
-
-std::vector<Key> Incumbents::arrive(const Standing &standing, std::span<const Key> arrived, const std::set<Key> &made_active,
-                                    const std::set<Key> &newly_tracked) {
-    EventView view(standing, keys_);
-    std::vector<std::size_t> order;
-    for (const auto &key : arrived) {
-        if (const auto found = view.index.find(key); found != view.index.end()) order.push_back(found->second);
-    }
-    // "in the order the host admitted them, lower incarnation then lower TxKey".
-    std::sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) {
-        const u64 ia = view.body[a]->incarnation, ib = view.body[b]->incarnation;
-        return ia != ib ? ia < ib : view.body[a]->key < view.body[b]->key;
-    });
-    order.erase(std::unique(order.begin(), order.end()), order.end());
-    for (const auto i : order) {
-        if (newly_tracked.contains(view.body[i]->key)) view.not_yet[i] = 1;
-        if (made_active.contains(view.body[i]->key)) view.not_yet_active[i] = 1;
-    }
-    std::vector<Key> stored_out;
-    for (const auto i : order) {
-        view.not_yet[i] = 0;
-        view.not_yet_active[i] = 0;
-        const auto held = view.held_rivals(i);
-        // 1. "with no incumbent among the bodies it conflicts with directly, takes the role."
-        if (held.empty()) {
-            view.holds[i] = 1;
-            continue;
-        }
-        // 2. "A body made active that is stored IN, isn't held off ..., and whose incumbent rivals are none of them
-        // FINAL-in, takes the role from each of them." It "doesn't compare d_in".
-        if (made_active.contains(view.body[i]->key) && takes_on_arrival(view, i, held)) take_role(view, i, held, stored_out);
-    }
-    view.write(keys_);
-    return stored_out;
-}
-
-std::vector<Key> Incumbents::gained_outpoints(const Standing &standing, const Key &key, std::span<const Key> new_rivals) {
-    EventView view(standing, keys_);
-    const auto found = view.index.find(key);
-    if (found == view.index.end()) return {};
-    const std::size_t i = found->second;
-    // "A body that gains outpoints arrives again against the rivals they bring".
-    std::vector<std::size_t> held;
-    for (const auto &rival : new_rivals) {
-        const auto r = view.index.find(rival);
-        if (r != view.index.end() && view.holds[r->second] && Incumbents::rivals(*view.body[i], *view.body[r->second])) held.push_back(r->second);
-    }
-    std::vector<Key> stored_out;
-    if (held.empty()) {
-        // Event 1, where no rival it holds against holds the role.
-        if (view.held_rivals(i).empty()) view.holds[i] = 1;
-    } else if (takes_on_arrival(view, i, held)) {
-        take_role(view, i, held, stored_out);
-    } else {
-        // "If it holds the role and can't take it from them by event 2, it stops holding it."
-        view.holds[i] = 0;
-    }
-    view.write(keys_);
-    return stored_out;
-}
-
-std::vector<Key> Incumbents::round_end(const Standing &standing) {
-    EventView view(standing, keys_);
-    // "Members go by FINAL-in, then larger count_in - count_out, then lower incarnation, then lower TxKey, none
-    // of which a move changes".
-    std::vector<std::size_t> members;
-    for (std::size_t i = 0; i < standing.active.size(); ++i) members.push_back(i);
-    std::sort(members.begin(), members.end(), [&](std::size_t a, std::size_t b) {
-        if (view.final_in(a) != view.final_in(b)) return view.final_in(a);
-        if (view.rank_margin(a) != view.rank_margin(b)) return view.rank_margin(a) > view.rank_margin(b);
-        const u64 ia = view.body[a]->incarnation, ib = view.body[b]->incarnation;
-        return ia != ib ? ia < ib : view.body[a]->key < view.body[b]->key;
-    });
-    std::vector<std::size_t> position(view.body.size(), SIZE_MAX);
-    for (std::size_t p = 0; p < members.size(); ++p) position[members[p]] = p;
-    std::set<std::size_t> pending;
-    for (std::size_t p = 0; p < members.size(); ++p) pending.insert(p);
-    const auto put_back = [&](std::size_t i) {
-        for (const auto j : view.rivals[i]) {
-            if (position[j] != SIZE_MAX) pending.insert(position[j]);
-        }
-    };
-    std::vector<Key> stored_out;
-    u64 steps = 0;
-    while (!pending.empty()) {
-        if (++steps > 1000000) throw std::logic_error("§8.5 event 3 did not settle");
-        const std::size_t i = members[*pending.begin()];
-        pending.erase(pending.begin());
-        // "each active member stored IN that isn't held off"
-        if (view.holds[i] || view.stored_out(i) || view.held_off(i)) continue;
-        const auto held = view.held_rivals(i);
-        // "takes the role from its incumbent rivals where none of them is FINAL-in and each is stored OUT or has a
-        // smaller count_in - count_out, and takes it with no incumbent rival."
-        const bool takes = std::all_of(held.begin(), held.end(), [&](std::size_t r) {
-            return !view.final_in(r) && (view.stored_out(r) || view.rank_margin(r) < view.rank_margin(i));
-        });
-        if (!takes) continue;
-        take_role(view, i, held, stored_out);
-        put_back(i);
-        for (const auto r : held) put_back(r);
-    }
-    view.write(keys_);
-    return stored_out;
-}
-
-std::set<Key> Incumbents::reported(const Standing &standing) const {
-    // §10, v5.41: "whether it holds the role against a body it conflicts with directly that isn't frozen".
-    EventView view(standing, keys_);
-    std::set<Key> out;
-    for (std::size_t i = 0; i < view.body.size(); ++i) {
-        if (view.holds[i] && !view.rivals[i].empty()) out.insert(view.body[i]->key);
-    }
-    return out;
-}
-
 void MarkStore::reset() {
     records_.clear();
     ended_ = 0;
@@ -431,6 +214,9 @@ Result evaluate(std::span<const Active> active, std::span<const Body> prefix, st
             if (set.contains(key)) return &set;
         }
         return nullptr;
+    };
+    const auto set_has_retired = [&](const std::set<Key> &set) {
+        return std::any_of(set.begin(), set.end(), [&](const Key &key) { return context.retired.contains(key); });
     };
     const auto final_in = [](const Active &a) { return a.finality == Final::in; };
     // Both FINAL-in and directly conflicting: emit once, keep neither.
@@ -474,8 +260,8 @@ Result evaluate(std::span<const Active> active, std::span<const Body> prefix, st
             continue;
         }
         const auto *set = set_of(a.body.key);
-        // v5.41 §8.5: "A stored-OUT member is never a candidate, whatever its votes".
-        const bool candidate = a.stored_in || final_in(a);
+        // §8.5: stored-OUT members are candidates only in a set with no retired member.
+        const bool candidate = a.stored_in || final_in(a) || (set != nullptr && !set_has_retired(*set));
         // §8.5: not a candidate, and not blocked by the conflict step either, so its run goes on.
         if (a.contested) {
             result.contested.insert(a.body.key);
@@ -488,11 +274,6 @@ Result evaluate(std::span<const Active> active, std::span<const Body> prefix, st
     std::sort(candidates.begin(), candidates.end(), [&](const Active *a, const Active *b) {
         if (final_in(*a) != final_in(*b)) return final_in(*a);
         if (margin(*a) != margin(*b)) return margin(*a) > margin(*b);
-        // v5.41 §8.5: "then the set's incumbent, then the body this node admitted first, by lower
-        // incarnation". TxKey orders only two refused IDs, which this model doesn't see.
-        const bool ia = context.incumbents.contains(a->body.key), ib = context.incumbents.contains(b->body.key);
-        if (ia != ib) return ia;
-        if (a->body.incarnation != b->body.incarnation) return a->body.incarnation < b->body.incarnation;
         return a->body.key < b->body.key;
     });
     std::vector<const Active *> kept;
@@ -504,7 +285,6 @@ Result evaluate(std::span<const Active> active, std::span<const Body> prefix, st
         for (const auto &a : active) ok = ok && (&a == candidate || !final_in(a) || !directly_conflict(body, a.body));
         if (ok) {
             kept.push_back(candidate);
-            result.kept.push_back(body.key);
             if (!candidate->stored_in) result.preferred_stored_out.insert(body.key);
         } else {
             result.blocked_by_conflict.insert(body.key);

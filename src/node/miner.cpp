@@ -7,8 +7,6 @@
 #include <node/miner.h>
 
 #include <node/metrics.h>
-#include <node/snapshot.h>
-#include <node/snowstorm.h>
 #include <primitives/v2_outputs.h>
 
 #include <avalanche/avalanche.h>
@@ -27,7 +25,6 @@
 #include <feerate.h>
 #include <logging.h>
 #include <logging/values.h>
-#include <lotus_v2/commitment.h>
 #include <lotus_v2/node_profile.h>
 #include <policy/block/stakingrewards.h>
 #include <policy/block/treasury.h>
@@ -203,11 +200,6 @@ void PayCoinbaseShares(CMutableTransaction &coinbase,
     PadCoinbaseToMinSize(coinbase);
 }
 
-bool MayHandOutBlockTemplate(const CChainParams &chainparams,
-                             bool in_initial_sync) {
-    return !in_initial_sync || chainparams.IsTestChain();
-}
-
 void PadCoinbaseToMinSize(CMutableTransaction &coinbase) {
     const uint64_t size = ::GetSerializeSize(coinbase);
     if (size >= MIN_TX_SIZE) {
@@ -253,127 +245,14 @@ BlockAssembler::BlockAssembler(const Config &config, Chainstate &chainstate,
     }
 }
 
-bool AssemblerBuildsTemplates() {
-    return GetSnowstorm() != nullptr;
-}
-
-TemplatePolicyState TemplatePolicyStateOn(const CTxMemPool &mempool,
-                                          const BlockHash &tip) {
-    const MempoolPolicy &policy{mempool.Policy()};
-    return {policy.TemplateOverlay(tip), policy.LatestFrozenOverlay(tip),
-            policy.RestrictsOrdinarySelection(tip)};
-}
-
-namespace {
-//! The block TestTemplateValidity last checked in full, by what makes its
-//! transactions after the coinbase valid or not.
-struct CheckedTransactions {
-    BlockHash prev;
-    uint32_t bits{0};
-    uint32_t header_version{0};
-    std::vector<uint256> tx_hashes;
-    //! The block's size without its coinbase's frame.
-    uint64_t size_without_coinbase{0};
-
-    static CheckedTransactions Of(const CBlock &block) {
-        CheckedTransactions checked;
-        checked.prev = block.hashPrevBlock;
-        checked.bits = block.nBits;
-        checked.header_version = uint32_t(block.nHeaderVersion);
-        checked.tx_hashes.reserve(block.vtx.size() - 1);
-        for (size_t i = 1; i < block.vtx.size(); ++i) {
-            checked.tx_hashes.push_back(block.vtx[i]->GetHash());
-        }
-        checked.size_without_coinbase =
-            block.GetSize() -
-            BlockFramedTxSize(::GetSerializeSize(*block.vtx[0]));
-        return checked;
-    }
-    bool operator==(const CheckedTransactions &) const = default;
-};
-std::optional<CheckedTransactions> g_checked_transactions GUARDED_BY(cs_main);
-} // namespace
-
-bool TestTemplateValidity(
-    BlockValidationState &state, Chainstate &chainstate, const CBlock &block,
-    CBlockIndex *pindexPrev,
-    const std::vector<lotus::v2::MonetaryOrdinaryTx> &accounting) {
-    AssertLockHeld(cs_main);
-    const CChainParams &params{chainstate.m_chainman.GetParams()};
-    CheckedTransactions offered{CheckedTransactions::Of(block)};
-    if (g_checked_transactions == offered) {
-        LogDebug(BCLog::BENCH,
-                 "TestTemplateValidity(): %u transactions already checked on "
-                 "%s, checking the header and coinbase\n",
-                 offered.tx_hashes.size(), offered.prev.ToString());
-        std::vector<std::optional<uint64_t>> costs;
-        costs.reserve(block.vtx.size());
-        for (const CTransactionRef &tx : block.vtx) {
-            costs.push_back(V2TransactionLinearCost(*tx));
-        }
-        return TestBlockHeaderAndCoinbase(state, params, chainstate, block,
-                                          pindexPrev, GetAdjustedTime,
-                                          accounting, costs);
-    }
-    if (!TestBlockValidity(state, params, chainstate, block, pindexPrev,
-                           GetAdjustedTime,
-                           BlockValidationOptions()
-                               .withCheckPoW(false)
-                               .withCheckMerkleRoot(false))) {
-        return false;
-    }
-    g_checked_transactions = std::move(offered);
-    return true;
-}
-
-MiningTemplateSnapshot MiningTemplateOf(const CBlockTemplate &built,
-                                        const CBlockIndex &prev,
-                                        uint64_t template_id) {
-    const CBlock &block{built.block};
-    MiningTemplateSnapshot tmpl{};
-    tmpl.template_id = template_id;
-    tmpl.prev_block_hash = block.hashPrevBlock;
-    tmpl.next_height = int(block.nHeight);
-    tmpl.nHeaderVersion = block.nHeaderVersion;
-    tmpl.nBits = block.nBits;
-    tmpl.parent_mtp = prev.GetMedianTimePast();
-    tmpl.min_time = tmpl.parent_mtp + 1;
-    // The coinbase claims what the block's rule entitles it to.
-    for (const CTxOut &out : block.vtx.at(0)->vout) {
-        tmpl.block_reward += out.nValue;
-    }
-    std::vector<lotus::v2::TxIdentityPair> id_pairs;
-    const size_t count{block.vtx.size() - 1};
-    id_pairs.reserve(count);
-    tmpl.non_coinbase_txs.reserve(count);
-    tmpl.tx_fees.reserve(count);
-    tmpl.tx_sigchecks.reserve(count);
-    for (size_t i = 1; i < block.vtx.size(); ++i) {
-        const CTransactionRef &tx{block.vtx[i]};
-        tmpl.non_coinbase_txs.push_back(tx);
-        tmpl.tx_fees.push_back(built.entries.at(i).fees);
-        tmpl.tx_sigchecks.push_back(built.entries.at(i).sigChecks);
-        tmpl.total_fees += built.entries.at(i).fees;
-        tmpl.total_sigchecks += built.entries.at(i).sigChecks;
-        tmpl.non_cb_serialized_size += BlockFramedTxSize(tx->GetTotalSize());
-        lotus::v2::TxIdentityPair pair{};
-        std::memcpy(pair.tx_hash.data(), tx->GetHash().begin(), 32);
-        std::memcpy(pair.tx_id.data(), tx->GetId().begin(), 32);
-        id_pairs.push_back(pair);
-    }
-    tmpl.subtree_a_root = lotus::v2::TransactionSubtreeARoot(id_pairs);
-    tmpl.template_valid = true;
-    return tmpl;
-}
-
 std::optional<int64_t> BlockAssembler::m_last_block_num_txs{std::nullopt};
 std::optional<int64_t> BlockAssembler::m_last_block_size{std::nullopt};
 
 bool BlockAssembler::addPolicyOverlay(const CTxMemPool &mempool,
-                                      const CBlockIndex *pindexPrev) {
+                                      const BlockHash &tip) {
     AssertLockHeld(mempool.cs);
     MempoolPolicy &policy{mempool.Policy()};
-    auto overlay{policy.TemplateOverlay(pindexPrev->GetBlockHash())};
+    auto overlay{policy.TemplateOverlay(tip)};
     if (!overlay) {
         policy.CountTemplate(TemplateOutcome::NO_OVERLAY);
         return false;
@@ -429,39 +308,24 @@ bool BlockAssembler::addPolicyOverlay(const CTxMemPool &mempool,
             if (!usable) {
                 break;
             }
-            // Each input that spends a coin spends a member or a coin of the
-            // chain. One that spends neither, a parent in a pool outside the
-            // overlay or one gone from every pool, leaves this overlay out
-            // rather than making every template fail its validity check.
-            usable = HaveInputs(
-                *entry.tx,
-                [&](const COutPoint &outpoint) EXCLUSIVE_LOCKS_REQUIRED(cs_main) {
-                    return members.count(outpoint.GetTxId()) ||
-                           m_chainstate.CoinsTip().HaveCoin(outpoint);
-                });
+            // Each input spends a member or a coin of the chain. One that
+            // spends neither, a parent in a pool outside the overlay or one
+            // gone from every pool, leaves this overlay out rather than
+            // making every template fail its validity check.
+            for (const CTxIn &in : entry.tx->vin) {
+                if (!members.count(in.prevout.GetTxId()) &&
+                    !m_chainstate.CoinsTip().HaveCoin(in.prevout)) {
+                    usable = false;
+                    break;
+                }
+            }
         }
-        if (!usable) continue;
-        // The overlay is the template as it is, in block order: nothing of
-        // it is trimmed. One that isn't minable on the tip as a whole gives
-        // way to the one before it.
-        std::sort(selected.begin(), selected.end(),
-                  [](const CBlockTemplateEntry &a, const CBlockTemplateEntry &b) {
-                      return a.tx->GetId() < b.tx->GetId();
-                  });
-        // Each member met this node's own limits above. The tip's rules are
-        // the ones a carry keeps a layer by.
-        std::vector<OfferedTx> offered;
-        offered.reserve(selected.size());
-        for (const auto &entry : selected) {
-            offered.push_back({entry.tx.get(), entry.fees, entry.sigChecks});
+        if (usable) {
+            blockFitter = fitter;
+            pblocktemplate->entries.insert(pblocktemplate->entries.end(),
+                                           selected.begin(), selected.end());
+            return true;
         }
-        if (!MinableOnTip{m_chainstate.m_blockman, pindexPrev}.Add(offered)) {
-            continue;
-        }
-        blockFitter = fitter;
-        pblocktemplate->entries.insert(pblocktemplate->entries.end(),
-                                       selected.begin(), selected.end());
-        return true;
     }
     policy.CountTemplate(TemplateOutcome::UNUSABLE);
     return false;
@@ -552,7 +416,7 @@ BlockAssembler::CreateNewBlock(const CTxOut &payout) {
             m_mempool->Policy().RestrictsOrdinarySelection(pindexPrev->GetBlockHash())};
         m_used_policy_overlay =
             !shouldAddFinalizedTxs && !m_skip_policy_overlay &&
-            addPolicyOverlay(*m_mempool, pindexPrev);
+            addPolicyOverlay(*m_mempool, pindexPrev->GetBlockHash());
 
         auto try_use_overlay_layer =
             [&](const lotus::v2::MempoolOverlayLayer &layer)
@@ -660,8 +524,7 @@ BlockAssembler::CreateNewBlock(const CTxOut &payout) {
 
     // Canonical ordering is naturally enforced when using the radix tree or
     // the CTOR-sorted Merklix speculative overlay.
-    if (!shouldAddFinalizedTxs && !use_speculative_overlay &&
-        !m_used_policy_overlay) {
+    if (!shouldAddFinalizedTxs && !use_speculative_overlay) {
         // We make sure transactions are canonically ordered.
         std::sort(std::begin(pblocktemplate->entries) + 1,
                   std::end(pblocktemplate->entries),
@@ -673,9 +536,8 @@ BlockAssembler::CreateNewBlock(const CTxOut &payout) {
     // rate that the block's whole cost fixes. A speculative overlay was
     // taken only if all of it meets the floor together. This runs on the
     // ordered template, so that among transactions paying the same rate
-    // every assembler keeps the same ones. A frozen overlay was taken only
-    // if all of it meets the floor.
-    if (!use_speculative_overlay && !m_used_policy_overlay) {
+    // every assembler keeps the same ones.
+    if (!use_speculative_overlay) {
         TrimToFeeFloor(pindexPrev);
     }
 
@@ -789,8 +651,8 @@ BlockAssembler::CreateNewBlock(const CTxOut &payout) {
     pblock->SetSize(nSerializeSize);
     pblock->hashMerkleRoot = BlockMerkleRoot(*pblock);
     if (use_speculative_overlay && selected_overlay.has_value()) {
-        pblock->hashStateRoot =
-            ComputeV2StateRootFromOverlay(*selected_overlay, pblock->nBits);
+        pblock->hashStateRoot = ComputeV2StateRootFromOverlay(
+            *pblock->vtx[0], *selected_overlay, pblock->nBits);
     } else {
         pblock->hashStateRoot = ComputeV2BlockStateRoot(
             *pblock, pindexPrev->GetBlockHash(), uint64_t(nHeight),
@@ -800,8 +662,12 @@ BlockAssembler::CreateNewBlock(const CTxOut &payout) {
 
     BlockValidationState state;
     if (test_block_validity &&
-        !TestTemplateValidity(state, m_chainstate, *pblock, pindexPrev,
-                              accounting)) {
+        !TestBlockValidity(
+            state, chainParams, m_chainstate, *pblock, pindexPrev,
+            GetAdjustedTime,
+            BlockValidationOptions()
+                .withCheckPoW(false)
+                .withCheckMerkleRoot(false))) {
         if (m_used_policy_overlay) {
             // The overlay never decides validity. Mine without it.
             m_mempool->Policy().CountTemplate(TemplateOutcome::INVALID);
@@ -854,38 +720,6 @@ void BlockAssembler::AddToBlock(const CTxMemPoolEntryRef &entry) {
     }
 }
 
-namespace {
-lotus::v2::FeeFloorCandidate FeeFloorCandidateOf(const CTransaction &tx,
-                                                 Amount fee,
-                                                 uint64_t dust_limit) {
-    // A transaction that cannot be priced, or whose fee does not cover its
-    // token burn, is in no valid block: it is offered at a cost no fee meets.
-    const std::optional<uint64_t> cost = V2TransactionLinearCost(tx);
-    const Amount beyond_burn = fee - TokenOutputBurn(tx, dust_limit);
-    if (!cost || beyond_burn < Amount::zero()) {
-        return {std::numeric_limits<uint64_t>::max(), 0};
-    }
-    return {*cost, uint64_t(beyond_burn / SATOSHI)};
-}
-
-lotus::v2::MonetaryState ParentMonetaryState(const CBlockIndex *pindexPrev) {
-    lotus::v2::MonetaryState parent;
-    if (!GetV2CommittedMonetaryState(pindexPrev->GetBlockHash(),
-                                     uint64_t(pindexPrev->nHeight), parent)) {
-        throw std::runtime_error("parent monetary state is unavailable");
-    }
-    return parent;
-}
-
-// The tip's own limits: no -blockmaxsize, no minimum fee rate.
-BlockFitter::Options TipOnlyOptions(uint64_t block_size_limit) {
-    BlockFitter::Options options;
-    options.nBlockSizeLimit = block_size_limit;
-    options.blockMinFeeRate = CFeeRate(Amount::zero());
-    return options;
-}
-} // namespace
-
 std::vector<bool> SelectForFeeFloor(
     const lotus::v2::MonetaryState &parent, uint64_t block_size_limit,
     uint64_t dust_limit,
@@ -895,7 +729,16 @@ std::vector<bool> SelectForFeeFloor(
     std::vector<lotus::v2::FeeFloorCandidate> candidates;
     candidates.reserve(txs.size());
     for (const auto &[tx, fee] : txs) {
-        candidates.push_back(FeeFloorCandidateOf(*tx, fee, dust_limit));
+        // A transaction that cannot be priced, or whose fee does not cover
+        // its token burn, is in no valid block: it is offered at a cost no
+        // fee meets.
+        const std::optional<uint64_t> cost = V2TransactionLinearCost(*tx);
+        const Amount beyond_burn = fee - TokenOutputBurn(*tx, dust_limit);
+        if (!cost || beyond_burn < Amount::zero()) {
+            candidates.push_back({std::numeric_limits<uint64_t>::max(), 0});
+            continue;
+        }
+        candidates.push_back({*cost, uint64_t(beyond_burn / SATOSHI)});
     }
     std::vector<bool> kept;
     try {
@@ -935,41 +778,6 @@ std::vector<bool> SelectForFeeFloor(
 std::vector<bool> BlockAssembler::SelectAtFeeFloor(
     const CBlockIndex *pindexPrev,
     const std::vector<std::pair<const CTransaction *, Amount>> &txs) const {
-    return node::SelectAtFeeFloor(m_chainstate.m_blockman, pindexPrev, txs);
-}
-
-MinableOnTip::MinableOnTip(const BlockManager &blockman,
-                           const CBlockIndex *pindexPrev)
-    : m_fitter{TipOnlyOptions(blockman.NextBlockSizeLimit(pindexPrev).limit)},
-      m_parent{ParentMonetaryState(pindexPrev)},
-      m_block_size_limit{blockman.NextBlockSizeLimit(pindexPrev).limit},
-      m_dust_limit{V2DustLimitAfter(pindexPrev->GetBlockHash(),
-                                    uint64_t(pindexPrev->nHeight))} {}
-
-bool MinableOnTip::Add(Span<const OfferedTx> txs) {
-    if (!m_minable) return false;
-    for (const OfferedTx &offer : txs) {
-        const uint64_t size{offer.tx->GetTotalSize()};
-        const uint64_t script_cost{BlockFitter::ScriptCost(*offer.tx)};
-        if (!m_fitter.testTxFits(size, offer.sig_checks, script_cost)) {
-            return m_minable = false;
-        }
-        m_fitter.addTx(size, offer.sig_checks, script_cost, offer.fee);
-        m_floor.Add(FeeFloorCandidateOf(*offer.tx, offer.fee, m_dust_limit));
-    }
-    try {
-        m_minable = m_floor.AllKept(lotus::v2::GetDefaultV2MonetaryProfile(),
-                                    m_parent, m_block_size_limit);
-    } catch (const std::invalid_argument &failure) {
-        throw std::runtime_error(
-            strprintf("%s: %s", __func__, failure.what()));
-    }
-    return m_minable;
-}
-
-std::vector<bool> SelectAtFeeFloor(
-    const BlockManager &blockman, const CBlockIndex *pindexPrev,
-    const std::vector<std::pair<const CTransaction *, Amount>> &txs) {
     lotus::v2::MonetaryState parent;
     if (!GetV2CommittedMonetaryState(pindexPrev->GetBlockHash(),
                                      uint64_t(pindexPrev->nHeight), parent)) {
@@ -977,7 +785,7 @@ std::vector<bool> SelectAtFeeFloor(
             "%s: parent monetary state is unavailable", __func__));
     }
     return SelectForFeeFloor(
-        parent, blockman.NextBlockSizeLimit(pindexPrev).limit,
+        parent, m_chainstate.m_blockman.NextBlockSizeLimit(pindexPrev).limit,
         V2DustLimitAfter(pindexPrev->GetBlockHash(),
                          uint64_t(pindexPrev->nHeight)),
         txs);

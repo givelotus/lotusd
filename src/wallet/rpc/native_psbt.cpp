@@ -8,7 +8,6 @@
 #include <key_io.h>
 #include <outputtype.h>
 #include <lotus_v2/address.h>
-#include <lotus_v2/multisig.h>
 #include <wallet/coincontrol.h>
 #include <wallet/fees.h>
 #include <wallet/spend.h>
@@ -157,19 +156,13 @@ Output NativePaymentOutput(const NativeDestination &destination, uint64_t value)
     return output;
 }
 
-// The funding policies supported here are an owned, plain XPI type-1 keyhash
-// coin and a plain XPI coin of a multisig address the wallet has added.
-// Other scripts, tokens, covenant state and other watch-only coins remain
-// excluded rather than using the legacy signer or guessing a witness.
+// The only funding policy supported here is an owned, plain XPI type-1
+// keyhash coin. Other scripts, tokens, covenant state and watch-only coins
+// remain excluded rather than using the legacy signer or guessing a witness.
 struct FundingCoin {
     lotus::v2::Coin coin;
+    PsbtBytes public_key;
     PsbtBytes program;
-    //! The witness arguments before signing: empty where a signature goes.
-    PsbtArguments arguments;
-    //! The same with every signature at its final size, for the fee.
-    PsbtArguments signed_shape;
-    //! The keys asked to sign, each with the slot of its request.
-    std::vector<std::pair<PsbtSlot, PsbtBytes>> signers;
     //! Created by a transaction of this wallet that is in the mempool.
     bool unconfirmed{false};
 };
@@ -186,7 +179,8 @@ RequiredFee SignedFee(const CWallet &wallet, Transaction tx,
                       const std::vector<FundingCoin> &selected,
                       const NativePsbtContext &context) {
     for (size_t i = 0; i < selected.size(); ++i) {
-        tx.inputs[i].witnesses.front().arguments = selected[i].signed_shape;
+        tx.inputs[i].witnesses.front().arguments = {
+            PsbtBytes(64), selected[i].public_key};
     }
     PsbtBytes wire;
     std::string error;
@@ -233,11 +227,6 @@ struct FundedNativePayment {
  * holds the indices of the payments the fee is taken from. Signs nothing and
  * reserves nothing. Throws JSONRPCError.
  *
- * With `from`, a multisig address the wallet has added (addmultisigaddress),
- * it spends the coins of that address instead and returns the change to it.
- * Each input then asks every key of the script; the fee is that of the
- * witness with the m signatures the script requires, whichever keys sign.
- *
  * With `spend_own_unconfirmed`, when the confirmed coins do not cover the
  * payment it also spends outputs of this wallet's own transactions that are
  * in the mempool: change of a payment it just made. The mempool accepts a
@@ -250,8 +239,7 @@ FundedNativePayment
 FundNativePayment(const JSONRPCRequest &request, CWallet &wallet,
                   const std::vector<std::pair<std::string, Amount>> &payments,
                   const std::set<size_t> &subtract,
-                  bool spend_own_unconfirmed,
-                  const std::optional<std::string> &from = std::nullopt) {
+                  bool spend_own_unconfirmed) {
     auto *node = wallet.chain().context();
     if (!node) {
         throw JSONRPCError(RPC_WALLET_ERROR,
@@ -314,42 +302,13 @@ FundNativePayment(const JSONRPCRequest &request, CWallet &wallet,
     }
     const auto recipients = tx.outputs;
 
-    // The multisig address the payment is funded from, if one is named.
-    struct MultisigSource {
-        NativeDestination address;
-        PsbtBytes program;
-        MultisigPolicy policy;
-    };
-    std::optional<MultisigSource> source;
-    if (from) {
-        const auto dest = DecodeDestination(*from, wallet.GetChainParams());
-        if (const auto *native = std::get_if<NativeDestination>(&dest)) {
-            const auto root = NativeDestinationRoot(*native);
-            uint256 branch;
-            std::copy(root.begin(), root.end(), branch.begin());
-            if (const auto script = manager->GetScriptForV2Branch(branch)) {
-                PsbtBytes program(script->begin(), script->end());
-                if (auto policy = ParseMultisigProgram(program)) {
-                    source = MultisigSource{*native, std::move(program),
-                                            std::move(*policy)};
-                }
-            }
-        }
-        if (!source) {
-            throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY,
-                               *from + " is not a multisig address of this "
-                                       "wallet (see addmultisigaddress)");
-        }
-    }
-
     CCoinControl coin_control;
     coin_control.m_min_depth = spend_own_unconfirmed ? 0 : 1;
     std::vector<COutput> coins;
     AvailableCoins(wallet, coins, &coin_control);
     // Native ownership is recorded separately from legacy solvability. Only
     // select safe coins whose complete policy is authenticated and for which
-    // the ordinary in-wallet native PSBT signer has the key, or the coins of
-    // the multisig address named. An unconfirmed
+    // the ordinary in-wallet native PSBT signer has the key. An unconfirmed
     // coin is safe when this wallet made the transaction that creates it,
     // from coins of its own, and the mempool holds it.
     std::vector<FundingCoin> candidates;
@@ -357,44 +316,21 @@ FundNativePayment(const JSONRPCRequest &request, CWallet &wallet,
         if (!available.fSafe || available.nDepth < 0) continue;
         const auto &out = available.tx->tx->vout[available.i];
         if (out.IsLegacy() || out.nFlags != 0 || out.vBranches.size() != 1 ||
-            out.vPaths != std::vector<std::vector<uint8_t>>{{0}}) continue;
-        NativeDestination policy;
+            out.vPaths != std::vector<std::vector<uint8_t>>{{0}} ||
+            wallet.IsMine(out) != ISMINE_SPENDABLE) continue;
+        uint256 branch;
+        std::copy(out.vBranches.front().begin(), out.vBranches.front().end(),
+                  branch.begin());
+        const auto script = manager->GetScriptForV2Branch(branch);
+        CTxDestination owner;
+        if (!script || !ExtractDestination(*script, owner)) continue;
+        const auto *keyhash = std::get_if<PKHash>(&owner);
+        CPubKey pubkey;
+        if (!keyhash || !manager->HaveKey(ToKeyID(*keyhash)) ||
+            !manager->GetPubKey(ToKeyID(*keyhash), pubkey) ||
+            !pubkey.IsFullyValid() || !pubkey.IsCompressed()) continue;
+        const auto policy = NativeKeyHashDestination(pubkey);
         FundingCoin candidate;
-        if (source) {
-            if (out.vBranches.front() != NativeDestinationRoot(source->address))
-                continue;
-            policy = source->address;
-            candidate.program = source->program;
-            candidate.arguments = PsbtArguments(1 + source->policy.required);
-            candidate.signed_shape =
-                MultisigArgumentShape(source->policy, 64);
-            for (size_t k = 0; k < source->policy.keys.size(); ++k) {
-                const auto &key = source->policy.keys[k];
-                candidate.signers.emplace_back(
-                    PsbtSlot{0, uint16_t(k)},
-                    PsbtBytes(key.begin(), key.end()));
-            }
-        } else {
-            if (wallet.IsMine(out) != ISMINE_SPENDABLE) continue;
-            uint256 branch;
-            std::copy(out.vBranches.front().begin(),
-                      out.vBranches.front().end(), branch.begin());
-            const auto script = manager->GetScriptForV2Branch(branch);
-            CTxDestination owner;
-            if (!script || !ExtractDestination(*script, owner)) continue;
-            const auto *keyhash = std::get_if<PKHash>(&owner);
-            CPubKey pubkey;
-            if (!keyhash || !manager->HaveKey(ToKeyID(*keyhash)) ||
-                !manager->GetPubKey(ToKeyID(*keyhash), pubkey) ||
-                !pubkey.IsFullyValid() || !pubkey.IsCompressed()) continue;
-            policy = NativeKeyHashDestination(pubkey);
-            const PsbtBytes public_key(pubkey.begin() + 1, pubkey.end());
-            candidate.program = KeyHashProgram(NativeKeyHash(
-                std::span<const uint8_t, 32>(public_key.data(), 32)));
-            candidate.arguments = {{}, public_key};
-            candidate.signed_shape = {PsbtBytes(64), public_key};
-            candidate.signers.emplace_back(PsbtSlot{0, 0}, public_key);
-        }
         Outpoint point;
         const auto txid = available.tx->GetId();
         std::copy(txid.begin(), txid.end(), point.tx_id.begin());
@@ -421,6 +357,9 @@ FundNativePayment(const JSONRPCRequest &request, CWallet &wallet,
         const auto &coin = candidate.coin;
         if (coin.outpoint != point || coin.output != out.ToV2Output() ||
             coin.output != NativePaymentOutput(policy, coin.output.value)) continue;
+        candidate.public_key.assign(pubkey.begin() + 1, pubkey.end());
+        candidate.program = KeyHashProgram(NativeKeyHash(
+            std::span<const uint8_t, 32>(candidate.public_key.data(), 32)));
         candidates.push_back(std::move(candidate));
     }
     // Confirmed coins first. Among equals, largest first bounds input
@@ -453,10 +392,9 @@ FundNativePayment(const JSONRPCRequest &request, CWallet &wallet,
         tx.inputs.push_back(std::move(input));
         if (input_total < total) continue;
 
-        // Native change, to a key hash or to the multisig address, has
-        // exactly the same serialized size as the placeholder simple
-        // recipient policy. Generate the real internal change destination
-        // only after the selection has succeeded.
+        // Native keyhash change has exactly the same serialized size as the
+        // placeholder simple recipient policy. Generate the real internal
+        // change destination only after the selection has succeeded.
         tx.outputs = recipients;
         const auto no_change = SignedFee(wallet, tx, selected, context);
         const auto no_change_fee = no_change.fee;
@@ -538,17 +476,21 @@ FundNativePayment(const JSONRPCRequest &request, CWallet &wallet,
             tx.outputs[i].value -= deduction;
         }
     }
-    if (change && source) {
-        tx.outputs.back() =
-            NativePaymentOutput(source->address, tx.outputs.back().value);
-    } else if (change) {
-        const auto native = wallet.GetNewNativeChangeDestination();
-        if (!native) {
+    if (change) {
+        const auto legacy = wallet.GetNewChangeDestination(OutputType::LEGACY);
+        if (!legacy) {
             throw JSONRPCError(RPC_WALLET_KEYPOOL_RAN_OUT,
-                               util::ErrorString(native).original);
+                               util::ErrorString(legacy).original);
+        }
+        const auto *keyhash = std::get_if<PKHash>(&*legacy);
+        CPubKey pubkey;
+        if (!keyhash || !manager->GetPubKey(ToKeyID(*keyhash), pubkey) ||
+            !pubkey.IsFullyValid() || !pubkey.IsCompressed()) {
+            throw JSONRPCError(RPC_WALLET_ERROR,
+                               "native change requires a known compressed public key");
         }
         tx.outputs.back() = NativePaymentOutput(
-            std::get<NativeDestination>(*native), tx.outputs.back().value);
+            NativeKeyHashDestination(pubkey), tx.outputs.back().value);
     }
 
     NativePsbt psbt;
@@ -557,14 +499,13 @@ FundNativePayment(const JSONRPCRequest &request, CWallet &wallet,
         throw JSONRPCError(RPC_WALLET_ERROR, error);
     }
     for (size_t i = 0; i < selected.size(); ++i) {
+        const auto &pubkey = selected[i].public_key;
         psbt.inputs[i][NativePsbtKey(2, EncodePsbtWitness(0))] =
-            EncodePsbtArguments(selected[i].arguments);
-        for (const auto &[slot, pubkey] : selected[i].signers) {
-            PsbtBytes signing{0, 0}; // native scheme, FULL mode only
-            signing.insert(signing.end(), pubkey.begin(), pubkey.end());
-            psbt.inputs[i][NativePsbtKey(3, EncodePsbtSlot(slot))] =
-                std::move(signing);
-        }
+            EncodePsbtArguments({{}, pubkey});
+        PsbtBytes signing{0, 0}; // native scheme, FULL mode only
+        signing.insert(signing.end(), pubkey.begin(), pubkey.end());
+        psbt.inputs[i][NativePsbtKey(3, EncodePsbtSlot({0, 0}))] =
+            std::move(signing);
     }
     NativePsbtReview review;
     if (!UpdateNativePsbt(psbt, context, error) ||
@@ -610,11 +551,9 @@ UniValue WalletCreateFundedNativePsbtRPC(const JSONRPCRequest &request,
             }
         }
     }
-    const FundedNativePayment funded = FundNativePayment(
-        request, wallet, payments, subtract, /*spend_own_unconfirmed=*/false,
-        request.params[2].isNull()
-            ? std::nullopt
-            : std::make_optional(request.params[2].get_str()));
+    const FundedNativePayment funded =
+        FundNativePayment(request, wallet, payments, subtract,
+                          /*spend_own_unconfirmed=*/false);
     UniValue result(UniValue::VOBJ);
     result.pushKV("psbt", rpc::EncodeNativePsbtBase64(funded.psbt));
     result.pushKV("fee", int64_t(funded.fee) * SATOSHI);

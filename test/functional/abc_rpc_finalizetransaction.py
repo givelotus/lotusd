@@ -7,7 +7,6 @@ import time
 
 from test_framework.avatools import can_find_inv_in_poll, get_ava_p2p_interface
 from test_framework.messages import AvalancheTxVoteError
-from test_framework.messages import id_order
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal, assert_raises_rpc_error
 from test_framework.wallet import MiniWallet
@@ -27,8 +26,6 @@ class AvalancheFinalizeTransactionTest(BitcoinTestFramework):
             "-avaminavaproofsnodecount=0",
             # This is disabled by default on the test framework
             "-avalanchepreconsensus=1",
-            # Pre-consensus and Snowstorm are competing protocols.
-            "-snowstorm=0",
             "-avalanchepreconsensusmining=1",
         ],
     ]
@@ -87,7 +84,7 @@ class AvalancheFinalizeTransactionTest(BitcoinTestFramework):
         assert_gbt_transaction_ids([])
 
         def assert_getfinaltransactions(expected_txids):
-            sorted_txids = sorted(expected_txids, key=id_order)
+            sorted_txids = sorted(expected_txids)
             assert_equal(node.getfinaltransactions(), sorted_txids)
             assert_equal(
                 node.getfinaltransactions(verbose=True),

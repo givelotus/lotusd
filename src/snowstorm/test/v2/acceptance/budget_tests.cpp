@@ -12,7 +12,6 @@
 //   M=1:    F=136, Q=max(16,2)=16, P=34, claims=16, ceil(F/Q)=9, max_cells=4161.
 //   A not_found makes two new marks (unavailable and probation), a refusal one.
 #include "fixture_v2.h"
-#include "../harness/stats_v537.h"
 #include "../../oracle/model.h"
 #include "../oracle/common.h"
 #include <algorithm>
@@ -83,11 +82,7 @@ std::size_t fetches_from(const Host &h, NodeId n, PeerId peer) {
 void claim(Scripted &s, const TxHandle &common, PeerId peer, ShortId x, PollId poll_id) {
     (void)common; // The poll omits it: x is positive and the common body negative, one decodable cell.
     const auto stats = s.host.stats(s.node);
-    // §§5.1, 7.3 (v5.37): a refused ID stays in N, so in A and Ref. The poll holds the refused IDs too, so they
-    // cancel and the cell still peels to x and the common body.
-    Ids ids{x};
-    if (const auto refused = v537::refused_ids(stats)) ids.insert(refused->begin(), refused->end());
-    s.host.inject(s.node, peer, ow::encode(poll_over(stats, ids, 1, poll_id)));
+    s.host.inject(s.node, peer, ow::encode(poll_over(stats, {x}, 1, poll_id)));
     s.host.run_for(1000);
 }
 /** MATCHes every poll of a round, then waits for the next, until the first freeze. */
@@ -120,7 +115,7 @@ BOOST_AUTO_TEST_CASE(T34_derived_limits_and_reply_room_by_hand) {
     };
     for (const auto row : {Row{1, 136, 16, 34, 16, 9}, Row{112, 1024, 16, 256, 32, 64}, Row{128, 1152, 18, 288, 36, 64}}) {
         Limits limits;
-        BOOST_REQUIRE(v537::derive_at_k37(row.m, 1024, 0, 0, limits) == ApiError::ok);
+        BOOST_REQUIRE(derive_limits(row.m, 32, 1024, 0, 0, limits) == ApiError::ok);
         BOOST_CHECK_EQUAL(limits.max_failure_marks, row.f);
         BOOST_CHECK_EQUAL(limits.max_donor_failure_marks, row.q);
         BOOST_CHECK_EQUAL(limits.max_pending, row.p);
@@ -132,7 +127,7 @@ BOOST_AUTO_TEST_CASE(T34_derived_limits_and_reply_room_by_hand) {
     }
     // §12: at maximum M the room stays at least 4, since |X|<=M.
     Limits maximum;
-    BOOST_REQUIRE(v537::derive_at_k37(262112, 1024, 0, 0, maximum) == ApiError::ok);
+    BOOST_REQUIRE(derive_limits(262112, 32, 1024, 0, 0, maximum) == ApiError::ok);
     BOOST_CHECK_EQUAL(maximum.max_cells, 74892U);
     BOOST_CHECK_EQUAL(reply_cell_room(maximum, 0), 74892U);
     BOOST_CHECK_EQUAL(reply_cell_room(maximum, 262112), 4U);
@@ -146,7 +141,7 @@ BOOST_AUTO_TEST_CASE(T34_cached_cells_reach_max_cells_plus_one_only_from_m_13107
     };
     for (const auto row : {Row{128, 12289}, Row{131070, 74892}, Row{131071, 74893}, Row{262112, 74893}}) {
         Limits limits;
-        BOOST_REQUIRE(v537::derive_at_k37(row.m, 1024, 0, 0, limits) == ApiError::ok);
+        BOOST_REQUIRE(derive_limits(row.m, 32, 1024, 0, 0, limits) == ApiError::ok);
         BOOST_CHECK_EQUAL(limits.max_cells, max_cells_of(row.m));
         BOOST_CHECK_EQUAL(limits.max_cached_cells, row.cached);
     }
@@ -166,9 +161,8 @@ BOOST_AUTO_TEST_CASE(T34_cached_cells_reach_max_cells_plus_one_only_from_m_13107
         }
         BOOST_REQUIRE_EQUAL(ids.size(), m);
         SnowstormNode node(default_config(m, 0x7348));
-        // §8.1 (v5.38): an off node abstains resource_limited to every poll, so 37 peers connect before the tip.
-        for (snowstorm::PeerId p = 1; p <= 37; ++p) node.apply(PeerConnected{p, PeerCaps{WIRE_VERSION, 1000, true}}, 0);
         node.apply(event, 0);
+        node.apply(PeerConnected{1, PeerCaps{WIRE_VERSION, 1000, true}}, 0);
         const auto start = node.stats();
         ow::Poll poll;
         poll.header = {start.tip_context, start.epoch, start.prefix_root, 1};
@@ -208,7 +202,6 @@ BOOST_AUTO_TEST_CASE(T34_cached_cells_reach_max_cells_plus_one_only_from_m_13107
 BOOST_AUTO_TEST_CASE(T34_charge_before_work_and_refund_after_reply) {
     const auto c = make_body(734001);
     Scripted s(0x7340, 1, 128, {c});
-    const auto s_quorum = silent_peers(s.host, s.node); // §8.1: 37 more pollable peers, so the node is on.
     const auto id = s.host.id_of(s.node, c);
     const auto peer = s.peers[0];
     const auto start = s.host.stats(s.node);
@@ -261,7 +254,6 @@ BOOST_AUTO_TEST_CASE(T34_both_buckets_are_checked_and_neither_charged_on_refusal
         // After k polls the balance is 24770-66k, so 188 leaves 12362, the 189th still pays and
         // leaves 12296, and the 190th cannot.
         Scripted s(0x7341, 1, 128, {c});
-        const auto s_quorum = silent_peers(s.host, s.node); // §8.1: 37 more pollable peers, so the node is on.
         const auto id = s.host.id_of(s.node, c);
         const auto peer = s.peers[0];
         for (PollId i = 1; i <= 189; ++i) {
@@ -299,7 +291,6 @@ BOOST_AUTO_TEST_CASE(T34_both_buckets_are_checked_and_neither_charged_on_refusal
             config.responder_budget.node_units_per_second = 1;
             config.responder_budget.node_burst_units = 100;
         });
-        const auto s_quorum = silent_peers(s.host, s.node); // §8.1: 37 more pollable peers, so the node is on.
         const auto peer = s.peers[0];
         const auto id = s.host.id_of(s.node, c);
         s.host.inject(s.node, peer, ow::encode(poll_over(s.host.stats(s.node), {id, unknown}, 1, 1)));
@@ -337,7 +328,6 @@ BOOST_AUTO_TEST_CASE(T34_new_connection_starts_at_c_and_reconnect_buys_one_poll)
     // With raw=M and m=max_cells the upfront cost is exactly C: 64+128+12289+12289=24770.
     const auto bodies = make_bodies(734100, 128);
     Scripted s(0x7344, 1, 128, bodies);
-    const auto s_quorum = silent_peers(s.host, s.node); // §8.1: 37 more pollable peers, so the node is on.
     Ids ids;
     std::set<TxKey> keys;
     for (const auto &body : bodies) {
@@ -383,7 +373,6 @@ BOOST_AUTO_TEST_CASE(T34_mid_extension_abstention_refunds_room_and_resumes) {
         config.responder_budget.node_units_per_second = std::uint64_t{1} << 40;
         config.responder_budget.node_burst_units = std::uint64_t{1} << 40;
     });
-    const auto twin_quorum = silent_peers(twin.host, twin.node); // §8.1: 37 more pollable peers, so the node is on.
     // The node reads no clock (§1.1), so a first poll is what brings in the refill.
     twin.host.run_for(1000000);
     // A one-cell poll reads only the cached prefix, so the maximal poll below is still the first.
@@ -399,7 +388,6 @@ BOOST_AUTO_TEST_CASE(T34_mid_extension_abstention_refunds_room_and_resumes) {
     const auto whole_work = twin_before - peer_of(twin.host.stats(twin.node), twin.peers[0]).responder_budget - kept - twin_cells;
 
     Scripted s(0x7345, 1, 128, bodies);
-    const auto s_quorum = silent_peers(s.host, s.node); // §8.1: 37 more pollable peers, so the node is on.
     const auto peer = s.peers[0];
     const auto node_before = s.host.stats(s.node).node_responder_budget;
     s.host.inject(s.node, peer, maximal_poll(s, 1));
@@ -476,7 +464,6 @@ BOOST_AUTO_TEST_CASE(T34_byte_accounting_counts_item_and_schedule_records_per_id
     const auto measure = [](std::size_t count) {
         const auto bodies = make_bodies(734500, count);
         Scripted s(0x7347, 1, 128, bodies);
-        const auto s_quorum = silent_peers(s.host, s.node); // §8.1: 37 more pollable peers, so the node is on.
         Ids ids;
         for (const auto &body : bodies) ids.insert(s.host.id_of(s.node, body));
         // A fallback makes the responder encode, so the IDs are in the sketch cache.
@@ -498,7 +485,7 @@ BOOST_AUTO_TEST_CASE(T34_byte_accounting_counts_item_and_schedule_records_per_id
 // Mutation: no quota lets one peer fill the mark tables and suspend the node; a repeated report penalizes twice.
 BOOST_AUTO_TEST_CASE(T35_one_peer_fabricating_ids_stops_at_quota_with_one_report) {
     const auto c = make_body(735001);
-    Scripted s(0x7350, MIN_PEERS, 128, {c});
+    Scripted s(0x7350, 8, 128, {c});
     const auto attacker = s.peers[0];
     for (std::uint64_t i = 0; i < 30; ++i) claim(s, c, attacker, 0x1000 + i, i + 1);
     const auto after = s.host.stats(s.node);
@@ -522,7 +509,7 @@ BOOST_AUTO_TEST_CASE(T35_one_peer_fabricating_ids_stops_at_quota_with_one_report
 // Mutation: charges that survive a tip permanently mute an honest peer with occasional not_found.
 BOOST_AUTO_TEST_CASE(T35_charges_and_flag_reset_at_tip) {
     const auto c = make_body(735002);
-    Scripted s(0x7351, MIN_PEERS, 128, {c});
+    Scripted s(0x7351, 8, 128, {c});
     const auto peer = s.peers[0];
     for (std::uint64_t i = 0; i < 12; ++i) claim(s, c, peer, 0x3000 + i, i + 1);
     BOOST_REQUIRE(peer_of(s.host.stats(s.node), peer).over_quota);
@@ -552,7 +539,7 @@ BOOST_AUTO_TEST_CASE(T35_refusal_marks_reach_quota_without_a_report) {
         s.host.body_rule(s.node, peer, s.host.id_of(s.node, body), rule);
     };
     {
-        Scripted s(0x7352, MIN_PEERS, 128, {c});
+        Scripted s(0x7352, 8, 128, {c});
         const auto peer = s.peers[0];
         const auto bodies = make_bodies(735100, 25);
         for (std::size_t i = 0; i < bodies.size(); ++i) {
@@ -571,7 +558,7 @@ BOOST_AUTO_TEST_CASE(T35_refusal_marks_reach_quota_without_a_report) {
     }
     {
         // A mixture reaches Q together, but fault marks alone do not: 16 faults plus 2 refusals.
-        Scripted s(0x7353, MIN_PEERS, 128, {c});
+        Scripted s(0x7353, 8, 128, {c});
         const auto peer = s.peers[0];
         for (std::uint64_t i = 0; i < 8; ++i) claim(s, c, peer, 0x5000 + i, i + 1);
         const auto bodies = make_bodies(735200, 2);
@@ -588,7 +575,7 @@ BOOST_AUTO_TEST_CASE(T35_refusal_marks_reach_quota_without_a_report) {
 // Mutation: charging records to no one lets one peer fill P with live claims.
 BOOST_AUTO_TEST_CASE(T35_max_donor_claims_stops_one_peer_filling_pending) {
     const auto c = make_body(735004);
-    Scripted s(0x7354, MIN_PEERS, 128, {c});
+    Scripted s(0x7354, 8, 128, {c});
     const auto attacker = s.peers[0];
     // Outcomes come far later, so each record stays live.
     for (std::uint64_t i = 0; i < 100; ++i) {
@@ -613,9 +600,9 @@ BOOST_AUTO_TEST_CASE(T35_max_donor_claims_stops_one_peer_filling_pending) {
 }
 // Mutation: a global mark counter instead of a per-connection one lets an attacker block recovery from honest peers.
 BOOST_AUTO_TEST_CASE(T35_worked_case_completes_through_other_peers) {
-    // §5.7's shape at N1: it holds c and lacks x. Peers hold both, and a wire peer fabricates. §8.1 (v5.37): 38 nodes,
-    // so every node is on at K=37.
-    constexpr NodeId nodes = MIN_NODES;
+    // §5.7's shape at N1: it holds c and lacks x. Peers hold both, and a wire peer fabricates. Eight nodes, so every
+    // K is at least 7, the owner's floor. At K=3 and 4 this case pinned small-K churn and not recovery.
+    constexpr NodeId nodes = 8;
     const auto c = make_body(735005), x = make_body(735006);
     Host h(0x7355);
     h.add_node(default_config(128, 1), tip_with({c}));
@@ -653,7 +640,6 @@ BOOST_AUTO_TEST_CASE(T35_global_ceiling_needs_ceil_f_over_q_peer_ids) {
         // M=1: refusals make one mark each, so 8 peers at Q=16 hold 128 of F=136, and the
         // ninth peer reaches the ceiling after 8 more.
         Scripted s(0x7356, 9, 1, {c});
-        const auto s_quorum = silent_peers(s.host, s.node); // §8.1: 37 more pollable peers, so the node is on.
         const auto bodies = make_bodies(735300, 9 * 16);
         std::size_t next = 0;
         PollId poll_id = 1;
@@ -687,7 +673,6 @@ BOOST_AUTO_TEST_CASE(T35_global_ceiling_needs_ceil_f_over_q_peer_ids) {
         // Not_found makes one probation mark and one unavailable mark: Q=16 is 8 IDs per peer,
         // so each table needs 17 peers, about twice the ceiling above.
         Scripted s(0x7357, 17, 1, {c});
-        const auto s_quorum = silent_peers(s.host, s.node); // §8.1: 37 more pollable peers, so the node is on.
         PollId poll_id = 1;
         ShortId next = 0xa000;
         for (std::size_t p = 0; p < 16; ++p) {

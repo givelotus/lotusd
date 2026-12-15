@@ -7,13 +7,10 @@
 #include <rpc/server.h>
 #include <rpc/util.h>
 
-#include <chainparams.h>
-#include <common/args.h>
 #include <config.h>
 #include <interfaces/chain.h>
 #include <logging.h>
 #include <node/context.h>
-#include <util/strencodings.h>
 #include <util/time.h>
 
 #include <test/util/setup_common.h>
@@ -53,20 +50,10 @@ private:
 
 class RPCTestingSetup : public TestingSetup {
 public:
-    explicit RPCTestingSetup(const ChainType chain_type = ChainType::MAIN)
-        : TestingSetup{chain_type} {}
     UniValue
     TransformParams(const UniValue &params,
                     std::vector<std::pair<std::string, bool>> arg_names) const;
     UniValue CallRPC(const std::string &args);
-};
-
-struct RegtestRPCTestingSetup : RPCTestingSetup {
-    RegtestRPCTestingSetup() : RPCTestingSetup{ChainType::REGTEST} {}
-};
-
-struct TestnetRPCTestingSetup : RPCTestingSetup {
-    TestnetRPCTestingSetup() : RPCTestingSetup{ChainType::TESTNET} {}
 };
 
 UniValue RPCTestingSetup::TransformParams(
@@ -216,9 +203,7 @@ BOOST_AUTO_TEST_CASE(rpc_namedonlyparams) {
             R"({"code":-8,"message":"Parameter options specified twice both as positional and named argument"})"));
 }
 
-// The calls that build and sign a transaction in the inherited format run on
-// regtest, the one chain that accepts it.
-BOOST_FIXTURE_TEST_CASE(rpc_rawparams, RegtestRPCTestingSetup) {
+BOOST_AUTO_TEST_CASE(rpc_rawparams) {
     // Test raw transaction API argument handling
     UniValue r;
 
@@ -292,7 +277,7 @@ BOOST_AUTO_TEST_CASE(rpc_togglenetwork) {
     BOOST_CHECK_EQUAL(netState, true);
 }
 
-BOOST_FIXTURE_TEST_CASE(rpc_rawsign, RegtestRPCTestingSetup) {
+BOOST_AUTO_TEST_CASE(rpc_rawsign) {
     UniValue r;
     // input is a 1-of-2 multisig (so is output):
     std::string prevout = "[{\"txid\":"
@@ -306,12 +291,12 @@ BOOST_FIXTURE_TEST_CASE(rpc_rawsign, RegtestRPCTestingSetup) {
                           "abd8bcd4f122c6155b1b21027e940bb73ab8732bfdf7f9216ece"
                           "fca5b94d6df834e77e108f68e66f126044c052ae\"}]";
     r = CallRPC(std::string("createrawtransaction ") + prevout + " " +
-                "{\"2N9PNhtGuyeF95Sybt7AT8QnBQvgiFWgEyV\":11}");
+                "{\"3HqAe9LtNBjnsfM4CyYaWTnvCaUYT7v4oZ\":11}");
     std::string notsigned = r.get_str();
     std::string privkey1 =
-        "\"cREXSWp1AanKYX81uR8cKjuAmY1HpN6CBNxKoMgbapjrkuEooecf\"";
+        "\"KzsXybp9jX64P5ekX1KUxRQ79Jht9uzW7LorgwE65i5rWACL6LQe\"";
     std::string privkey2 =
-        "\"cQ4d7zLkkX8DE87MYPQHZCDXnk2u5mADLzJnrShuqvgHz1QTEXkV\"";
+        "\"Kyhdf5LuKTRx4ge69ybABsiUAWjVRK4XGxAKk2FQLp2HjGMy87Z4\"";
     r = CallRPC(std::string("signrawtransactionwithkey ") + notsigned + " [] " +
                 prevout);
     BOOST_CHECK(r.get_obj().find_value("complete").get_bool() == false);
@@ -320,7 +305,7 @@ BOOST_FIXTURE_TEST_CASE(rpc_rawsign, RegtestRPCTestingSetup) {
     BOOST_CHECK(r.get_obj().find_value("complete").get_bool() == true);
 }
 
-BOOST_FIXTURE_TEST_CASE(rpc_rawsign_missing_amount, RegtestRPCTestingSetup) {
+BOOST_AUTO_TEST_CASE(rpc_rawsign_missing_amount) {
     // Old format, missing amount parameter for prevout should generate
     // an RPC error.  This is because of new replay-protected tx's require
     // nonzero amount present in signed tx.
@@ -338,12 +323,12 @@ BOOST_FIXTURE_TEST_CASE(rpc_rawsign_missing_amount, RegtestRPCTestingSetup) {
                           "abd8bcd4f122c6155b1b21027e940bb73ab8732bfdf7f9216ece"
                           "fca5b94d6df834e77e108f68e66f126044c052ae\"}]";
     r = CallRPC(std::string("createrawtransaction ") + prevout + " " +
-                "{\"2N9PNhtGuyeF95Sybt7AT8QnBQvgiFWgEyV\":11}");
+                "{\"3HqAe9LtNBjnsfM4CyYaWTnvCaUYT7v4oZ\":11}");
     std::string notsigned = r.get_str();
     std::string privkey1 =
-        "\"cREXSWp1AanKYX81uR8cKjuAmY1HpN6CBNxKoMgbapjrkuEooecf\"";
+        "\"KzsXybp9jX64P5ekX1KUxRQ79Jht9uzW7LorgwE65i5rWACL6LQe\"";
     std::string privkey2 =
-        "\"cQ4d7zLkkX8DE87MYPQHZCDXnk2u5mADLzJnrShuqvgHz1QTEXkV\"";
+        "\"Kyhdf5LuKTRx4ge69ybABsiUAWjVRK4XGxAKk2FQLp2HjGMy87Z4\"";
 
     bool exceptionThrownDueToMissingAmount = false,
          errorWasMissingAmount = false;
@@ -361,7 +346,7 @@ BOOST_FIXTURE_TEST_CASE(rpc_rawsign_missing_amount, RegtestRPCTestingSetup) {
     BOOST_CHECK(errorWasMissingAmount == true);
 }
 
-BOOST_FIXTURE_TEST_CASE(rpc_createraw_op_return, RegtestRPCTestingSetup) {
+BOOST_AUTO_TEST_CASE(rpc_createraw_op_return) {
     BOOST_CHECK_NO_THROW(
         CallRPC("createrawtransaction "
                 "[{\"txid\":"
@@ -400,149 +385,6 @@ BOOST_FIXTURE_TEST_CASE(rpc_createraw_op_return, RegtestRPCTestingSetup) {
                 "\"010203040506070809101112131415161718192021222324252627282930"
                 "31323334353637383940414243444546474849505152535455565758596061"
                 "6263646566676869707172737475767778798081\"}"));
-}
-
-// Where the chain accepts no inherited-format transaction, every call that
-// can only build, sign or combine one refuses with the one error, which names
-// the call to use instead. Decoding stays, and createmultisig gives the
-// native address.
-static void CheckInheritedFormatRefused(RPCTestingSetup &setup,
-                                        const std::string &address_prefix) {
-    // A version 1 transaction and an inherited-format PSBT of a version 2
-    // one.
-    const std::string rawtx =
-        "0100000001a15d57094aa7a21a28cb20b59aab8fc7d1149a3bdbcddba9c622e4f5f6a9"
-        "9ece010000006c493046022100f93bb0e7d8db7bd46e40132d1f8242026e045f03a0ef"
-        "e71bbb8e3f475e970d790221009337cd7f1f929f00cc6ff01f03729b069a7c21b59b17"
-        "36ddfee5db5946c5da8c0121033b9b137ee87d5a812d6f506efdd37f0affa7ffc31071"
-        "1c06c7f3e097c9447c52ffffffff0100e1f505000000001976a9140389035a9225b383"
-        "9e2bbf32d826a1e222031fd888ac00000000";
-    const std::string unsigned_tx =
-        "0200000001a15d57094aa7a21a28cb20b59aab8fc7d1149a3bdbcddba9c622e4f5f6a9"
-        "9ece0100000000ffffffff0100e1f505000000001976a9140389035a9225b3839e2bbf"
-        "32d826a1e222031fd888ac00000000";
-    // psbt magic, the unsigned transaction as global field 0, an empty
-    // input map and an empty output map.
-    const std::string psbt = EncodeBase64(
-        ParseHex("70736274ff0100" + strprintf("%02x", unsigned_tx.size() / 2) +
-                 unsigned_tx + "000000"));
-    const std::string input =
-        "[{\"txid\":\"b4cc287e58f87cdae59417329f710f3ecd75a4ee1d2872b7248f5097"
-        "7c8493f3\",\"vout\":1}]";
-
-    const std::vector<std::pair<std::string, std::string>> refused{
-        {"createrawtransaction " + input + " {}",
-         "walletcreatefundednativepsbt, sendtoaddress or sendmany"},
-        {"createrawtransaction [] {}",
-         "walletcreatefundednativepsbt, sendtoaddress or sendmany"},
-        {"createpsbt " + input + " {}", "walletcreatefundednativepsbt"},
-        {"signrawtransactionwithkey " + rawtx + " []",
-         "walletprocesspsbt on a native PSBT"},
-        {"combinerawtransaction [\"" + rawtx + "\"]",
-         "combinepsbt on native PSBTs"},
-        {"converttopsbt " + unsigned_tx,
-         "a version 7 transaction, or walletcreatefundednativepsbt"},
-        {"combinepsbt [\"" + psbt + "\"]",
-         "a native PSBT (walletcreatefundednativepsbt)"},
-        {"finalizepsbt " + psbt,
-         "a native PSBT (walletcreatefundednativepsbt)"},
-        {"utxoupdatepsbt " + psbt,
-         "a native PSBT (walletcreatefundednativepsbt)"},
-        {"joinpsbts [\"" + psbt + "\",\"" + psbt + "\"]",
-         "walletcreatefundednativepsbt, which funds one payment"},
-        {"analyzepsbt " + psbt,
-         "decodepsbt and finalizepsbt on a native PSBT"},
-    };
-    for (const auto &[call, instead] : refused) {
-        BOOST_CHECK_EXCEPTION(
-            setup.CallRPC(call), std::runtime_error,
-            HasReason("This call works only with transactions in the "
-                      "inherited format, which this network does not accept. "
-                      "Use " +
-                      instead + "."));
-    }
-
-    // Decoding stays available.
-    UniValue r = setup.CallRPC("decoderawtransaction " + rawtx);
-    BOOST_CHECK_EQUAL(r.find_value("version").getInt<int>(), 1);
-    r = setup.CallRPC("decodepsbt " + psbt);
-    BOOST_CHECK_EQUAL(r["tx"]["version"].getInt<int>(), 2);
-    BOOST_CHECK_NO_THROW(setup.CallRPC(
-        "decodescript 76a9140389035a9225b3839e2bbf32d826a1e222031fd888ac"));
-
-    // createmultisig makes the native address, and no other.
-    const std::string keys =
-        "[\"0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f8179"
-        "8\",\"02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c70"
-        "9ee5\",\"02f9308a019258c31049344f85f89d5229b531c845836f99b08601f113b"
-        "ce036f9\"]";
-    r = setup.CallRPC("createmultisig 2 " + keys);
-    BOOST_CHECK(r["address"].get_str().starts_with(address_prefix + "1q"));
-    // The 2-of-3 script of the consensus vectors, over the same three keys.
-    BOOST_CHECK_EQUAL(
-        r["redeemScript"].get_str(),
-        "2079be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f8179820"
-        "c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee520f9"
-        "308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f94f50c"
-        "4");
-    BOOST_CHECK(!r.exists("descriptor"));
-    BOOST_CHECK_EQUAL(setup.CallRPC("createmultisig 2 " + keys + " native")
-                          .write(),
-                      r.write());
-    BOOST_CHECK_EXCEPTION(
-        setup.CallRPC("createmultisig 2 " + keys + " legacy"),
-        std::runtime_error,
-        HasReason("Unknown address_type; this network has only native "
-                  "addresses"));
-}
-
-BOOST_AUTO_TEST_CASE(inherited_format_refused_on_mainnet) {
-    CheckInheritedFormatRefused(*this, "xpi");
-}
-
-BOOST_FIXTURE_TEST_CASE(inherited_format_refused_on_testnet,
-                        TestnetRPCTestingSetup) {
-    CheckInheritedFormatRefused(*this, "txpi");
-}
-
-// Regtest accepts the inherited format: the same calls work there, and
-// createmultisig gives the inherited address unless the native one is asked
-// for.
-BOOST_FIXTURE_TEST_CASE(inherited_format_available_on_regtest,
-                        RegtestRPCTestingSetup) {
-    const std::string unsigned_tx =
-        CallRPC("createrawtransaction "
-                "[{\"txid\":\"b4cc287e58f87cdae59417329f710f3ecd75a4ee1d2872b7"
-                "248f50977c8493f3\",\"vout\":1}] {}")
-            .get_str();
-    const std::string psbt = CallRPC("converttopsbt " + unsigned_tx).get_str();
-    BOOST_CHECK_EQUAL(
-        CallRPC("createpsbt "
-                "[{\"txid\":\"b4cc287e58f87cdae59417329f710f3ecd75a4ee1d2872b7"
-                "248f50977c8493f3\",\"vout\":1}] {}")
-            .get_str(),
-        psbt);
-    BOOST_CHECK_EQUAL(CallRPC("combinepsbt [\"" + psbt + "\"]").get_str(),
-                      psbt);
-    BOOST_CHECK_NO_THROW(CallRPC("finalizepsbt " + psbt));
-    BOOST_CHECK_NO_THROW(CallRPC("analyzepsbt " + psbt));
-    BOOST_CHECK_NO_THROW(
-        CallRPC("signrawtransactionwithkey " + unsigned_tx + " []"));
-    // Past the refusal: it looks for the coin the transaction spends.
-    BOOST_CHECK_EXCEPTION(
-        CallRPC("combinerawtransaction [\"" + unsigned_tx + "\"]"),
-        std::runtime_error, HasReason("Input not found or already spent"));
-    const std::string keys =
-        "[\"0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f8179"
-        "8\",\"02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c70"
-        "9ee5\"]";
-    UniValue r = CallRPC("createmultisig 1 " + keys);
-    BOOST_CHECK(r.exists("descriptor"));
-    BOOST_CHECK(!r["address"].get_str().starts_with("rxpi1"));
-    BOOST_CHECK_EQUAL(CallRPC("createmultisig 1 " + keys + " legacy").write(),
-                      r.write());
-    r = CallRPC("createmultisig 1 " + keys + " native");
-    BOOST_CHECK(r["address"].get_str().starts_with("rxpi1q"));
 }
 
 BOOST_AUTO_TEST_CASE(rpc_format_monetary_values) {
@@ -1096,33 +938,6 @@ BOOST_AUTO_TEST_CASE(rpc_parse_descriptor_range) {
         BOOST_CHECK_EXCEPTION(
             ParseDescriptorRange(range(low, high)), UniValue,
             HasJSON(R"({"code":-8,"message":")" + error + R"("})"));
-    }
-}
-
-// getchainconfig tells a client whether the network takes transactions in the
-// inherited format. Only regtest does.
-BOOST_AUTO_TEST_CASE(getchainconfig_reports_legacy_transactions_per_network) {
-    if (RPCIsInWarmup(nullptr)) {
-        SetRPCWarmupFinished();
-    }
-    for (const ChainType type :
-         {ChainType::MAIN, ChainType::TESTNET, ChainType::REGTEST}) {
-        const auto params = CreateChainParams(ArgsManager{}, type);
-        GlobalConfig config;
-        config.SetChainParams(*params);
-        JSONRPCRequest request;
-        request.context = &m_node;
-        request.strMethod = "getchainconfig";
-        request.params = UniValue(UniValue::VARR);
-        const UniValue result = tableRPC.execute(config, request);
-        BOOST_CHECK_EQUAL(result["chain"]["network"].get_str(),
-                          params->GetChainTypeString());
-        const UniValue &features = result["features"];
-        BOOST_CHECK_EQUAL(features["legacytransactions"].get_bool(),
-                          type == ChainType::REGTEST);
-        BOOST_CHECK_EQUAL(features["legacytransactions"].get_bool(),
-                          params->GetConsensus().allowLegacyTransactions);
-        BOOST_CHECK(features["nativetransactions"].get_bool());
     }
 }
 

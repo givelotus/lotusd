@@ -1,33 +1,25 @@
 # Copyright (c) 2026 The Lotus developers
 # Distributed under the MIT software license; see the accompanying COPYING.
-# Acceptance registration: specification §1–§10 and T1–T16.
+# Frozen acceptance registration: specification §1–§10 and T1–T16.
 
 include(TestSuite)
 create_test_suite(snowstorm)
 add_dependencies(check check-snowstorm)
 
-set(SNOWSTORM_SPEC_ROOT "" CACHE PATH "Parent repository containing docs/lotus/snowstorm-core.md")
+set(SNOWSTORM_SPEC_ROOT "" CACHE PATH "Parent repository containing docs/lotus-v2/snowstorm.md")
 if(NOT SNOWSTORM_SPEC_ROOT)
-    # The specification lives in the parent repository. A build from a source
-    # archive, or on a machine without git, has neither and skips these tests.
-    find_package(Git QUIET)
-    if(Git_FOUND)
-        foreach(_snowstorm_git_query --show-superproject-working-tree --show-toplevel)
-            if(NOT SNOWSTORM_SPEC_ROOT)
-                execute_process(COMMAND "${GIT_EXECUTABLE}" -C "${CMAKE_SOURCE_DIR}" rev-parse ${_snowstorm_git_query}
-                    OUTPUT_VARIABLE SNOWSTORM_SPEC_ROOT OUTPUT_STRIP_TRAILING_WHITESPACE
-                    ERROR_QUIET)
-            endif()
-        endforeach()
+    execute_process(COMMAND git -C "${CMAKE_SOURCE_DIR}" rev-parse --show-superproject-working-tree
+        OUTPUT_VARIABLE SNOWSTORM_SPEC_ROOT OUTPUT_STRIP_TRAILING_WHITESPACE
+        RESULT_VARIABLE _snowstorm_git_result)
+    if(NOT _snowstorm_git_result EQUAL 0 OR NOT SNOWSTORM_SPEC_ROOT)
+        execute_process(COMMAND git -C "${CMAKE_SOURCE_DIR}" rev-parse --show-toplevel
+            OUTPUT_VARIABLE SNOWSTORM_SPEC_ROOT OUTPUT_STRIP_TRAILING_WHITESPACE
+            COMMAND_ERROR_IS_FATAL ANY)
     endif()
 endif()
-if(NOT SNOWSTORM_SPEC_ROOT)
-    message(STATUS "Skipping Snowstorm contract tests: no parent repository found (set SNOWSTORM_SPEC_ROOT to enable)")
-    return()
-endif()
 get_filename_component(SNOWSTORM_SPEC_ROOT "${SNOWSTORM_SPEC_ROOT}" REALPATH)
-if(NOT EXISTS "${SNOWSTORM_SPEC_ROOT}/docs/lotus/snowstorm-core.md")
-    message(STATUS "Skipping Snowstorm contract tests: docs/lotus/snowstorm-core.md not found (set SNOWSTORM_SPEC_ROOT to enable)")
+if(NOT EXISTS "${SNOWSTORM_SPEC_ROOT}/docs/lotus-v2/snowstorm.md")
+    message(STATUS "Skipping Snowstorm contract tests: docs/lotus-v2/snowstorm.md not found (set SNOWSTORM_SPEC_ROOT to enable)")
     return()
 endif()
 
@@ -86,6 +78,10 @@ add_test_runner(snowstorm oracles snowstorm-oracle-self-tests)
 add_test(NAME snowstorm_oracle_self_tests COMMAND snowstorm-oracle-self-tests)
 add_test(NAME snowstorm_acceptance
     COMMAND test-snowstorm --run_test=snowstorm_acceptance --report_level=detailed)
+add_test(NAME snowstorm_acceptance_frozen
+    COMMAND "${CMAKE_COMMAND}" "-DSNOWSTORM_SOURCE_ROOT=${CMAKE_SOURCE_DIR}"
+        "-DSNOWSTORM_SPEC_ROOT=${SNOWSTORM_SPEC_ROOT}"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/check_frozen.cmake")
 add_test(NAME snowstorm_acceptance_no_oracle_access
     COMMAND "${CMAKE_COMMAND}" "-DSNOWSTORM_SOURCE_ROOT=${CMAKE_SOURCE_DIR}"
         -P "${CMAKE_CURRENT_SOURCE_DIR}/check_no_oracle.cmake")
@@ -94,7 +90,7 @@ add_test(NAME snowstorm_acceptance_determinism_processes
         "-DSNOWSTORM_SPEC_ROOT=${SNOWSTORM_SPEC_ROOT}"
         -P "${CMAKE_CURRENT_SOURCE_DIR}/check_determinism.cmake")
 set_tests_properties(snowstorm_oracle_self_tests snowstorm_acceptance
-    snowstorm_acceptance_no_oracle_access
+    snowstorm_acceptance_frozen snowstorm_acceptance_no_oracle_access
     snowstorm_acceptance_determinism_processes PROPERTIES LABELS "snowstorm;contract")
 set_tests_properties(snowstorm_acceptance PROPERTIES TIMEOUT 7200)
 set_tests_properties(snowstorm_acceptance_determinism_processes PROPERTIES
@@ -102,6 +98,9 @@ set_tests_properties(snowstorm_acceptance_determinism_processes PROPERTIES
 
 # Keep direct suite invocation equivalent to its CTest contract guards.
 add_custom_target(check-snowstorm-guards
+    COMMAND "${CMAKE_COMMAND}" "-DSNOWSTORM_SOURCE_ROOT=${CMAKE_SOURCE_DIR}"
+        "-DSNOWSTORM_SPEC_ROOT=${SNOWSTORM_SPEC_ROOT}"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/check_frozen.cmake"
     COMMAND "${CMAKE_COMMAND}" "-DSNOWSTORM_SOURCE_ROOT=${CMAKE_SOURCE_DIR}"
         -P "${CMAKE_CURRENT_SOURCE_DIR}/check_no_oracle.cmake"
     COMMAND "${CMAKE_COMMAND}" "-DSNOWSTORM_TEST_EXECUTABLE=$<TARGET_FILE:test-snowstorm>"

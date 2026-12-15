@@ -44,9 +44,7 @@ class MiningTest(BitcoinTestFramework):
         mining_info = node.getmininginfo()
         assert_equal(mining_info["blocks"], 200)
         assert_equal(mining_info["currentblocktx"], 0)
-        # An empty template counts the room it keeps beside its transactions:
-        # the header, the transaction count and the largest coinbase, framed.
-        assert_equal(mining_info["currentblocksize"], 134 + 4 + 3 + 10_000)
+        assert_equal(mining_info["currentblocksize"], 1000)
 
         self.log.info("test blockversion")
         self.restart_node(0, extra_args=[f"-mocktime={t}", "-blockversion=1337"])
@@ -326,17 +324,6 @@ class MiningTest(BitcoinTestFramework):
         # Sanity check that maxtries supports large integers
         self.generatetoaddress(
             node, 1, node.get_deterministic_priv_key().address, pow(2, 32)
-        )
-
-        self.log.info("getblocktemplate needs a peer unless -gbtwithoutpeers is set")
-        # As the option's help says: regtest is no exception.
-        self.restart_node(0)
-        assert_equal(node.getconnectioncount(), 0)
-        assert_raises_rpc_error(-9, "is not connected", node.getblocktemplate)
-        self.restart_node(0, extra_args=["-gbtwithoutpeers=1"])
-        assert_equal(node.getconnectioncount(), 0)
-        assert_equal(
-            node.getblocktemplate()["previousblockhash"], node.getbestblockhash()
         )
 
 
