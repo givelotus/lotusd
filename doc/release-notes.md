@@ -13,10 +13,13 @@
   pushes false and the script goes on. CHECKSIGVERIFY and the two new
   opcodes CHECKMULTISIGVERIFY (c5) and CHECKDATASIGVERIFY (c6) push nothing
   and fail the script on such a signature; their checks are left to the
-  block's batch (BIP340, Ed25519) or verified in parallel (ECDSA), and they
-  cost less: 150 a BIP340 signature instead of 210, 32,000 an Ed25519
-  signature instead of 49,400. A malformed key, algorithm, message width,
-  count or bitfield is still a script error under both forms. CHECKMULTISIG
+  block's batch (BIP340, Ed25519) or verified in parallel (ECDSA). Each
+  price covers a deferred check alone in its batch, so a BIP340 or ECDSA
+  signature costs the same in both forms (210); an Ed25519 signature costs
+  41,000 under CHECKDATASIGVERIFY and 49,400 under CHECKDATASIG; a P-256
+  signature costs 720 in both forms, up from 620. A malformed key,
+  algorithm, message width, count or bitfield is still a script error under
+  both forms. CHECKMULTISIG
   no longer treats 64 zero bytes as an abstaining signer: it is a signature
   that does not verify. The public testnet is not reset: every script on it
   is a key-hash payment ending in CHECKSIG, whose result and price are

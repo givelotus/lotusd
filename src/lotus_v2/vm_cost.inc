@@ -75,25 +75,29 @@ VmCostUnits RawMul(VmCostUnits a, VmCostUnits b) {
 // Approved P05 prices that are not per-opcode table entries. Each signature
 // profile has two prices. The plain form (CHECKSIG, CHECKDATASIG,
 // CHECKMULTISIG) reports its answer, so it is checked when it runs, one
-// signature at a time; it is priced by that check. The VERIFY form
-// (CHECKSIGVERIFY, CHECKDATASIGVERIFY, CHECKMULTISIGVERIFY) fails the script
-// instead, so its check is left to the batch: BIP340 and Ed25519 are
-// verified together, the two ECDSA profiles one by one, in parallel, after
-// the scripts. A price is 1.5 times the measured time in units of the
-// reference hash (test_vm_cost_work, `batch` group, medians on the M5 Max of
-// 2026-12-15): BIP340 plain 207 with its preimage, VERIFY 148 in batches of
-// 1,024; Ed25519 plain 47,892, VERIFY 31,151 in batches of 8; P-256 plain
-// 664 and VERIFY 652 to 670; secp256k1 ECDSA plain 197 and VERIFY 195 to
-// 216. Deferring an ECDSA check saves no work, so its two prices are equal.
-// A VERIFY check alone in its batch (one transaction in the mempool) does at
-// most 0.93 hash-times of work per unit at these prices, under the 4.0 the
-// schedule allows.
+// signature at a time. The VERIFY form (CHECKSIGVERIFY, CHECKDATASIGVERIFY,
+// CHECKMULTISIGVERIFY) fails the script instead, so its check is left to the
+// collector: BIP340 and Ed25519 are verified together, the two ECDSA
+// profiles one by one, in parallel, after the scripts.
+//
+// A price is 1.5 times the measured time in units of the reference hash, and
+// it covers the costliest batch the charge can be checked in. That is a batch
+// of one: a block, or a mempool acceptance, may hold a single deferred
+// signature. Measured by test_vm_cost_work (`batch` group, medians of five
+// runs on the M5 Max of 2026-12-15; the calibration record is in the lotus
+// repository, docs/lotus/research/plans/lotus-v2-resource-calibration.md):
+// one signature per script, BIP340 costs 207 checked at once and 207
+// deferred alone; short batches are checked one by one, so deferring saves
+// nothing until batches reach about a thousand signatures. P-256 653 to 703
+// across its rows. Ed25519 48,468 checked at once, 40,083 deferred alone
+// (the batch equation shares the doublings of [S]B and [h]A even for one
+// signature). secp256k1 ECDSA 208 to 213 in either form.
 constexpr VmCostUnits APPROVED_SIG_BIP340 = 210;
-constexpr VmCostUnits APPROVED_SIG_BIP340_VERIFY = 150;
-constexpr VmCostUnits APPROVED_SIG_P256 = 620;
-constexpr VmCostUnits APPROVED_SIG_P256_VERIFY = 620;
+constexpr VmCostUnits APPROVED_SIG_BIP340_VERIFY = 210;
+constexpr VmCostUnits APPROVED_SIG_P256 = 720;
+constexpr VmCostUnits APPROVED_SIG_P256_VERIFY = 720;
 constexpr VmCostUnits APPROVED_SIG_ED25519 = 49'400;
-constexpr VmCostUnits APPROVED_SIG_ED25519_VERIFY = 32'000;
+constexpr VmCostUnits APPROVED_SIG_ED25519_VERIFY = 41'000;
 constexpr VmCostUnits APPROVED_SIG_ECDSA_K1 = 210;
 constexpr VmCostUnits APPROVED_SIG_ECDSA_K1_VERIFY = 210;
 constexpr VmCostUnits APPROVED_MERKLE_BASE = 3;
