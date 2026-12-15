@@ -243,6 +243,8 @@ struct OrderSetup : public WithSnowstormPolicy, public TestChain100Setup {
     //! Run by the jobs thread with cs_main held, after a drop offered a winner
     //! to the mempool.
     std::function<void()> at_move_in;
+    //! Run by the jobs thread, with no lock held, before a mempool capture.
+    std::function<void()> before_capture;
     ss::TipChanged tip;
     static constexpr NodeId PEER_A{10};
     static constexpr NodeId PEER_B{11};
@@ -287,6 +289,7 @@ struct OrderSetup : public WithSnowstormPolicy, public TestChain100Setup {
                     between_room_steps();
                 }
                 if (point == node::SnowstormHoldPoint::MOVE_IN && at_move_in) at_move_in();
+                if (point == node::SnowstormHoldPoint::CAPTURE && before_capture) before_capture();
             });
         host->Start();
         BOOST_REQUIRE(state->WaitFor([&] {
@@ -4885,6 +4888,80 @@ BOOST_AUTO_TEST_CASE(a_failed_fork_before_the_block_consumes_nothing) {
     const auto changed{NextTipChanged(*this, tips)};
     BOOST_CHECK_EQUAL(changed.consumed_epochs, 0U);
     BOOST_CHECK_EQUAL(changed.kept_epochs, 0U);
+}
+
+namespace {
+using Step = std::function<void()>;
+/**
+ * Freeze {t1} then {t2}, overflow the journal with more admissions than it
+ * holds, and connect a block of t1, in the order `run` puts the two steps.
+ * However the capture and the block fall, the tip changes once and keeps
+ * {t2} frozen, as a mark drained in order would.
+ */
+void CheckCarryAcrossCapture(OrderSetup &setup,
+                             const std::function<void(const Step &overflow, const Step &connect)> &run) {
+    setup.StartHost();
+    const auto t1{setup.NewTx()}, t2{setup.NewTx()};
+    setup.AdmitDirectly(t1);
+    setup.AdmitDirectly(t2);
+    setup.Settle();
+    FreezeLayers(setup, {{t1}, {t2}});
+    const size_t tips{setup.state->Count(Index<ss::TipChanged>())};
+    const int64_t host_tips{setup.HostCounter("tips")};
+    const int64_t overflows{setup.HostCounter("journal_overflows")};
+    run([&] { for (int i{0}; i < 6; ++i) setup.AdmitDirectly(setup.NewTx()); },
+        [&] {
+            setup.CreateAndProcessBlock(
+                Mutables({t1}), GetScriptForDestination(PKHash(setup.coinbaseKey.GetPubKey())));
+        });
+    const auto changed{NextTipChanged(setup, tips)};
+    BOOST_CHECK_GT(setup.HostCounter("journal_overflows"), overflows);
+    BOOST_CHECK_EQUAL(changed.consumed_epochs, 1U);
+    BOOST_CHECK_EQUAL(changed.kept_epochs, 1U);
+    // One block, one tip change.
+    setup.Settle();
+    BOOST_CHECK_EQUAL(setup.state->Count(Index<ss::TipChanged>()), tips + 1);
+    BOOST_CHECK_EQUAL(setup.HostCounter("tips"), host_tips + 1);
+}
+} // namespace
+
+// Contract §11.3 [2026-12-13], across a capture: the journal overflows, the
+// owner asks for a capture, and a block of the first layer connects before the
+// capture is taken. The capture takes the block's mark with the tip, so the
+// carry is decided from it, once.
+BOOST_AUTO_TEST_CASE(a_capture_taken_after_a_block_carries_the_rest) {
+    args.ForceSetArg("-snowstormjournalcap", "4");
+    std::atomic<bool> entered{false}, release{false};
+    // Released however the case ends, so the jobs thread can stop.
+    struct Release {
+        std::atomic<bool> &release;
+        ~Release() { release = true; }
+    } releasing{release};
+    CheckCarryAcrossCapture(*this, [&](const Step &overflow, const Step &connect) {
+        before_capture = [&] {
+            entered = true;
+            while (!release.load()) std::this_thread::sleep_for(std::chrono::milliseconds{1});
+        };
+        StallAfterDrain();
+        overflow();
+        state->Open();
+        BOOST_REQUIRE(MempoolReaches([&] { return entered.load(); }));
+        connect();
+        release = true;
+    });
+    before_capture = {};
+}
+
+// The same with the block connected before the owner reads the overflow: the
+// mark waits in the journal for the capture.
+BOOST_AUTO_TEST_CASE(a_block_drained_with_an_overflow_carries_the_rest) {
+    args.ForceSetArg("-snowstormjournalcap", "4");
+    CheckCarryAcrossCapture(*this, [&](const Step &overflow, const Step &connect) {
+        StallAfterDrain();
+        overflow();
+        connect();
+        state->Open();
+    });
 }
 
 namespace {
