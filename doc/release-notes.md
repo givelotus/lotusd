@@ -343,3 +343,10 @@ Lotus:
   fee floor and block cost change. A node of this version and one of an
   earlier version price such transactions differently and can disagree on
   whether a block is valid. Scripts without STATEVERIFY cost what they did.
+- An RPC or HTTP request that reads the published tip's UTXO tree no longer
+  stops the node when the tree store flushes twice while it reads. The
+  published tree holds the store's view of its nodes for up to eight
+  flushes that delete nodes; a request still reading after that fails on its
+  own with an error saying its tree is older than the node keeps, and the
+  node runs on. A node missing from a tree nobody holds is still a store
+  failure, and the node still stops.
