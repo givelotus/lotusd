@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Independent vectors for P03 b0-b4 (wide/unsigned math) and bd CHECKDATASIG.
+"""Independent vectors for P03 b0-b4 (wide/unsigned math), bd CHECKDATASIG
+and c6 CHECKDATASIGVERIFY.
 
 Usage: python3 differential_wide.py NATIVE_RUNNER [PYTHON_REFERENCE_ROOT]
 
 PYTHON_REFERENCE_ROOT is tools/lotus-v2-reference of givelotus/lotus; the
-vectors agree with it from main at 067ec4f6a6, where it takes P03's
-CHECKDATASIG rule. An older reference diverges on CHECKDATASIG.
+vectors agree with it from the main commit that adds CHECKDATASIGVERIFY.
+An older reference diverges on the data signature rule.
 
 The oracle here uses only Python big integers, `decimal`, `math.isqrt`, the
 published BIP340 CSV (bip340_test_vectors.csv, SHA-256 pinned below), the
@@ -19,11 +20,11 @@ results and push ONE, so an operation that wrongly accepts becomes success.
 With a reference root, static charges under the illustrative 1+operand+result
 schedule are compared as well. Profile 2 is strict prime-subgroup Ed25519.
 
-CHECKDATASIG follows P03's result rule (owner decision of 2026-12-15): a
-malformed key is a script error whatever the signature; an empty signature
-pushes false; a non-empty signature that is not 64 bytes, or that is 64 bytes
-and fails, is a script error (NULLFAIL). The oracle below states each case's
-cryptographic verdict and `datasig` applies that rule to it. Every divergence
+The data signature rule is the owner's decision of 2026-12-15 (P03): a
+malformed key, algorithm or message is a script error under both opcodes; a
+signature that does not verify, of any size, the empty one included, makes
+CHECKDATASIG push false and CHECKDATASIGVERIFY fail. The oracle states each
+case's verdict and `datasig` checks it under both opcodes. Every divergence
 is listed before the tool exits nonzero, so one run shows them all.
 """
 
@@ -366,18 +367,24 @@ SECP = Curve("secp256k1", 2**256 - 2**32 - 977, 0, 7,
 
 
 def datasig(group, sig, msg, key, algorithm, verdict, status=None):
-    """verdict: the signature's cryptographic result, True or False, or None
-    for a script error. A malformed P-256 key, off the curve or not below p,
-    is one too, as for every profile (not an operational error). P03 makes a
-    non-empty signature that fails a script error (NULLFAIL), so only an
-    empty signature can push false."""
-    if verdict is False and sig:
-        verdict = None
+    """verdict: whether the signature verifies, True or False, or None for
+    a script error from an operand that is not the signature (algorithm,
+    message width, key). A malformed P-256 key, off the curve or not below
+    p, is one, as for every profile (not an operational error). P03: a
+    signature that does not verify, of any size, the empty one included,
+    makes CHECKDATASIG push false and CHECKDATASIGVERIFY fail; a verifying
+    one makes CHECKDATASIG push true and CHECKDATASIGVERIFY push nothing.
+    Each vector is checked under both opcodes."""
     args = (sig, msg, key, n(algorithm))
     if verdict is None:
         check(group, 0xbd, args, None, status=status)
+        check(group, 0xc6, args, None, status=status, result_count=0)
     else:
         check(group, 0xbd, args, (n(int(verdict)),))
+        if verdict:
+            check(group, 0xc6, args, ())
+        else:
+            check(group, 0xc6, args, None, result_count=0)
 
 
 # BIP340 published vectors: profile 0 uses exact 32-byte messages, so other
@@ -401,8 +408,8 @@ for line in csv_bytes.decode().splitlines()[1:]:
     if verdict:
         flipped = bytes((msg[0] ^ 1,)) + msg[1:]
         datasig("BIP340", sig, flipped, key, 0, False)
-        datasig("BIP340", sig[:63], msg, key, 0, None)
-        datasig("BIP340", sig + b"\x01", msg, key, 0, None)
+        datasig("BIP340", sig[:63], msg, key, 0, False)
+        datasig("BIP340", sig + b"\x01", msg, key, 0, False)
         datasig("BIP340", sig, msg, b"\x02" + key, 0, None)
         # Same bytes under a different selector are not a BIP340 check.
         datasig("BIP340", sig, msg, key, 3, None)
@@ -455,8 +462,8 @@ def ecdsa_cases(curve, algorithm, count):
                                       low), msg, key, algorithm,
                     False if r + curve.n < 2**256 else True)
             datasig(group, curve.pack(r, curve.n), msg, key, algorithm, False)
-            datasig(group, sig[:63], msg, key, algorithm, None)
-            datasig(group, sig + b"\x00", msg, key, algorithm, None)
+            datasig(group, sig[:63], msg, key, algorithm, False)
+            datasig(group, sig + b"\x00", msg, key, algorithm, False)
             datasig(group, sig, msg[:31], key, algorithm, None)
             datasig(group, sig, msg + b"\x00", key, algorithm, None)
             datasig(group, sig, msg, key[1:], algorithm, None)        # x-only
@@ -580,9 +587,9 @@ openssl_sig = bytes.fromhex(
 datasig("ED25519", openssl_sig, ed_msg, openssl_pub, 2, True)
 datasig("ED25519", openssl_sig, bytes((ed_msg[0] ^ 1,)) + ed_msg[1:],
         openssl_pub, 2, False)
+datasig("ED25519", openssl_sig[:63], ed_msg, openssl_pub, 2, False)
+datasig("ED25519", openssl_sig + b"\x00", ed_msg, openssl_pub, 2, False)
 for bad_sig, bad_msg, bad_key in (
-        (openssl_sig[:63], ed_msg, openssl_pub),
-        (openssl_sig + b"\x00", ed_msg, openssl_pub),
         (openssl_sig, ed_msg[:31], openssl_pub),
         (openssl_sig, ed_msg + b"\x00", openssl_pub),
         (openssl_sig, ed_msg, openssl_pub[:31]),
@@ -617,15 +624,16 @@ any_sig, any_key = bytes(64), b"\x02" + SECP.g[0].to_bytes(32, "big")
 for algorithm in (-1, 4, 5, 255, MAX, MIN):
     datasig("SELECTOR", any_sig, bytes(32), any_key, algorithm, None)
 # A 32-zero key is canonical torsion: well formed, so a 64-byte signature
-# fails the check (NULLFAIL), not the key encoding.
+# does not verify (false), not a key encoding error.
 datasig("SELECTOR", bytes(64), bytes(32), bytes(32), 2, False)
 for sig, msg, key in ((b"", b"", b""), (bytes(64), bytes(31), bytes(32))):
     datasig("SELECTOR", sig, msg, key, 2, None)
 check("SELECTOR", 0xbd, (bytes(64), bytes(32), any_key, n(0)[:15]), None)
 check("SELECTOR", 0xbd, (bytes(32), any_key, n(3)), None)
-# P03: an empty signature pushes false, with no cryptographic check, for
-# every profile, given a well-formed key and a 32-byte message. A malformed
-# key or a message of another width is still a script error.
+# P03: an empty signature, like any that is not 64 bytes, pushes false with
+# no cryptographic check, for every profile, given a well-formed key and a
+# 32-byte message. A malformed key or a message of another width is still a
+# script error.
 ED_BASE = (4 * pow(5, -1, ED_P) % ED_P).to_bytes(32, "little")
 for algorithm, key, bad_key in (
         (0, SECP.g[0].to_bytes(32, "big"), SECP.p.to_bytes(32, "big")),
@@ -635,7 +643,7 @@ for algorithm, key, bad_key in (
     datasig("EMPTY-SIGNATURE", b"", bytes(32), key, algorithm, False)
     datasig("EMPTY-SIGNATURE", b"", bytes(32), bad_key, algorithm, None)
     datasig("EMPTY-SIGNATURE", b"", bytes(31), key, algorithm, None)
-    datasig("EMPTY-SIGNATURE", b"\x00", bytes(32), key, algorithm, None)
+    datasig("EMPTY-SIGNATURE", b"\x00", bytes(32), key, algorithm, False)
 # A canonical torsion Ed25519 key is well formed: empty is false.
 datasig("EMPTY-SIGNATURE", b"", bytes(32), bytes(32), 2, False)
 
@@ -663,7 +671,7 @@ if divergences:
     print("\n".join(divergences))
     raise SystemExit(f"{len(divergences)} divergences")
 total = sum(counts.values())
-print(f"{total} independent wide-math/CHECKDATASIG vectors agree "
+print(f"{total} independent wide-math/data signature vectors agree "
       f"({'native + Python reference' if reference else 'native'}): "
       + ", ".join(f"{k} {v}" for k, v in counts.items())
       + f"; max LOG2_Q64 gap below exact floor = {max_log_gap} units of 2^-64")

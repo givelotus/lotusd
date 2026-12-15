@@ -80,8 +80,8 @@ inline const uint8_t kTyped[] = {
     0xae, 0xa4, 0xa5, 0xaf, 0xb0, 0xb1, 0xb2, 0x88, 0x89, 0x8a, 0x8c, 0x8d,
     0x8e, 0x8f, 0x90, 0x91, 0x93, 0x94, 0xb8, 0xb9, 0xba, 0xbe, 0xc3, 0x7a,
     0x7c, 0x80, 0x7f, 0x81, 0x73, 0x74, 0x7d, 0x7e, 0x70, 0x78, 0x7b, 0x79,
-    0xc0, 0xc1, 0xbd, 0x61, 0x69, 0x6d, 0x6b, 0x65, 0x92, 0xa7, 0x75, 0x76,
-    0x77, 0x72, 0xc9, 0xca,
+    0xc0, 0xc1, 0xbd, 0xc6, 0xc4, 0xc5, 0x61, 0x69, 0x6d, 0x6b, 0x65, 0x92,
+    0xa7, 0x75, 0x76, 0x77, 0x72, 0xc9, 0xca,
     // Reads of the transaction and of the coins it spends.
     0xdb, 0xdc, 0xe6, 0xe7, 0xdf, 0xf0, 0xec, 0xc8, 0xcb, 0xcc, 0xcd, 0xd0,
     0xf1, 0xf5, 0xf6, 0xd1, 0xd3, 0xd4, 0xd5, 0xd6, 0xd8, 0xda, 0xde, 0xe0,
@@ -397,7 +397,8 @@ struct Generator {
                 }
                 Emit(op); stack.push_back(BYTES); break;
             }
-            case 0xbd: { // CHECKDATASIG under each of its four algorithms
+            case 0xbd:   // CHECKDATASIG under each of its four algorithms
+            case 0xc6: { // CHECKDATASIGVERIFY, which pushes nothing
                 const int algorithm = int(Pick(4));
                 Data({});
                 Data(Bytes(32, 9));
@@ -408,7 +409,32 @@ struct Generator {
                     Small(algorithm, algorithm);
                     Emit(0x60);
                 }
-                Emit(op); stack.push_back(BOOL); break;
+                Emit(op);
+                if (op == 0xbd) stack.push_back(BOOL);
+                break;
+            }
+            case 0xc4:   // CHECKMULTISIG: bitfield, m signatures, n keys
+            case 0xc5: { // CHECKMULTISIGVERIFY, which pushes nothing
+                const size_t n = 1 + Pick(9), m = 1 + Pick(n);
+                Bytes bitfield((n + 7) / 8);
+                for (size_t k = 0; k < m; ++k)
+                    bitfield[k / 8] |= uint8_t(1u << (k % 8));
+                Data(std::move(bitfield));
+                for (size_t k = 0; k < m; ++k)
+                    Data(Bytes(Pick(2) ? 64 : 0, uint8_t(rng())));
+                for (size_t k = 0; k < n; ++k) Data(Bytes(32, uint8_t(rng())));
+                if (Pick(4)) {
+                    Emit(uint16_t(0x4d + m));
+                    Emit(uint16_t(0x4d + n));
+                } else {
+                    // Counts that are not constants: priced for 64 signatures.
+                    Small(int(m), int(m));
+                    Small(int(n), int(n));
+                    Emit(0x60);
+                }
+                Emit(op);
+                if (op == 0xc4) stack.push_back(BOOL);
+                break;
             }
             case 0x65:
                 Emit(0x4e); Emit(op); break;
