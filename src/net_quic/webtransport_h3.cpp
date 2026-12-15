@@ -918,7 +918,9 @@ int H3Session::OnRecvData(int64_t stream_id, const uint8_t *data,
     if (m_conn) {
         m_conn->ExtendCredit(stream_id, len);
     }
-    if (stream_id != m_session_id || !m_accepted) {
+    // Once the session has ended its capsules mean nothing: they are not
+    // kept (the credit above lets the peer reach its FIN).
+    if (stream_id != m_session_id || !m_accepted || m_session_closed) {
         return 0;
     }
     m_capsule_rx.insert(m_capsule_rx.end(), data, data + len);
@@ -1043,6 +1045,8 @@ void H3Session::SessionEnded(uint32_t code, const std::string &reason) {
         return;
     }
     m_session_closed = true;
+    m_capsule_rx.clear();
+    m_capsule_rx.shrink_to_fit();
     if (m_handler) {
         m_handler->OnSessionClosed(*this, code, reason);
     }

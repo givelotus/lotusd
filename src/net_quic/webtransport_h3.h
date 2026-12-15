@@ -164,6 +164,13 @@ public:
     //! Tests: a second CONNECT on the same connection; its status is given
     //! to the handler's OnConnectResponse
     void SubmitExtraConnectForTest();
+    //! Tests: as if the CONNECT on stream `session_id` had been accepted
+    void AcceptForTest(int64_t session_id) {
+        m_session_id = session_id;
+        m_accepted = true;
+    }
+    //! Bytes received on the CONNECT stream and not yet parsed as capsules
+    size_t CapsuleBytesBuffered() const { return m_capsule_rx.size(); }
 
     // nghttp3 callbacks (static trampolines in the .cpp)
     int OnBeginHeaders(int64_t stream_id);
