@@ -74,6 +74,7 @@ add_executable(bitcoin-bench
 	readwriteblock.cpp
 	rollingbloom.cpp
 	txrelay_index.cpp
+	utxo_serving.cpp
 	utxo_tree_store.cpp
 	rpc_blockchain.cpp
 	rpc_mempool.cpp
