@@ -170,6 +170,14 @@ void FundTxInputInCoinsTip(ChainstateManager &chainman,
 
 BOOST_FIXTURE_TEST_SUITE(v2_protocol_handler_tests, RegTestingSetup)
 
+BOOST_AUTO_TEST_CASE(undo_requires_retained_active_parent) {
+    constexpr int tip = BLOCK_STATE_RETENTION + 10;
+    BOOST_CHECK(CanServeUndo(true, tip, 11));
+    BOOST_CHECK(!CanServeUndo(true, tip, 10));
+    BOOST_CHECK(!CanServeUndo(false, tip, 11));
+    BOOST_CHECK(!CanServeUndo(true, tip, 0));
+}
+
 BOOST_AUTO_TEST_CASE(shorttx_parallel_decode_matches_serial_wire) {
     ShortTxResponse response;
     response.context_id = uint256::ONE;
@@ -2042,6 +2050,36 @@ BOOST_AUTO_TEST_CASE(tachyon_avalanche_snapsync_reverse_peel_and_opt_out) {
     // A third swarm peer, so that one may miss an undo (notfound) and the
     // peel still has two others.
     const auto peer_spare{make_peer(965, 0xa0b0c065)};
+
+    // A peer present in both lookup tables should receive just one request
+    // for the missing block alongside the undo request.
+    auto *dual_peer = make_peer(966, 0xa0b0c066).release();
+    connman->AddTestNode(*dual_peer);
+    const auto original_status{WITH_LOCK(cs_main, return pivot_index->nStatus)};
+    WITH_LOCK(cs_main, pivot_index->nStatus = original_status.withData(false));
+    const bool started{v2_handler->StartReversePeelSwarm(
+        {dual_peer->GetId()}, swarm_err)};
+    WITH_LOCK(cs_main, pivot_index->nStatus = original_status);
+    BOOST_REQUIRE(started);
+    size_t requests{0};
+    {
+        V1TransportDeserializer decoder(config, dual_peer->GetId());
+        LOCK(dual_peer->cs_vSend);
+        for (const auto &chunk : dual_peer->vSendMsg) {
+            Span<const uint8_t> bytes{chunk};
+            while (!bytes.empty()) {
+                BOOST_REQUIRE_GE(decoder.Read(config, bytes), 0);
+                if (!decoder.Complete()) continue;
+                bool reject{false};
+                auto msg = decoder.GetMessage(NodeClock::time_point{}, reject);
+                BOOST_REQUIRE(!reject);
+                if (msg.m_type == NetMsgType::GETDATA) ++requests;
+            }
+        }
+    }
+    BOOST_CHECK_EQUAL(requests, 1U);
+    peerman->FinalizeNode(config, *dual_peer);
+    connman->ClearTestNodes();
 
     BOOST_REQUIRE(v2_handler->StartReversePeelSwarm(
         {peer_bad2.GetId(), peer_honest.GetId(), peer_spare->GetId()},
