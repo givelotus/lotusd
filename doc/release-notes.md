@@ -299,3 +299,6 @@ Lotus:
   the node's peer limits, kept itself open with QUIC PINGs, and held one of
   the 256 inbound WebTransport slots forever, so 16 addresses could fill
   them all.
+- Bytes a peer sends on a closed WebTransport session's CONNECT stream are
+  no longer buffered while the session lingers before the connection
+  closes.
