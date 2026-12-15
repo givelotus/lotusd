@@ -13,6 +13,7 @@ from test_framework.util import (
     assert_equal,
     assert_fee_amount,
     assert_raises_rpc_error,
+    coinbase_value,
     count_bytes,
 )
 from test_framework.wallet_util import test_address
@@ -55,21 +56,24 @@ class WalletTest(BitcoinTestFramework):
 
         self.log.info("Mining blocks...")
 
-        self.generate(self.nodes[0], 1, sync_fun=self.no_op)
+        [first_block] = self.generate(self.nodes[0], 1, sync_fun=self.no_op)
+        first_reward = coinbase_value(self.nodes[0], first_block)
+        assert first_reward > 0
 
         walletinfo = self.nodes[0].getwalletinfo()
-        assert_equal(walletinfo["immature_balance"], 50000000)
+        assert_equal(walletinfo["immature_balance"], first_reward)
         assert_equal(walletinfo["balance"], 0)
 
         self.sync_all(self.nodes[0:3])
-        self.generate(
+        node1_blocks = self.generate(
             self.nodes[1],
             COINBASE_MATURITY + 1,
             sync_fun=lambda: self.sync_all(self.nodes[0:3]),
         )
 
-        assert_equal(self.nodes[0].getbalance(), 50000000)
-        assert_equal(self.nodes[1].getbalance(), 50000000)
+        # One coinbase of each has matured.
+        assert_equal(self.nodes[0].getbalance(), first_reward)
+        assert_equal(self.nodes[1].getbalance(), coinbase_value(self.nodes[0], node1_blocks[0]))
         assert_equal(self.nodes[2].getbalance(), 0)
 
         # Check that only first and second nodes have UTXOs
@@ -85,23 +89,29 @@ class WalletTest(BitcoinTestFramework):
         txout = self.nodes[0].gettxout(
             txid=confirmed_txid, n=confirmed_index, include_mempool=False
         )
-        assert_equal(txout["value"], 50000000)
+        assert_equal(txout["value"], first_reward)
         txout = self.nodes[0].gettxout(
             txid=confirmed_txid, n=confirmed_index, include_mempool=True
         )
-        assert_equal(txout["value"], 50000000)
+        assert_equal(txout["value"], first_reward)
 
         # Send 21,000,000 XEC from 0 to 2 using sendtoaddress call.
-        self.nodes[0].sendtoaddress(self.nodes[2].getnewaddress(), 11000000)
+        first_send = self.nodes[0].sendtoaddress(self.nodes[2].getnewaddress(), 11000000)
         mempool_txid = self.nodes[0].sendtoaddress(
             self.nodes[2].getnewaddress(), 10000000
         )
+        # gettransaction reports a fee paid as a negative amount.
+        send_fees = -sum(
+            self.nodes[0].gettransaction(txid)["fee"]
+            for txid in (first_send, mempool_txid)
+        )
+        assert send_fees > 0
 
         self.log.info("test gettxout (second part)")
         # utxo spent in mempool should be visible if you exclude mempool
         # but invisible if you include mempool
         txout = self.nodes[0].gettxout(confirmed_txid, confirmed_index, False)
-        assert_equal(txout["value"], 50000000)
+        assert_equal(txout["value"], first_reward)
         txout = self.nodes[0].gettxout(confirmed_txid, confirmed_index, True)
         assert txout is None
         # new utxo from mempool should be invisible if you exclude mempool
@@ -117,8 +127,12 @@ class WalletTest(BitcoinTestFramework):
         walletinfo = self.nodes[0].getwalletinfo()
         assert_equal(walletinfo["immature_balance"], 0)
 
-        # Have node0 mine a block, thus it will collect its own fee.
-        self.generate(self.nodes[0], 1, sync_fun=lambda: self.sync_all(self.nodes[0:3]))
+        # Have node0 mine a block, thus it will collect the half of its own
+        # fees that does not burn.
+        [fee_block] = self.generate(
+            self.nodes[0], 1, sync_fun=lambda: self.sync_all(self.nodes[0:3])
+        )
+        fee_block_reward = coinbase_value(self.nodes[0], fee_block)
 
         # Exercise locking of unspent outputs
         unspent_0 = self.nodes[2].listunspent()[0]
@@ -196,13 +210,33 @@ class WalletTest(BitcoinTestFramework):
             [unspent_0], {self.nodes[1].getnewaddress(): 1000000}
         )
         tx = self.nodes[1].fundrawtransaction(tx)["hex"]
-        self.nodes[1].fundrawtransaction(tx, {"lockUnspents": True})
+
+        def funded_inputs(funded_hex):
+            return sorted(
+                (vin["txid"], vin["vout"])
+                for vin in self.nodes[1].decoderawtransaction(funded_hex)["vin"]
+            )
+
+        def locked_outputs():
+            return sorted(
+                (lock["txid"], lock["vout"])
+                for lock in self.nodes[1].listlockunspent()
+            )
+
+        # Funding a transaction that is already funded makes room for a
+        # change output by spending one more coin: what the first funding
+        # left as the fee is more than the smallest output the wallet makes.
+        # The locks are the inputs of the result, the locked one among them.
+        refunded = self.nodes[1].fundrawtransaction(tx, {"lockUnspents": True})["hex"]
+        assert (unspent_0["txid"], unspent_0["vout"]) in funded_inputs(refunded)
+        assert_equal(locked_outputs(), funded_inputs(refunded))
 
         # fundrawtransaction can lock an input
-        self.nodes[1].lockunspent(True, [unspent_0])
+        self.nodes[1].lockunspent(True)
         assert_equal(len(self.nodes[1].listlockunspent()), 0)
         tx = self.nodes[1].fundrawtransaction(tx, {"lockUnspents": True})["hex"]
-        assert_equal(len(self.nodes[1].listlockunspent()), 1)
+        assert (unspent_0["txid"], unspent_0["vout"]) in funded_inputs(tx)
+        assert_equal(locked_outputs(), funded_inputs(tx))
 
         # Send transaction
         tx = self.nodes[1].signrawtransactionwithwallet(tx)["hex"]
@@ -216,9 +250,10 @@ class WalletTest(BitcoinTestFramework):
             sync_fun=lambda: self.sync_all(self.nodes[0:3]),
         )
 
-        # node0 should end up with 100 btc in block rewards plus fees, but
-        # minus the 21 plus fees sent to node2
-        assert_equal(self.nodes[0].getbalance(), 100000000 - 21000000)
+        # node0 should end up with its two block rewards (the second holds
+        # the unburned half of the fees), minus the 21 plus fees sent to node2
+        node0_balance = first_reward + fee_block_reward - 21000000 - send_fees
+        assert_equal(self.nodes[0].getbalance(), node0_balance)
         assert_equal(self.nodes[2].getbalance(), 21000000)
 
         # Node0 should have two unspent outputs.
@@ -245,7 +280,8 @@ class WalletTest(BitcoinTestFramework):
         self.generate(self.nodes[1], 1, sync_fun=lambda: self.sync_all(self.nodes[0:3]))
 
         assert_equal(self.nodes[0].getbalance(), 0)
-        assert_equal(self.nodes[2].getbalance(), 94000000)
+        # Everything node0 had, less the 3,000,000 each transaction paid.
+        assert_equal(self.nodes[2].getbalance(), 21000000 + node0_balance - 6000000)
 
         # Verify that a spent output cannot be locked anymore
         spent_0 = {"txid": node0utxos[0]["txid"], "vout": node0utxos[0]["vout"]}
@@ -323,10 +359,11 @@ class WalletTest(BitcoinTestFramework):
         # 2. hex-changed one output to 0.0
         # 3. sign and send
         # 4. check if recipient (node0) can list the zero value tx
-        usp = self.nodes[1].listunspent(query_options={"minimumAmount": "49998000"})[0]
+        usp = self.nodes[1].listunspent()[0]
+        assert usp["amount"] > 11110000 + 2000
         inputs = [{"txid": usp["txid"], "vout": usp["vout"]}]
         outputs = {
-            self.nodes[1].getnewaddress(): 49998000,
+            self.nodes[1].getnewaddress(): usp["amount"] - 2000,
             self.nodes[0].getnewaddress(): 11110000,
         }
 

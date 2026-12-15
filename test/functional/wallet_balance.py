@@ -8,7 +8,11 @@ from decimal import Decimal
 from test_framework.address import ADDRESS_ECREG_UNSPENDABLE as ADDRESS_WATCHONLY
 from test_framework.blocktools import COINBASE_MATURITY
 from test_framework.test_framework import BitcoinTestFramework
-from test_framework.util import assert_equal, assert_raises_rpc_error
+from test_framework.util import (
+    assert_equal,
+    assert_raises_rpc_error,
+    coinbase_value,
+)
 
 
 def create_transactions(node, address, amt, fees):
@@ -66,48 +70,72 @@ class WalletTest(BitcoinTestFramework):
             assert "watchonly" not in self.nodes[1].getbalances()
 
         self.log.info("Mining blocks ...")
-        self.generate(self.nodes[0], 1)
-        self.generate(self.nodes[1], 1)
-        self.generatetoaddress(self.nodes[1], COINBASE_MATURITY + 1, ADDRESS_WATCHONLY)
+        [block_0] = self.generate(self.nodes[0], 1)
+        [block_1] = self.generate(self.nodes[1], 1)
+        watchonly_blocks = self.generatetoaddress(
+            self.nodes[1], COINBASE_MATURITY + 1, ADDRESS_WATCHONLY
+        )
+        # What each block paid to its miner. The first watch-only coinbase has
+        # matured; the rest are immature.
+        reward_0 = coinbase_value(self.nodes[0], block_0)
+        reward_1 = coinbase_value(self.nodes[0], block_1)
+        watchonly_trusted = coinbase_value(self.nodes[0], watchonly_blocks[0])
+        watchonly_immature = sum(
+            coinbase_value(self.nodes[0], block) for block in watchonly_blocks[1:]
+        )
+        # Fees of the transactions below, in the display unit.
+        fee_0 = Decimal("1000")
+        fee_1 = Decimal("1000")
+        # Node 1 sends more than its own coinbase holds, so its send has to
+        # spend the unconfirmed coin it received from node 0.
+        send_0 = Decimal("40000000")
+        send_1 = reward_1 + Decimal("10000000")
+        # Change of node 0's send, and of node 1's send (unconfirmed input).
+        change_0 = reward_0 - send_0 - fee_0
+        change_1 = send_0 + reward_1 - send_1 - fee_1
 
         if not self.options.descriptors:
             # Tests legacy watchonly behavior which is not present (and does not
             # need to be tested) in descriptor wallets
-            assert_equal(self.nodes[0].getbalances()["mine"]["trusted"], 50000000)
-            assert_equal(self.nodes[0].getwalletinfo()["balance"], 50000000)
-            assert_equal(self.nodes[1].getbalances()["mine"]["trusted"], 50000000)
+            assert_equal(self.nodes[0].getbalances()["mine"]["trusted"], reward_0)
+            assert_equal(self.nodes[0].getwalletinfo()["balance"], reward_0)
+            assert_equal(self.nodes[1].getbalances()["mine"]["trusted"], reward_1)
 
             assert_equal(
-                self.nodes[0].getbalances()["watchonly"]["immature"], 5000000000
+                self.nodes[0].getbalances()["watchonly"]["immature"],
+                watchonly_immature,
             )
             assert "watchonly" not in self.nodes[1].getbalances()
 
-            assert_equal(self.nodes[0].getbalance(), 50000000)
-            assert_equal(self.nodes[1].getbalance(), 50000000)
+            assert_equal(self.nodes[0].getbalance(), reward_0)
+            assert_equal(self.nodes[1].getbalance(), reward_1)
 
         self.log.info("Test getbalance with different arguments")
-        assert_equal(self.nodes[0].getbalance("*"), 50000000)
-        assert_equal(self.nodes[0].getbalance("*", 1), 50000000)
-        assert_equal(self.nodes[0].getbalance(minconf=1), 50000000)
+        assert_equal(self.nodes[0].getbalance("*"), reward_0)
+        assert_equal(self.nodes[0].getbalance("*", 1), reward_0)
+        assert_equal(self.nodes[0].getbalance(minconf=1), reward_0)
 
         if not self.options.descriptors:
             assert_equal(
-                self.nodes[0].getbalance(minconf=0, include_watchonly=True), 100_000_000
+                self.nodes[0].getbalance(minconf=0, include_watchonly=True),
+                reward_0 + watchonly_trusted,
             )
-            assert_equal(self.nodes[0].getbalance("*", 1, True), 100_000_000)
+            assert_equal(
+                self.nodes[0].getbalance("*", 1, True), reward_0 + watchonly_trusted
+            )
         else:
             assert_equal(
-                self.nodes[0].getbalance(minconf=0, include_watchonly=True), 50_000_000
+                self.nodes[0].getbalance(minconf=0, include_watchonly=True), reward_0
             )
-            assert_equal(self.nodes[0].getbalance("*", 1, True), 50_000_000)
+            assert_equal(self.nodes[0].getbalance("*", 1, True), reward_0)
 
         assert_equal(
-            self.nodes[1].getbalance(minconf=0, include_watchonly=True), 50000000
+            self.nodes[1].getbalance(minconf=0, include_watchonly=True), reward_1
         )
 
         # Send 40 BTC from 0 to 1 and 60 BTC from 1 to 0.
         txs = create_transactions(
-            self.nodes[0], self.nodes[1].getnewaddress(), 40000000, [Decimal("10000")]
+            self.nodes[0], self.nodes[1].getnewaddress(), send_0, [fee_0]
         )
         self.nodes[0].sendrawtransaction(txs[0]["hex"])
         # sending on both nodes is faster than waiting for propagation
@@ -117,8 +145,8 @@ class WalletTest(BitcoinTestFramework):
         txs = create_transactions(
             self.nodes[1],
             self.nodes[0].getnewaddress(),
-            60000000,
-            [Decimal("10000"), Decimal("20000")],
+            send_1,
+            [fee_1, 2 * fee_1],
         )
         self.nodes[1].sendrawtransaction(txs[0]["hex"])
         # sending on both nodes is faster than waiting for propagation
@@ -172,18 +200,18 @@ class WalletTest(BitcoinTestFramework):
         # BTC, which is more than would be available if transaction 1 were
         # replaced.
 
-        def test_balances(*, fee_node_1=0):
+        def test_balances():
             # getbalances
             expected_balances_0 = {
                 "mine": {
                     "immature": Decimal("0E-2"),
                     # change from node 0's send
-                    "trusted": Decimal("9990000"),
-                    "untrusted_pending": Decimal("60000000.0"),
+                    "trusted": change_0,
+                    "untrusted_pending": send_1,
                 },
                 "watchonly": {
-                    "immature": Decimal("5000000000"),
-                    "trusted": Decimal("50000000.0"),
+                    "immature": watchonly_immature,
+                    "trusted": watchonly_trusted,
                     "untrusted_pending": Decimal("0E-2"),
                 },
             }
@@ -194,7 +222,7 @@ class WalletTest(BitcoinTestFramework):
                     "trusted": Decimal("0E-2"),
                     # Doesn't include output of node
                     # 0's send since it was spent
-                    "untrusted_pending": Decimal("30000000.0") - fee_node_1,
+                    "untrusted_pending": change_1,
                 }
             }
             if self.options.descriptors:
@@ -203,11 +231,11 @@ class WalletTest(BitcoinTestFramework):
             assert_equal(self.nodes[1].getbalances(), expected_balances_1)
             # getbalance without any arguments includes unconfirmed transactions, but not untrusted transactions
             # change from node 0's send
-            assert_equal(self.nodes[0].getbalance(), Decimal("9990000"))
+            assert_equal(self.nodes[0].getbalance(), change_0)
             # node 1's send had an unsafe input
             assert_equal(self.nodes[1].getbalance(), Decimal("0"))
             # Same with minconf=0
-            assert_equal(self.nodes[0].getbalance(minconf=0), Decimal("9990000"))
+            assert_equal(self.nodes[0].getbalance(minconf=0), change_0)
             assert_equal(self.nodes[1].getbalance(minconf=0), Decimal("0"))
             # getbalance with a minconf incorrectly excludes coins that have been spent more recently than the minconf blocks ago
             # TODO: fix getbalance tracking of coin spentness depth
@@ -215,23 +243,21 @@ class WalletTest(BitcoinTestFramework):
             assert_equal(self.nodes[1].getbalance(minconf=1), Decimal("0"))
             # getunconfirmedbalance
             # output of node 1's spend
-            assert_equal(self.nodes[0].getunconfirmedbalance(), Decimal("60000000"))
+            assert_equal(self.nodes[0].getunconfirmedbalance(), send_1)
 
             # Doesn't include output of node 0's send since it was spent
-            assert_equal(
-                self.nodes[1].getunconfirmedbalance(), Decimal("30000000") - fee_node_1
-            )
+            assert_equal(self.nodes[1].getunconfirmedbalance(), change_1)
             # getwalletinfo.unconfirmed_balance
             assert_equal(
                 self.nodes[0].getwalletinfo()["unconfirmed_balance"],
-                Decimal("60000000"),
+                send_1,
             )
             assert_equal(
                 self.nodes[1].getwalletinfo()["unconfirmed_balance"],
-                Decimal("30000000") - fee_node_1,
+                change_1,
             )
 
-        test_balances(fee_node_1=Decimal("10000"))
+        test_balances()
 
         # In the original Core version of this test, Node 1 would've bumped
         # the fee by 0.01 here to resend, but this is XEC, so it has 10000 XEC
@@ -242,26 +268,27 @@ class WalletTest(BitcoinTestFramework):
             "Test getbalance and getbalances.mine.untrusted_pending with conflicted"
             " unconfirmed inputs"
         )
-        test_balances(fee_node_1=Decimal("10000"))
+        test_balances()
 
         self.generatetoaddress(self.nodes[1], 1, ADDRESS_WATCHONLY)
 
         # balances are correct after the transactions are confirmed
         # node 1's send plus change from node 0's send
-        balance_node0 = Decimal("69990000")
-        # change from node 0's send
-        balance_node1 = Decimal("29990000")
+        balance_node0 = change_0 + send_1
+        # change from node 1's send
+        balance_node1 = change_1
         assert_equal(self.nodes[0].getbalances()["mine"]["trusted"], balance_node0)
         assert_equal(self.nodes[1].getbalances()["mine"]["trusted"], balance_node1)
         assert_equal(self.nodes[0].getbalance(), balance_node0)
         assert_equal(self.nodes[1].getbalance(), balance_node1)
 
-        # Send total balance away from node 1
+        # Send total balance away from node 1, but 10,000
+        remainder = Decimal("10000")
         txs = create_transactions(
             self.nodes[1],
             self.nodes[0].getnewaddress(),
-            Decimal("29970000"),
-            [Decimal("10000")],
+            balance_node1 - fee_1 - remainder,
+            [fee_1],
         )
         self.nodes[1].sendrawtransaction(txs[0]["hex"])
         self.generatetoaddress(self.nodes[1], 2, ADDRESS_WATCHONLY)
@@ -272,7 +299,7 @@ class WalletTest(BitcoinTestFramework):
         assert_equal(self.nodes[1].getbalance(minconf=3), Decimal("0"))
 
         # getbalance with minconf=2 will show the new balance.
-        assert_equal(self.nodes[1].getbalance(minconf=2), Decimal("10000"))
+        assert_equal(self.nodes[1].getbalance(minconf=2), remainder)
 
         # check mempool transactions count for wallet unconfirmed balance after
         # dynamically loading the wallet.
@@ -285,9 +312,11 @@ class WalletTest(BitcoinTestFramework):
         after = self.nodes[1].getbalances()["mine"]["untrusted_pending"]
         assert_equal(before + Decimal("100000"), after)
 
-        # Create a wallet txs which is not added to the mempool
+        # Create a wallet txs which is not added to the mempool. It spends
+        # all that node 0 has, bar 1,000,000.
+        wallet_tx_amount = self.nodes[0].getbalance(minconf=0) - Decimal("1000000")
         txid = self.nodes[0].createwallettransaction(
-            self.nodes[0].getnewaddress(), 99000000
+            self.nodes[0].getnewaddress(), wallet_tx_amount
         )
 
         self.log.info("Check that wallet txs not in the mempool are untrusted")
@@ -299,8 +328,10 @@ class WalletTest(BitcoinTestFramework):
         tx_orig = self.nodes[0].gettransaction(txid)["hex"]
         # Increase fee by 1 coin
         tx_replace = tx_orig.replace(
-            (99 * 10**8).to_bytes(8, "little", signed=True).hex(),
-            (98 * 10**8).to_bytes(8, "little", signed=True).hex(),
+            int(wallet_tx_amount * 100).to_bytes(8, "little", signed=True).hex(),
+            int((wallet_tx_amount - 1000000) * 100)
+            .to_bytes(8, "little", signed=True)
+            .hex(),
         )
         tx_replace = self.nodes[0].signrawtransactionwithwallet(tx_replace)["hex"]
         # Total balance is given by the sum of outputs of the tx
