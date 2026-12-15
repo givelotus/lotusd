@@ -155,6 +155,9 @@ add_custom_target(check-lotus-v2-sparse-state
 # Measures the in-memory UTXO commitment tree; see utxo_tree_bench.cpp.
 add_executable(lotus_v2_utxo_tree_bench utxo_tree_bench.cpp)
 target_link_libraries(lotus_v2_utxo_tree_bench lotus_v2_header)
+# Times the whole-set UtxoSet work of pivot install, snapshot load and a peel step.
+add_executable(utxo_set_bench utxo_set_bench.cpp)
+target_link_libraries(utxo_set_bench lotus_v2_sparse_state)
 
 add_library(lotus_v2_incremental_utxo STATIC incremental_utxo.cpp)
 target_link_libraries(lotus_v2_incremental_utxo PUBLIC lotus_v2_sparse_state)
