@@ -2,15 +2,22 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
-// CHECKMULTISIG (opcode c4) of the version 7 script engine:
+// CHECKMULTISIG (c4) and CHECKMULTISIGVERIFY (c5) of the version 7 script
+// engine:
 //
 //   bitfield sig_1 ... sig_m key_1 ... key_n N(m) N(n) CHECKMULTISIG -> Boolean
+//   bitfield sig_1 ... sig_m key_1 ... key_n N(m) N(n) CHECKMULTISIGVERIFY ->
+//
+// CHECKMULTISIG pushes true when every selected signature verifies and false
+// when any does not; CHECKMULTISIGVERIFY pushes nothing and fails unless all
+// verify. Malformed keys, counts and bitfields are script errors under both.
 //
 // The shared vectors are the reference model's
 // vectors/checkmultisig_vectors.json in the monorepo, written by its
 // gen_checkmultisig_vectors.py; src/test/data/checkmultisig_vectors.json is
 // a byte-identical copy.
 
+#include <lotus_v2/batch_randomizers.h>
 #include <lotus_v2/commitment.h>
 #include <lotus_v2/output.h>
 #include <lotus_v2/signing.h>
@@ -39,7 +46,9 @@ using namespace lotus::v2;
 namespace {
 
 constexpr uint8_t VM_CHECKMULTISIG = 0xc4;
+constexpr uint8_t VM_CHECKMULTISIGVERIFY = 0xc5;
 constexpr uint64_t SIG_PRICE = 210;
+constexpr uint64_t VERIFY_SIG_PRICE = 210;
 constexpr size_t MAX_KEYS = 64;
 // The node's launch limits and the approved schedule.
 constexpr VmProfile VM{10000, 65535, 8192, 1000, 1000, 65536, 64, 1000000};
@@ -173,12 +182,13 @@ std::vector<VmBytes> Keys(size_t n) {
 }
 
 VmBytes MultisigScript(const std::vector<VmBytes> &keys, size_t m,
-                       const VmBytes &suffix = {}) {
+                       const VmBytes &suffix = {},
+                       uint8_t opcode = VM_CHECKMULTISIG) {
     VmBytes script;
     for (const auto &key : keys) Push(script, key);
     Literal(script, int64_t(m));
     Literal(script, int64_t(keys.size()));
-    script.push_back(VM_CHECKMULTISIG);
+    script.push_back(opcode);
     script.insert(script.end(), suffix.begin(), suffix.end());
     return script;
 }
@@ -212,11 +222,21 @@ bool Succeeded(const VmChargedResult &result) {
 
 BOOST_FIXTURE_TEST_SUITE(vm_checkmultisig_tests, BasicTestingSetup)
 
+BOOST_AUTO_TEST_CASE(ed25519_batch_zero_draw_keeps_signature) {
+    std::array<uint8_t, 16> draw{};
+    const auto zero = Ed25519BatchWeight(draw.data());
+    BOOST_CHECK(std::any_of(zero.begin(), zero.end(),
+                            [](uint8_t byte) { return byte != 0; }));
+    draw.back() = 1;
+    BOOST_CHECK(zero != Ed25519BatchWeight(draw.data()));
+}
+
 BOOST_AUTO_TEST_CASE(opcode_is_assigned) {
     BOOST_CHECK(ClassifyVmOpcode(VM_CHECKMULTISIG) == VmOpcodeClass::Assigned);
-    for (uint8_t still_success : {0xc5, 0xc6, 0xc7}) {
-        BOOST_CHECK(ClassifyVmOpcode(still_success) == VmOpcodeClass::Success);
-    }
+    BOOST_CHECK(ClassifyVmOpcode(VM_CHECKMULTISIGVERIFY) ==
+                VmOpcodeClass::Assigned);
+    BOOST_CHECK(ClassifyVmOpcode(0xc6) == VmOpcodeClass::Assigned);
+    BOOST_CHECK(ClassifyVmOpcode(0xc7) == VmOpcodeClass::Success);
     // No longer an automatic success: without a context the counts are
     // still checked, and a well-formed call needs the transaction.
     BOOST_CHECK(EvaluateVm(VmBytes{VM_CHECKMULTISIG, 0x4c}, {}, VM).status ==
@@ -227,6 +247,8 @@ BOOST_AUTO_TEST_CASE(opcode_is_assigned) {
     BOOST_CHECK(no_context.status == VmStatus::Unsupported);
     BOOST_CHECK_EQUAL(no_context.error, "CHECKSIG needs authenticated context");
     BOOST_CHECK_EQUAL(uint64_t(Cost().opcode[VM_CHECKMULTISIG].base), SIG_PRICE);
+    BOOST_CHECK_EQUAL(uint64_t(Cost().opcode[VM_CHECKMULTISIGVERIFY].base),
+                      VERIFY_SIG_PRICE);
     std::string error;
     BOOST_CHECK(ValidateVmCostProfile(VM, Cost(), error));
 }
@@ -238,7 +260,10 @@ BOOST_AUTO_TEST_CASE(opcode_is_assigned) {
 BOOST_AUTO_TEST_CASE(shared_vectors) {
     const UniValue &vectors = Vectors();
     BOOST_CHECK_EQUAL(vectors["opcode"].get_str(), "c4");
+    BOOST_CHECK_EQUAL(vectors["verify_opcode"].get_str(), "c5");
     BOOST_CHECK_EQUAL(vectors["signature_price"].getInt<uint64_t>(), SIG_PRICE);
+    BOOST_CHECK_EQUAL(vectors["verify_signature_price"].getInt<uint64_t>(),
+                      VERIFY_SIG_PRICE);
     BOOST_CHECK_EQUAL(vectors["max_keys"].getInt<uint64_t>(), MAX_KEYS);
     const UniValue &cases = vectors["cases"];
     BOOST_REQUIRE(cases.size() >= 60);
@@ -487,25 +512,55 @@ BOOST_AUTO_TEST_CASE(signatures_must_match_the_selected_keys_in_order) {
     const auto keys = Keys(3);
     Spend spend(MultisigScript(keys, 2));
     const VmBytes s0 = spend.Sign(0), s1 = spend.Sign(1), s2 = spend.Sign(2);
-    auto refused = [&](const std::vector<VmBytes> &arguments) {
+    // NOT and CHECKMULTISIGVERIFY over the same keys, signed for their own
+    // scripts.
+    Spend negated(MultisigScript(keys, 2, VmBytes{0x9c}));
+    Spend verify(
+        MultisigScript(keys, 2, VmBytes{0x4e}, VM_CHECKMULTISIGVERIFY));
+    auto resign = [](const Spend &other, const std::vector<VmBytes> &arguments,
+                     const std::vector<int> &signers) {
+        std::vector<VmBytes> out{arguments[0]};
+        for (size_t k = 0; k < signers.size(); ++k)
+            out.push_back(signers[k] < 0 ? arguments[k + 1]
+                                         : other.Sign(size_t(signers[k])));
+        return out;
+    };
+    auto refused = [&](const std::vector<VmBytes> &arguments,
+                       const std::vector<int> &signers) {
+        // CHECKMULTISIG pushes false: the final stack fails.
         const auto result = spend.Run(arguments);
         BOOST_CHECK(result.invocation.status == VmStatus::Invalid);
-        BOOST_CHECK_EQUAL(result.invocation.error, "CHECKMULTISIG signature");
-        // Left to the batch, the script passes and the batch fails.
+        BOOST_CHECK_EQUAL(result.invocation.error, "unclean final stack");
+        // As the last instruction it may leave the checks to the batch: the
+        // script passes and the batch fails.
         BatchSigCollector batch;
         BOOST_CHECK(Succeeded(spend.Run(arguments, &batch)));
         BOOST_CHECK_EQUAL(batch.Size(), 2U);
         BOOST_CHECK(!batch.VerifyAll());
         BOOST_CHECK(batch.FirstFailingIndex().has_value());
+        // Not last, it is checked in place and false is pushed cleanly.
+        BatchSigCollector unused;
+        BOOST_CHECK(Succeeded(
+            negated.Run(resign(negated, arguments, signers), &unused)));
+        BOOST_CHECK(unused.Empty());
+        // CHECKMULTISIGVERIFY fails, in place or through the batch.
+        const auto verify_arguments = resign(verify, arguments, signers);
+        BOOST_CHECK_EQUAL(verify.Run(verify_arguments).invocation.error,
+                          "CHECKMULTISIGVERIFY false");
+        BatchSigCollector verify_batch;
+        BOOST_CHECK(Succeeded(verify.Run(verify_arguments, &verify_batch)));
+        BOOST_CHECK(!verify_batch.VerifyAll());
     };
     BOOST_CHECK(Succeeded(spend.Run({VmBytes{0x05}, s0, s2})));
-    refused({VmBytes{0x05}, s2, s0}); // wrong order
-    refused({VmBytes{0x03}, s0, s2}); // a signature for an unselected key
-    refused({VmBytes{0x06}, s0, s1}); // the bitfield names the wrong pair
-    refused({VmBytes{0x03}, s0, s0}); // one signature twice
+    BOOST_CHECK(Succeeded(verify.Run({VmBytes{0x05}, verify.Sign(0),
+                                      verify.Sign(2)})));
+    refused({VmBytes{0x05}, s2, s0}, {2, 0}); // wrong order
+    refused({VmBytes{0x03}, s0, s2}, {0, 2}); // a signature for an unselected key
+    refused({VmBytes{0x06}, s0, s1}, {0, 1}); // the bitfield names the wrong pair
+    refused({VmBytes{0x03}, s0, s0}, {0, 0}); // one signature twice
     VmBytes altered = s1;
     altered[40] ^= 0x80;
-    refused({VmBytes{0x03}, s0, altered});
+    refused({VmBytes{0x03}, s0, altered}, {0, -1});
 
     // Duplicate keys: positions are counted, not keys.
     Spend twin(MultisigScript({keys[0], keys[0], keys[1]}, 2));
@@ -538,12 +593,14 @@ BOOST_AUTO_TEST_CASE(partial_mode_signatures) {
                 }
                 BOOST_CHECK_EQUAL(
                     spend.Run({VmBytes{0x05}, relabelled, b}).invocation.error,
-                    "CHECKMULTISIG signature");
+                    "unclean final stack");
             }
         }
     }
-    // Malformed widths and mode bytes are CHECKSIG's script error.
-    const VmBytes good = spend.Sign(0);
+    // A signature of another width or mode byte does not verify: false, as
+    // for CHECKSIG, with no cryptographic check and nothing left to a batch.
+    Spend negated(MultisigScript(keys, 2, VmBytes{0x9c}));
+    const VmBytes good = spend.Sign(0), negated_good = negated.Sign(0);
     for (const VmBytes &bad :
          {VmBytes{}, VmBytes(63, 0x11), VmBytes(66, 0x11), VmBytes(65, 0x00),
           [] {
@@ -552,9 +609,11 @@ BOOST_AUTO_TEST_CASE(partial_mode_signatures) {
               return v;
           }()}) {
         BOOST_CHECK_EQUAL(spend.Run({VmBytes{0x03}, good, bad}).invocation.error,
-                          "CHECKSIG wire encoding");
+                          "unclean final stack");
         BOOST_CHECK_EQUAL(spend.Run({VmBytes{0x03}, bad, good}).invocation.error,
-                          "CHECKSIG wire encoding");
+                          "unclean final stack");
+        BOOST_CHECK(Succeeded(negated.Run({VmBytes{0x03}, negated_good, bad})));
+        BOOST_CHECK(Succeeded(negated.Run({VmBytes{0x03}, bad, bad})));
     }
     // Mode 02 needs the paired output.
     Spend unpaired(MultisigScript(keys, 2));
@@ -562,51 +621,83 @@ BOOST_AUTO_TEST_CASE(partial_mode_signatures) {
     unpaired.tx.outputs.clear();
     BOOST_CHECK_EQUAL(
         unpaired.Run({VmBytes{0x03}, paired, paired}).invocation.error,
-        "CHECKSIG wire encoding");
+        "unclean final stack");
 }
 
-BOOST_AUTO_TEST_CASE(abstain) {
+// There is no abstain value: 64 zero bytes is an ordinary signature that
+// does not verify, in some positions or all of them.
+BOOST_AUTO_TEST_CASE(signatures_that_do_not_verify) {
     const auto keys = Keys(3);
-    const VmBytes abstain(64, 0x00);
+    const VmBytes zero(64, 0x00);
     const VmBytes op_not{0x9c};
-    // All abstain: false is pushed; NOT turns it into a valid script.
     Spend negated(MultisigScript(keys, 2, op_not));
-    {
-        const auto result = negated.Run({VmBytes{0x03}, abstain, abstain});
-        BOOST_CHECK(Succeeded(result));
-        BatchSigCollector batch;
-        BOOST_CHECK(
-            Succeeded(negated.Run({VmBytes{0x03}, abstain, abstain}, &batch)));
-        // Nothing is left to the batch: the result was observed.
-        BOOST_CHECK(batch.Empty());
-    }
-    // Abstaining in part is a script error in either position, and NOT
-    // cannot turn it into success.
     const VmBytes s0 = negated.Sign(0), s1 = negated.Sign(1);
     for (const auto &arguments :
-         {std::vector<VmBytes>{VmBytes{0x03}, abstain, s1},
-          std::vector<VmBytes>{VmBytes{0x03}, s0, abstain}}) {
-        const auto result = negated.Run(arguments);
-        BOOST_CHECK(result.invocation.status == VmStatus::Invalid);
-        BOOST_CHECK_EQUAL(result.invocation.error, "CHECKMULTISIG signature");
+         {std::vector<VmBytes>{VmBytes{0x03}, zero, zero},
+          std::vector<VmBytes>{VmBytes{0x03}, zero, s1},
+          std::vector<VmBytes>{VmBytes{0x03}, s0, zero},
+          std::vector<VmBytes>{VmBytes{0x03}, VmBytes{}, s1}}) {
+        // False is pushed and NOT makes the script valid; the checks are
+        // made in place, with nothing left to the batch.
         BatchSigCollector batch;
-        const auto deferred = negated.Run(arguments, &batch);
-        BOOST_CHECK(!(Succeeded(deferred) && batch.VerifyAll()));
+        BOOST_CHECK(Succeeded(negated.Run(arguments, &batch)));
+        BOOST_CHECK(batch.Empty());
     }
     // With real signatures CHECKMULTISIG pushes true, so NOT fails.
     BOOST_CHECK(!Succeeded(negated.Run({VmBytes{0x03}, s0, s1})));
-    // Without NOT, all abstain leaves false as the final stack.
-    Spend plain(MultisigScript(keys, 2));
-    BOOST_CHECK(!Succeeded(plain.Run({VmBytes{0x03}, abstain, abstain})));
+    // CHECKMULTISIGVERIFY fails on any of them.
+    Spend verify(MultisigScript(keys, 2, VmBytes{0x4e}, VM_CHECKMULTISIGVERIFY));
+    const VmBytes v0 = verify.Sign(0), v1 = verify.Sign(1);
+    BOOST_CHECK(Succeeded(verify.Run({VmBytes{0x03}, v0, v1})));
+    for (const auto &arguments :
+         {std::vector<VmBytes>{VmBytes{0x03}, zero, zero},
+          std::vector<VmBytes>{VmBytes{0x03}, v0, zero},
+          std::vector<VmBytes>{VmBytes{0x03}, VmBytes{}, v1}}) {
+        BOOST_CHECK_EQUAL(verify.Run(arguments).invocation.error,
+                          "CHECKMULTISIGVERIFY false");
+        BatchSigCollector batch;
+        const auto deferred = verify.Run(arguments, &batch);
+        BOOST_CHECK(!(Succeeded(deferred) && batch.VerifyAll()));
+    }
     // 1-of-1 and 3-of-3.
     Spend one(MultisigScript({keys[0]}, 1, op_not));
-    BOOST_CHECK(Succeeded(one.Run({VmBytes{0x01}, abstain})));
+    BOOST_CHECK(Succeeded(one.Run({VmBytes{0x01}, zero})));
     Spend three(MultisigScript(keys, 3, op_not));
-    BOOST_CHECK(Succeeded(three.Run({VmBytes{0x07}, abstain, abstain, abstain})));
-    // The bitfield is still checked when all abstain.
-    BOOST_CHECK_EQUAL(
-        negated.Run({VmBytes{0x07}, abstain, abstain}).invocation.error,
-        "CHECKMULTISIG bitfield count");
+    BOOST_CHECK(Succeeded(three.Run({VmBytes{0x07}, zero, zero, zero})));
+    // The bitfield is still checked.
+    BOOST_CHECK_EQUAL(negated.Run({VmBytes{0x07}, zero, zero}).invocation.error,
+                      "CHECKMULTISIG bitfield count");
+    BOOST_CHECK_EQUAL(verify.Run({VmBytes{0x07}, zero, zero}).invocation.error,
+                      "CHECKMULTISIG bitfield count");
+}
+
+// CHECKMULTISIGVERIFY is charged VERIFY_SIG_PRICE a signature and leaves
+// every check to the batch.
+BOOST_AUTO_TEST_CASE(verify_form_cost_and_batch) {
+    const auto all_keys = Keys(MAX_KEYS);
+    for (size_t n : {size_t(1), size_t(3), size_t(16), size_t(64)}) {
+        const std::vector<VmBytes> keys(all_keys.begin(), all_keys.begin() + n);
+        for (size_t m : {size_t(1), n}) {
+            BOOST_TEST_CONTEXT(m << "-of-" << n) {
+                const VmBytes script =
+                    MultisigScript(keys, m, VmBytes{0x4e}, VM_CHECKMULTISIGVERIFY);
+                Spend spend(script);
+                std::vector<size_t> selected;
+                for (size_t i = 0; i < m; ++i) selected.push_back(n - m + i);
+                const auto arguments = Arguments(spend, n, selected);
+                const uint64_t expected = script.size() + 2 * (n + 3) +
+                                          VERIFY_SIG_PRICE * m;
+                const auto result = spend.Run(arguments);
+                BOOST_CHECK_MESSAGE(Succeeded(result), result.invocation.error);
+                BOOST_CHECK_EQUAL(uint64_t(result.accounting_cost), expected);
+                BOOST_CHECK_EQUAL(spend.StaticCost(), expected);
+                BatchSigCollector batch;
+                BOOST_CHECK(Succeeded(spend.Run(arguments, &batch)));
+                BOOST_CHECK_EQUAL(batch.Size(), m);
+                BOOST_CHECK(batch.VerifyAll());
+            }
+        }
+    }
 }
 
 BOOST_AUTO_TEST_CASE(keys) {
@@ -617,13 +708,19 @@ BOOST_AUTO_TEST_CASE(keys) {
     Spend spend(MultisigScript({keys[0], off_curve, keys[2]}, 2));
     const VmBytes s0 = spend.Sign(0), s2 = spend.Sign(2);
     BOOST_CHECK(Succeeded(spend.Run({VmBytes{0x05}, s0, s2})));
-    // A selected key must be a point, as CHECKSIG requires.
+    // A selected key must be a point, as CHECKSIG requires: a script error
+    // under both forms, whatever the signature.
     BOOST_CHECK_EQUAL(spend.Run({VmBytes{0x03}, s0, s2}).invocation.error,
-                      "CHECKSIG wire encoding");
+                      "CHECKSIG key encoding");
     BatchSigCollector batch;
     BOOST_CHECK_EQUAL(
         spend.Run({VmBytes{0x03}, s0, s2}, &batch).invocation.error,
-        "CHECKSIG wire encoding");
+        "CHECKSIG key encoding");
+    Spend verify(MultisigScript({keys[0], off_curve, keys[2]}, 2, VmBytes{0x4e},
+                                VM_CHECKMULTISIGVERIFY));
+    BOOST_CHECK_EQUAL(
+        verify.Run({VmBytes{0x03}, VmBytes{}, VmBytes{}}).invocation.error,
+        "CHECKSIG key encoding");
     // Every key must be 32 bytes, selected or not.
     for (size_t width : {size_t(31), size_t(33)}) {
         VmBytes odd(width, 0x02);
