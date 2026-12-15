@@ -343,3 +343,7 @@ Lotus:
   bytes, counted as name + value + 32 bytes per field, and advertised in
   SETTINGS. A larger request gets 431. Before, the number of header fields
   was unbounded.
+- A full WebTransport admission table (4,096 recent sources) refuses a new
+  unvalidated source after one look instead of walking the table on the
+  QUIC thread for every Initial, about 260 us each, which a few thousand
+  spoofed packets a second could keep busy.
