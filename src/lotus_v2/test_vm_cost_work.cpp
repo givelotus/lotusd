@@ -1,0 +1,490 @@
+// Copyright (c) 2026 The Lotus developers
+// Distributed under the MIT software license, see the accompanying
+// file COPYING or http://www.opensource.org/licenses/mit-license.php.
+//
+// Work done per unit of cost charged, measured on the node's own VM profile
+// and approved cost schedule. One cost unit is one tagged BLAKE3 hash of a
+// two-compression message, and every other price is meant to be at least
+// 1.5 times its worst measured ratio to that hash. This program times that
+// hash, then times scripts and the static cost pass, and reports how many
+// hash-times of work each one does for every unit it is charged.
+//
+// It is a review tool, not part of the default test run: it exits nonzero
+// when a case does more than MAX_RATIO hash-times of work per unit charged.
+// Every case below is a script a transaction can reveal within the node's
+// limits (10,000 script bytes, 1,000 stack items, 8,192-byte elements,
+// 1,000,000 units per invocation) unless its name says otherwise.
+#include "commitment.h"
+#include "transaction.h"
+#include "vm.h"
+
+#include <openssl/bn.h>
+#include <openssl/core_names.h>
+#include <openssl/ec.h>
+#include <openssl/ecdsa.h>
+#include <openssl/evp.h>
+
+#include <algorithm>
+#include <chrono>
+#include <cstdio>
+#include <cstring>
+#include <string>
+#include <vector>
+
+#include <span.h>
+
+// The signature batch draws its randomizers from the node's generator, which
+// this standalone tool does not link. No case here verifies a batch.
+void GetStrongRandBytes(Span<uint8_t> bytes) noexcept {
+    std::fill(bytes.begin(), bytes.end(), uint8_t{0x5c});
+}
+
+using namespace lotus::v2;
+
+namespace {
+// The node's profile and schedule (NodeV2VmProfile and NodeV2VmCost in
+// validation.cpp).
+constexpr VmProfile NODE_PROFILE{10000, 65535, 8192, 1000,
+                                 1000,  65536, 64,   1000000};
+constexpr uint64_t NODE_INVOCATION_CAP = 1000000;
+// A case fails when it does more than this many hash-times of work per unit.
+constexpr double MAX_RATIO = 4.0;
+
+using Clock = std::chrono::steady_clock;
+double Seconds(Clock::time_point a, Clock::time_point b) {
+    return std::chrono::duration<double>(b - a).count();
+}
+
+struct Script {
+    VmBytes bytes;
+    Script &Op(uint8_t op) {
+        bytes.push_back(op);
+        return *this;
+    }
+    Script &Ops(uint8_t op, size_t count) {
+        bytes.insert(bytes.end(), count, op);
+        return *this;
+    }
+    // A 16-byte numeric literal.
+    Script &Num(__int128_t value) {
+        if (value == 0) return Op(0x00);
+        if (value >= 1 && value <= 16) return Op(uint8_t(0x4d + value));
+        bytes.push_back(16);
+        __uint128_t v = __uint128_t(value);
+        for (int i = 0; i < 16; ++i) {
+            bytes.push_back(uint8_t(v));
+            v >>= 8;
+        }
+        return *this;
+    }
+    Script &Push(const VmBytes &data) {
+        if (data.empty() || data.size() > 75) {
+            bytes.push_back(0x4c);
+            if (data.size() < 253) {
+                bytes.push_back(uint8_t(data.size()));
+            } else {
+                bytes.push_back(253);
+                bytes.push_back(uint8_t(data.size()));
+                bytes.push_back(uint8_t(data.size() >> 8));
+            }
+        } else {
+            bytes.push_back(uint8_t(data.size()));
+        }
+        bytes.insert(bytes.end(), data.begin(), data.end());
+        return *this;
+    }
+    Script &Append(const Script &other) {
+        bytes.insert(bytes.end(), other.bytes.begin(), other.bytes.end());
+        return *this;
+    }
+};
+
+double g_hash_seconds = 0;
+int g_failures = 0;
+
+double TimeHash() {
+    Hash a{}, b{};
+    a.fill(0x11);
+    b.fill(0x22);
+    const size_t rounds = 2000000;
+    double best = 1e9;
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        const auto start = Clock::now();
+        for (size_t i = 0; i < rounds; ++i) {
+            a = BranchNode(a, b);
+        }
+        best = std::min(best, Seconds(start, Clock::now()) / rounds);
+    }
+    return best;
+}
+
+void Report(const std::string &name, double seconds, double units,
+            bool expect_within) {
+    const double ratio = seconds / (units * g_hash_seconds);
+    const bool over = ratio > MAX_RATIO;
+    std::printf("%-58s %10.3f ms %12.0f cu %9.1f hash-times/cu %s\n",
+                name.c_str(), seconds * 1e3, units, ratio,
+                over ? "OVER" : "ok");
+    if (over && expect_within) ++g_failures;
+}
+
+// Runs the script as the node does (static charge, then execution) and
+// reports the time against the charge. Returns the charge, 0 on failure.
+double RunCase(const std::string &name, const Script &script,
+               const std::vector<VmBytes> &args = {}, int repeats = 3) {
+    const VmCostProfile cost = ApprovedVmCostProfile(NODE_INVOCATION_CAP);
+    double best = 1e9;
+    VmChargedResult result;
+    for (int i = 0; i < repeats; ++i) {
+        const auto start = Clock::now();
+        result = EvaluateVmCharged(script.bytes, args, NODE_PROFILE, cost);
+        best = std::min(best, Seconds(start, Clock::now()));
+    }
+    if (result.invocation.status != VmStatus::Success || !result.charged) {
+        std::printf("%-58s NOT RUN: %s (script %zu bytes)\n", name.c_str(),
+                    result.invocation.error.c_str(), script.bytes.size());
+        ++g_failures;
+        return 0;
+    }
+    // What the transaction pays for this witness: the static charge plus
+    // two units for each byte it travels in.
+    size_t wire = script.bytes.size() + 3;
+    for (const auto &arg : args) wire += arg.size() + 1;
+    const double units = double(result.accounting_cost) + 2.0 * double(wire);
+    Report(name, best, units, true);
+    return units;
+}
+
+// The static pass alone, as the node runs it on a transaction before any
+// coin is looked up (TransactionStaticInvocationCost).
+void StaticCase(const std::string &name, const Script &script,
+                const std::vector<VmBytes> &args, bool valid_when_run) {
+    Transaction tx;
+    Input spend;
+    spend.flags = 1;
+    spend.prev_txid.fill(0x11);
+    spend.sequence = UINT32_MAX;
+    spend.witnesses.push_back(BranchWitness{script.bytes, {}, args});
+    tx.inputs.push_back(spend);
+    Output created;
+    created.value = 1000;
+    created.branches = {Hash32{}};
+    created.branches[0].fill(0x44);
+    created.paths = {{0}};
+    tx.outputs.push_back(created);
+    const VmCostProfile cost = ApprovedVmCostProfile(NODE_INVOCATION_CAP);
+    VmCostUnits total = 0;
+    std::string error;
+    const auto start = Clock::now();
+    const bool ok = TransactionStaticInvocationCost(
+        tx, DefaultTxProfile, NODE_PROFILE, cost, total, error);
+    const double seconds = Seconds(start, Clock::now());
+    if (!ok) {
+        std::printf("%-58s NOT RUN: %s\n", name.c_str(), error.c_str());
+        ++g_failures;
+        return;
+    }
+    size_t wire = script.bytes.size() + 3 + 41 + 60;
+    for (const auto &arg : args) wire += arg.size() + 1;
+    const double units = double(total) + 2.0 * double(wire);
+    Report(name + (valid_when_run ? "" : " [rejected when run]"), seconds,
+           units, true);
+}
+
+// <outer> ENUMERATE <inner> ENUMERATE body DROP END DROP END, then True.
+// `body` must leave the stack as it found it.
+Script Loop2(size_t outer, size_t inner, const Script &body) {
+    Script s;
+    s.Num(outer).Op(0x69).Num(inner).Op(0x69);
+    s.Append(body);
+    s.Op(0x79).Op(0x6a).Op(0x79).Op(0x6a).Op(0x4e);
+    return s;
+}
+
+VmBytes Filled(size_t size, uint8_t byte) { return VmBytes(size, byte); }
+
+// A positive number of `size` bytes with every limb nonzero.
+VmBytes BigPositive(size_t size, uint8_t fill = 0xa5) {
+    VmBytes out(size, fill);
+    out.back() = 0x7f;
+    return out;
+}
+
+bool Ed25519Sign(const VmBytes &message, VmBytes &key, VmBytes &signature) {
+    const VmBytes seed(32, 0x42);
+    EVP_PKEY *pkey = EVP_PKEY_new_raw_private_key(EVP_PKEY_ED25519, nullptr,
+                                                  seed.data(), seed.size());
+    if (!pkey) return false;
+    key.resize(32);
+    size_t key_len = 32, sig_len = 64;
+    signature.resize(64);
+    EVP_MD_CTX *ctx = EVP_MD_CTX_new();
+    const bool ok =
+        EVP_PKEY_get_raw_public_key(pkey, key.data(), &key_len) == 1 &&
+        EVP_DigestSignInit(ctx, nullptr, nullptr, nullptr, pkey) == 1 &&
+        EVP_DigestSign(ctx, signature.data(), &sig_len, message.data(),
+                       message.size()) == 1;
+    EVP_MD_CTX_free(ctx);
+    EVP_PKEY_free(pkey);
+    return ok;
+}
+// A P-256 key and a low-S signature of `message`, as CHECKDATASIG profile 1
+// takes them: the SEC1 compressed key and r || s.
+bool P256Sign(const VmBytes &message, VmBytes &key, VmBytes &signature) {
+    EVP_PKEY *pkey = EVP_PKEY_Q_keygen(nullptr, nullptr, "EC", "P-256");
+    if (!pkey) return false;
+    bool ok = false;
+    EVP_PKEY_CTX *ctx = nullptr;
+    ECDSA_SIG *sig = nullptr;
+    BIGNUM *order = BN_new(), *half = BN_new(), *low = BN_new();
+    do {
+        key.assign(33, 0);
+        size_t key_len = 0;
+        if (EVP_PKEY_set_utf8_string_param(
+                pkey, OSSL_PKEY_PARAM_EC_POINT_CONVERSION_FORMAT,
+                "compressed") != 1 ||
+            EVP_PKEY_get_octet_string_param(pkey, OSSL_PKEY_PARAM_PUB_KEY,
+                                            key.data(), key.size(),
+                                            &key_len) != 1 ||
+            key_len != 33)
+            break;
+        ctx = EVP_PKEY_CTX_new_from_pkey(nullptr, pkey, nullptr);
+        unsigned char der[80];
+        size_t der_len = sizeof(der);
+        if (!ctx || EVP_PKEY_sign_init(ctx) != 1 ||
+            EVP_PKEY_sign(ctx, der, &der_len, message.data(),
+                          message.size()) != 1)
+            break;
+        const unsigned char *at = der;
+        sig = d2i_ECDSA_SIG(nullptr, &at, long(der_len));
+        if (!sig) break;
+        BN_hex2bn(&order, "FFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84"
+                          "F3B9CAC2FC632551");
+        BN_rshift1(half, order);
+        const BIGNUM *s = ECDSA_SIG_get0_s(sig);
+        if (BN_cmp(s, half) > 0) {
+            BN_sub(low, order, s);
+            s = low;
+        }
+        signature.assign(64, 0);
+        ok = BN_bn2binpad(ECDSA_SIG_get0_r(sig), signature.data(), 32) == 32 &&
+             BN_bn2binpad(s, signature.data() + 32, 32) == 32;
+    } while (false);
+    BN_free(order);
+    BN_free(half);
+    BN_free(low);
+    ECDSA_SIG_free(sig);
+    EVP_PKEY_CTX_free(ctx);
+    EVP_PKEY_free(pkey);
+    return ok;
+}
+} // namespace
+
+int main(int argc, char **argv) {
+    const std::string only = argc > 1 ? argv[1] : "";
+    auto want = [&](const char *group) {
+        return only.empty() || only == group;
+    };
+    g_hash_seconds = TimeHash();
+    std::printf("one cost unit (tagged BLAKE3 node hash): %.1f ns\n",
+                g_hash_seconds * 1e9);
+    std::printf("a case is OVER above %.1f hash-times per unit charged\n\n",
+                MAX_RATIO);
+
+    if (want("baseline")) {
+        // NODEHASH in a loop: the reference the schedule is built on.
+        Script body;
+        body.Push(Filled(32, 1)).Push(Filled(32, 2)).Op(0xbf).Op(0x79);
+        RunCase("NODEHASH loop", Loop2(100, 100, body));
+    }
+
+    if (want("static")) {
+        // The size pass copies its whole abstract stack for every
+        // instruction it visits, so its work grows with the square of the
+        // script while the charge grows with its length. A loop whose
+        // literal bound is zero is charged nothing for its body, which the
+        // pass still walks (twice when the body is balanced).
+        {
+            // 0 ENUMERATE { 0 ENUMERATE { push x N, 2DROP x N/2 } } True
+            Script s;
+            const size_t pushes = 6600;
+            s.Num(0).Op(0x69).Num(0).Op(0x69);
+            s.Ops(0x00, pushes).Ops(0x72, pushes / 2).Op(0x79);
+            s.Op(0x6a).Op(0x79).Op(0x6a).Op(0x4e);
+            RunCase("static pass: zero-bound nested loops, balanced body", s,
+                    {}, 1);
+            StaticCase("static pass alone: same script", s, {}, true);
+        }
+        {
+            // 0 ENUMERATE { push x N } True: one walk, never balanced.
+            Script s;
+            s.Num(0).Op(0x69).Ops(0x00, 9990).Op(0x6a).Op(0x4e);
+            RunCase("static pass: zero-bound loop of 9,990 pushes", s, {}, 1);
+        }
+        {
+            // Straight-line code under 1,000 arguments, all dropped again.
+            Script s;
+            s.Ops(0x60, 9000).Ops(0x72, 499).Op(0x79).Op(0x4e);
+            const std::vector<VmBytes> args(999, VmBytes{});
+            RunCase("static pass: 9,000 NOPs under 999 arguments", s, args,
+                    1);
+        }
+        {
+            // A witness may carry 65,535 arguments (the transaction
+            // profile's cap). The VM refuses more than 1,000, but the cost
+            // of the transaction is computed first, from the witness alone.
+            Script s;
+            s.Ops(0x60, 9999).Op(0x4e);
+            const std::vector<VmBytes> args(65535, VmBytes{});
+            StaticCase("static pass alone: 9,999 NOPs, 65,535 arguments", s,
+                       args, false);
+        }
+    }
+
+    if (want("stack")) {
+        {
+            // ROLL from the bottom of a 982-item stack.
+            Script s;
+            s.Ops(0x00, 980);
+            Script body;
+            body.Num(980).Op(0x7e);
+            Script loop = Loop2(256, 256, body);
+            loop.bytes.pop_back();
+            s.Append(loop).Ops(0x72, 490).Op(0x4e);
+            RunCase("ROLL 980 deep, 65,536 times", s);
+        }
+        {
+            // Copy and release an 8,192-byte element.
+            Script body;
+            body.Num(2).Op(0x7d).Op(0x79);
+            Script s;
+            s.Push(Filled(8192, 7));
+            Script loop = Loop2(100, 100, body);
+            loop.bytes.pop_back();
+            s.Append(loop).Op(0x79).Op(0x4e);
+            RunCase("PICK/DROP of an 8,192-byte element", s);
+        }
+    }
+
+    if (want("numeric")) {
+        const VmBytes big = BigPositive(1024);
+        const VmBytes half = BigPositive(512, 0x5a);
+        VmBytes quarter = BigPositive(1024, 0x11);
+        quarter.back() = 0x01;
+        struct Unary {
+            const char *name;
+            uint8_t op;
+        };
+        for (const Unary &u : {Unary{"LOG of 1,024 bytes", 0xb3},
+                               Unary{"SQRT of 1,024 bytes", 0xb4},
+                               Unary{"NEGATE of 1,024 bytes", 0x9a},
+                               Unary{"BIN2NUM of 1,024 bytes", 0x8b}}) {
+            Script s;
+            s.Push(big);
+            Script loop;
+            // The operand sits under the loop indexes: PICK it instead.
+            loop.Num(8).Op(0x69).Num(8).Op(0x69);
+            loop.Num(2).Op(0x7d).Op(u.op).Op(0x79);
+            loop.Op(0x79).Op(0x6a).Op(0x79).Op(0x6a);
+            s.Append(loop).Op(0x79).Op(0x4e);
+            RunCase(u.name, s);
+        }
+        struct Binary {
+            const char *name;
+            uint8_t op;
+            const VmBytes *a, *b;
+        };
+        for (const Binary &b :
+             {Binary{"MUL 1,024 x 1,024 bytes", 0xa0, &big, &big},
+              Binary{"DIV 1,024 / 512 bytes", 0xa1, &big, &half},
+              Binary{"MOD 1,024 % 512 bytes", 0xa2, &big, &half},
+              Binary{"ADD 1,024 + 512 bytes", 0x9e, &quarter, &half},
+              Binary{"MUL128_WIDE 1,024 x 1,024 bytes", 0xb2, &big, &big},
+              Binary{"NUMEQUAL 1,024 bytes", 0xa6, &big, &big}}) {
+            Script s;
+            s.Push(*b.a).Push(*b.b);
+            Script loop;
+            loop.Num(8).Op(0x69).Num(8).Op(0x69);
+            loop.Num(3).Op(0x7d).Num(3).Op(0x7d).Op(b.op).Op(0x79);
+            if (b.op == 0xb2) loop.Op(0x79);
+            loop.Op(0x79).Op(0x6a).Op(0x79).Op(0x6a);
+            s.Append(loop).Op(0x72).Op(0x4e);
+            RunCase(b.name, s);
+        }
+    }
+
+    if (want("hash")) {
+        struct Hasher {
+            const char *name;
+            uint8_t op;
+        };
+        for (const Hasher &h : {Hasher{"SHA256 of 8,192 bytes", 0xb8},
+                                Hasher{"HASH256 of 8,192 bytes", 0xb9},
+                                Hasher{"BLAKE3 of 8,192 bytes", 0xba},
+                                Hasher{"LEAFHASH of 8,192 bytes", 0xbe}}) {
+            Script s;
+            s.Push(Filled(8192, 9));
+            Script loop;
+            loop.Num(16).Op(0x69).Num(16).Op(0x69);
+            loop.Num(2).Op(0x7d).Op(h.op).Op(0x79);
+            loop.Op(0x79).Op(0x6a).Op(0x79).Op(0x6a);
+            s.Append(loop).Op(0x79).Op(0x4e);
+            RunCase(h.name, s);
+        }
+        {
+            // STATEHASH of 64 empty items.
+            Script loop;
+            loop.Num(64).Op(0x69).Num(64).Op(0x69);
+            for (int i = 0; i < 64; ++i) loop.Op(0x4c).Op(0x00);
+            loop.Num(64).Op(0xc3).Op(0x79);
+            loop.Op(0x79).Op(0x6a).Op(0x79).Op(0x6a).Op(0x4e);
+            RunCase("STATEHASH of 64 empty items", loop);
+        }
+    }
+
+    if (want("sig")) {
+        const VmBytes message = Filled(32, 0x33);
+        VmBytes key, signature;
+        if (Ed25519Sign(message, key, signature)) {
+            // sig message key N(2) CHECKDATASIG
+            Script loop;
+            loop.Num(4).Op(0x69).Num(4).Op(0x69);
+            loop.Push(signature).Push(message).Push(key).Num(2).Op(0xbd);
+            loop.Op(0x79);
+            loop.Op(0x79).Op(0x6a).Op(0x79).Op(0x6a).Op(0x4e);
+            RunCase("CHECKDATASIG Ed25519, valid signature", loop);
+            // An empty signature still decodes the key.
+            Script empty;
+            empty.Num(4).Op(0x69).Num(4).Op(0x69);
+            empty.Op(0x4c).Op(0x00).Push(message).Push(key).Num(2).Op(0xbd);
+            empty.Op(0x79);
+            empty.Op(0x79).Op(0x6a).Op(0x79).Op(0x6a).Op(0x4e);
+            RunCase("CHECKDATASIG Ed25519, empty signature", empty);
+        } else {
+            std::printf("Ed25519 signing unavailable\n");
+        }
+        VmBytes p256_key, p256_signature;
+        if (P256Sign(message, p256_key, p256_signature)) {
+            Script loop;
+            loop.Num(4).Op(0x69).Num(4).Op(0x69);
+            loop.Push(p256_signature).Push(message).Push(p256_key).Num(1).Op(
+                0xbd);
+            loop.Op(0x79);
+            loop.Op(0x79).Op(0x6a).Op(0x79).Op(0x6a).Op(0x4e);
+            RunCase("CHECKDATASIG P-256, valid signature", loop);
+            // An empty signature still imports and checks the key.
+            Script empty;
+            empty.Num(4).Op(0x69).Num(4).Op(0x69);
+            empty.Op(0x4c).Op(0x00).Push(message).Push(p256_key).Num(1).Op(
+                0xbd);
+            empty.Op(0x79);
+            empty.Op(0x79).Op(0x6a).Op(0x79).Op(0x6a).Op(0x4e);
+            RunCase("CHECKDATASIG P-256, empty signature", empty);
+        } else {
+            std::printf("P-256 signing unavailable\n");
+        }
+    }
+
+    std::printf("\n%d case(s) over the bound or not run\n", g_failures);
+    return g_failures ? 1 : 0;
+}
