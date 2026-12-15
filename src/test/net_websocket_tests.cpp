@@ -1661,4 +1661,70 @@ BOOST_AUTO_TEST_CASE(independent_cache_bounds_allocated_capacity) {
     BOOST_CHECK_LE(stats.bytes, budget);
 }
 
+BOOST_AUTO_TEST_CASE(decode_stops_once_a_message_is_ready) {
+    // A peer can pack many small compressed frames, each expanding to a
+    // whole message, into one read. Decoding all of them at once would
+    // allocate far more than one message before the P2P layer could push
+    // back; one call must hand on about a message's worth and leave the
+    // rest of the wire bytes for the next.
+    RestoreThreshold restore;
+    // Streaming (RSV1) frames, then independent (RSV2) ones.
+    for (const size_t threshold : {size_t{0}, size_t{1024}}) {
+        g_p2p_compress_once_threshold = threshold;
+        const uint64_t limit{TestBudget()->MessageLimit()};
+        const std::vector<uint8_t> payload(limit - 64, 0x00);
+        WebSocketCodec client{Role::CLIENT, C::P2P_V2, TestBudget()};
+        WebSocketCodec server{Role::SERVER, C::P2P_V2, TestBudget()};
+        std::vector<uint8_t> wire;
+        constexpr size_t COUNT{32};
+        for (size_t i = 0; i < COUNT; ++i) {
+            client.EncodeMessage(payload, wire);
+        }
+        BOOST_CHECK_LT(wire.size(), COUNT * 4096);
+        std::vector<uint8_t> plain, reply;
+        size_t offset{0}, messages{0};
+        while (offset < wire.size()) {
+            plain.clear();
+            const auto result{
+                server.Decode(Span{wire}.subspan(offset), plain, reply)};
+            BOOST_REQUIRE(!result.error);
+            BOOST_REQUIRE_GT(result.consumed, 0U);
+            BOOST_CHECK_LE(plain.size(), 2 * (limit + 8));
+            offset += result.consumed;
+            messages += plain.size() / (payload.size() + 8);
+        }
+        BOOST_CHECK_EQUAL(messages, COUNT);
+
+        // Through the socket: the first Recv() decodes no more than that,
+        // and the rest arrives as it is read.
+        RawPeer peer{C::P2P_V2};
+        const int big{1 << 20};
+        setsockopt(peer.raw, SOL_SOCKET, SO_SNDBUF, &big, sizeof(big));
+        (void)peer.server->SetSockOpt(SOL_SOCKET, SO_RCVBUF, &big, sizeof(big));
+        WriteRaw(peer.raw, wire);
+        std::vector<uint8_t> got;
+        BOOST_REQUIRE_GT(peer.RecvUntilResult(got), 0);
+        const auto decoded = [&] {
+            return peer.server->Info()->payload_bytes_recv.load();
+        };
+        BOOST_CHECK_LE(decoded(), 2 * (limit + 8));
+        uint8_t buf[0x10000];
+        const auto deadline{std::chrono::steady_clock::now() +
+                            std::chrono::seconds{20}};
+        uint64_t ahead{0};
+        while (got.size() < COUNT * (payload.size() + 8)) {
+            BOOST_REQUIRE(std::chrono::steady_clock::now() < deadline);
+            const ssize_t n{peer.server->Recv(buf, sizeof(buf), 0)};
+            BOOST_REQUIRE(n > 0 || errno == EAGAIN);
+            if (n > 0) {
+                got.insert(got.end(), buf, buf + n);
+            }
+            // Decoded but not yet read
+            ahead = std::max<uint64_t>(ahead, decoded() - got.size());
+        }
+        BOOST_CHECK_LE(ahead, 2 * (limit + 8));
+        BOOST_CHECK_EQUAL(got.size(), COUNT * (payload.size() + 8));
+    }
+}
+
 BOOST_AUTO_TEST_SUITE_END()

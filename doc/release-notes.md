@@ -228,3 +228,7 @@ Lotus:
   worker is forgotten two minutes after it was last heard from, keeping its
   unpaid shares; at most 16,384 workers with ids of at most 128 bytes are
   kept, and a share never makes a worker. See doc/mining-pool.md.
+- A WebSocket peer's frames are decoded about one message at a time. Before,
+  one read decoded every frame it held, so a peer (even before the version
+  handshake) could pack thousands of small compressed frames, each expanding
+  to a whole message, into one packet and make the node allocate gigabytes.

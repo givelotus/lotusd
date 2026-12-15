@@ -93,7 +93,9 @@ public:
      * Decode complete frames from `in`. P2P bytes are appended to `plain`,
      * frames to send back (pong, close reply) to `reply`. In P2P_V2 mode each
      * message is appended as its 8-byte little-endian length and the message,
-     * so the P2P layer sees its boundaries.
+     * so the P2P layer sees its boundaries. Decoding stops once a message's
+     * worth (PlainMessageLimit()) has been appended; complete frames may be
+     * left unconsumed.
      */
     DecodeResult Decode(Span<const uint8_t> in, std::vector<uint8_t> &plain,
                         std::vector<uint8_t> &reply);
