@@ -158,8 +158,10 @@ What the pool keeps is work, not money: the shares it has not paid. A share
 is kept until a block pays for it, and it is paid once, with one exception:
 work older than 128 pool blocks whose recipient's unpaid work is all still
 worth less than the dust limit expires unpaid ("What is kept, and what can
-be lost"). All credited work is paid, still unpaid, or expired. Every
-payment is for work already done; nobody is paid ahead.
+be lost"). All credited work is paid, still unpaid, or expired, except
+that a crash loses the shares credited since the file was last written, at
+most the last 30 seconds of them (same section). Every payment is for work
+already done; nobody is paid ahead.
 
 A coinbase is limited to 10,000 bytes and 256 outputs, which leaves room for
 about 217 worker outputs beside the fee, the staking reward and the treasury.
