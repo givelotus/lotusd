@@ -228,3 +228,11 @@ Lotus:
   worker is forgotten two minutes after it was last heard from, keeping its
   unpaid shares; at most 16,384 workers with ids of at most 128 bytes are
   kept, and a share never makes a worker. See doc/mining-pool.md.
+- A fresh node syncs from its seed when the seed is the only node it can
+  find. A seed name with no seeder records (as `testnet.lotus.net`) is now
+  kept as the node's address and dialed as an ordinary outbound peer, which
+  syncs from it and asks it for addresses. Before, the node only fetched
+  addresses from it and left; a seed with none to give left the node with
+  no peer and no blocks, and `addnode=testnet.lotus.net:11605` was needed.
+  A node that reaches itself at such a name (the seed itself) does not dial
+  it again.
