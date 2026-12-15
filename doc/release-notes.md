@@ -232,3 +232,7 @@ Lotus:
   one read decoded every frame it held, so a peer (even before the version
   handshake) could pack thousands of small compressed frames, each expanding
   to a whole message, into one packet and make the node allocate gigabytes.
+- A WebSocket peer that sends pings without reading our replies gets one
+  pong waiting to be sent, not one per ping: the answer to its latest ping
+  goes out once the previous pong has (RFC 6455 allows this). Before, each
+  ping queued a pong without limit.
