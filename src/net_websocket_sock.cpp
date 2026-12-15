@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <cerrno>
 #include <cstring>
+#include <limits>
 #include <utility>
 
 #ifndef MSG_NOSIGNAL
@@ -312,16 +313,19 @@ ssize_t WebSocketSock::Send(const void *data, size_t len, int flags) const {
 }
 
 bool WebSocketSock::FillLocked() const {
-    // Read what the OS socket (or TLS layer) has, then decode.
+    // Read what the OS socket (or TLS layer) has, then decode. Decode()
+    // may leave complete frames behind; while a message's worth of wire
+    // bytes waits, read no more.
     uint8_t buf[64 * 1024];
     m_read_waits_send = false;
-    while (!m_eof) {
+    const uint64_t limit{m_codec.MaxWireMessageSize()};
+    // Room for a frame header past the largest message, unless unbounded
+    const uint64_t wire_limit{
+        limit > std::numeric_limits<uint64_t>::max() - 16 ? limit : limit + 16};
+    while (!m_eof && m_rx_wire.size() <= wire_limit) {
         const ssize_t n{m_layer->Read(m_socket, buf, sizeof(buf))};
         if (n > 0) {
             m_rx_wire.insert(m_rx_wire.end(), buf, buf + n);
-            if (m_rx_wire.size() > m_codec.MaxWireMessageSize() + 16) {
-                break; // Decode before reading more.
-            }
             continue;
         }
         if (n == 0) {
