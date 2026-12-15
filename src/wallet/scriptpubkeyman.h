@@ -616,6 +616,10 @@ public:
                              const bool have_solving_data,
                              const int64_t timestamp)
         EXCLUSIVE_LOCKS_REQUIRED(cs_KeyStore);
+    //! The native multisig programs the wallet watches (addmultisigaddress
+    //! with the native type), which are its own branch scripts.
+    std::vector<CScript> GetWatchedMultisigPrograms() const
+        EXCLUSIVE_LOCKS_REQUIRED(cs_KeyStore);
 
     /* Returns true if the wallet can generate new keys */
     bool CanGenerateKeys() const;
