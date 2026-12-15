@@ -348,16 +348,18 @@ void AssumedSignatures() {
           r.signing_requests[0].key == key);
     CHECK(r.signing_requests[1].data && r.signing_requests[1].mode == 0 &&
           r.signing_requests[1].message == Fill(0x33));
-    // Framing is still checked: a 63-byte signature is a wire error.
+    // A 63-byte signature is not assumed: it cannot verify, so CHECKSIG
+    // pushes false and nothing is asked for.
     VmBytes bad;
     Push(bad, VmBytes(63, 0x11));
     Push(bad, key);
     bad.insert(bad.end(), {0xbb});
-    CHECK(EvaluateVmSimulated(Draft({bad}), assume).invocations[0].error ==
-          "CHECKSIG wire encoding");
+    const auto framed = EvaluateVmSimulated(Draft({bad}), assume);
+    CHECK(framed.invocations[0].error == "unclean final stack" &&
+          framed.signing_requests.empty());
     // CHECKMULTISIG asks for one signature for each key its bitfield
-    // selects, in key order. The placeholders may be any 64 bytes, the
-    // abstain value (64 zero bytes) included.
+    // selects, in key order. The placeholders may be any 64 bytes, 64 zero
+    // bytes included.
     const VmBytes key2 = Hex(
         "c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5");
     const VmBytes key3 = Hex(
@@ -373,13 +375,11 @@ void AssumedSignatures() {
         multisig.insert(multisig.end(), {0x4f, 0x50, 0xc4}); // 2 3 CHECKMULTISIG
         const auto multisig_draft = Draft({multisig});
         const auto unsigned_run = EvaluateVmSimulated(multisig_draft, {});
-        // Verified for real, placeholders fail: as a bad signature, or
-        // as an all-abstain false result on the final stack.
+        // Verified for real, placeholders do not verify: false on the
+        // final stack.
         CHECK(unsigned_run.invocations[0].status == VmStatus::Invalid &&
-              unsigned_run.signing_requests.empty());
-        if (placeholder)
-            CHECK(unsigned_run.invocations[0].error ==
-                  "CHECKMULTISIG signature");
+              unsigned_run.signing_requests.empty() &&
+              unsigned_run.invocations[0].error == "unclean final stack");
         const auto asked = EvaluateVmSimulated(multisig_draft, assume);
         CHECK(AllSucceeded(asked) && asked.signing_requests.size() == 2);
         CHECK(!asked.signing_requests[0].data &&
