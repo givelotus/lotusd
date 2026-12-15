@@ -228,3 +228,10 @@ Lotus:
   worker is forgotten two minutes after it was last heard from, keeping its
   unpaid shares; at most 16,384 workers with ids of at most 128 bytes are
   kept, and a share never makes a worker. See doc/mining-pool.md.
+- Installing a fast-sync pivot, loading a UTXO snapshot (`loadtxoutset`) and
+  peeling a block back during fast sync took time growing with the square of
+  the number of coins: each coin added was compared with every coin already
+  held, about 77 seconds at 100,000 coins and hours at a million. Coins are
+  now found through an index, so the same work takes about 3 seconds at a
+  million coins, and a peel step about 10 seconds. The roots computed are
+  unchanged.
