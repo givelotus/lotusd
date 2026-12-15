@@ -344,11 +344,23 @@ bool SQLiteDatabase::Backup(const std::string &dest) const {
     std::error_code ec;
     if (fs::equivalent(fs::PathFromString(m_file_path), target, ec))
         return false;
+    // A backup that fails leaves nothing that could be taken for a backup.
+    // A file that was there before, or may have been, is left alone.
+    const bool existed = std::filesystem::exists(target, ec) || ec;
+    const auto failed = [&]() {
+        if (!existed) {
+            std::error_code ignored;
+            fs::remove(target, ignored);
+            fs::remove(fs::PathFromString(fs::PathToString(target) + "-journal"),
+                       ignored);
+        }
+        return false;
+    };
     sqlite3 *db_copy{nullptr};
     int res = sqlite3_open(fs::PathToString(target).c_str(), &db_copy);
     if (res != SQLITE_OK) {
         sqlite3_close(db_copy);
-        return false;
+        return failed();
     }
     sqlite3_backup *backup = sqlite3_backup_init(db_copy, "main", m_db, "main");
     if (!backup) {
@@ -357,7 +369,7 @@ bool SQLiteDatabase::Backup(const std::string &dest) const {
             .Field(BCLog::LogField::Name, __func__)
             .Field(BCLog::LogField::Error, sqlite3_errmsg(m_db));
         sqlite3_close(db_copy);
-        return false;
+        return failed();
     }
     // Specifying -1 will copy all of the pages
     res = sqlite3_backup_step(backup, -1);
@@ -368,11 +380,11 @@ bool SQLiteDatabase::Backup(const std::string &dest) const {
             .Field(BCLog::LogField::Error, sqlite3_errstr(res));
         sqlite3_backup_finish(backup);
         sqlite3_close(db_copy);
-        return false;
+        return failed();
     }
     res = sqlite3_backup_finish(backup);
     sqlite3_close(db_copy);
-    return res == SQLITE_OK;
+    return res == SQLITE_OK || failed();
 }
 
 void SQLiteDatabase::Close() {
