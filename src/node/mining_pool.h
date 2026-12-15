@@ -424,10 +424,13 @@ private:
      * Operation.
      * @param sync_queue wait for the validation queue after a block is
      *        submitted; never from the scheduler's thread, which serves it
+     * @param releasing the caller has already set m_releasing, under the
+     *        lock in which it held a block, and so releases it itself
      * @return the block submitted that is now on the active chain
      */
     std::optional<BlockHash> ReleaseHeld(::node::NodeContext &node,
-                                         bool sync_queue);
+                                         bool sync_queue,
+                                         bool releasing = false);
 
     uint64_t m_next_job_id{1};
     uint32_t m_next_nonce_prefix{1};
