@@ -139,6 +139,13 @@ class HTTPPublicFallbackTest(BitcoinTestFramework):
     def run_test(self):
         for tls in (False, True):
             scheme = "https" if tls else "http"
+            self.log.info(f"{scheme}: pool stats stay on the node")
+            reply = self.raw(
+                b"GET /pool/stats HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+                tls,
+            )
+            assert reply.startswith(b"HTTP/1.1 200"), reply[:80]
+            assert b'"enabled"' in reply, reply[:100]
             self.log.info(f"{scheme}: pages and probes get the fallback's bytes")
             for request in (
                 b"GET / HTTP/1.1\r\nHost: example.org\r\n\r\n",

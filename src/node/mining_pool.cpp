@@ -243,6 +243,70 @@ void MiningPoolManager::Reset() {
     m_total_rejected_shares = 0;
     m_blocks_found = 0;
     m_total_work = 0.0;
+    m_http_rate_limiter.Reset();
+}
+
+int64_t PoolRateLimiter::CheckAndRecord(const std::string &peer_key,
+                                        int64_t now_ms) {
+    if (m_window_ms <= 0 || m_max_requests == 0 || m_max_buckets == 0) {
+        return 0;
+    }
+    std::lock_guard<std::mutex> lock(m_mutex);
+    const int64_t cutoff = now_ms - m_window_ms;
+    auto retry_after = [cutoff](int64_t oldest_ms) -> int64_t {
+        const int64_t remaining_ms = oldest_ms - cutoff;
+        if (remaining_ms <= 0) {
+            return 1;
+        }
+        return std::max<int64_t>(1, (remaining_ms + 999) / 1000);
+    };
+
+    auto it = m_buckets.find(peer_key);
+    if (it == m_buckets.end()) {
+        if (m_buckets.size() >= m_max_buckets) {
+            const std::string &oldest_key = m_lru.front();
+            auto oldest_it = m_buckets.find(oldest_key);
+            if (oldest_it != m_buckets.end() &&
+                !oldest_it->second.timestamps.empty() &&
+                oldest_it->second.timestamps.back() > cutoff) {
+                return retry_after(oldest_it->second.timestamps.back());
+            }
+            if (oldest_it != m_buckets.end()) {
+                m_buckets.erase(oldest_it);
+            }
+            m_lru.pop_front();
+        }
+        m_lru.push_back(peer_key);
+        auto lru_it = std::prev(m_lru.end());
+        Bucket bucket;
+        bucket.timestamps.push_back(now_ms);
+        bucket.lru_it = lru_it;
+        m_buckets.emplace(peer_key, std::move(bucket));
+        return 0;
+    }
+
+    auto &timestamps = it->second.timestamps;
+    while (!timestamps.empty() && timestamps.front() <= cutoff) {
+        timestamps.pop_front();
+    }
+    if (timestamps.size() >= m_max_requests) {
+        return retry_after(timestamps.front());
+    }
+    timestamps.push_back(now_ms);
+    m_lru.splice(m_lru.end(), m_lru, it->second.lru_it);
+    return 0;
+}
+
+void PoolRateLimiter::Reset() {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_buckets.clear();
+    m_lru.clear();
+}
+
+int64_t MiningPoolManager::CheckHTTPRequestRateLimit(
+    const std::string &peer_key, int64_t now_ms) {
+    return m_http_rate_limiter.CheckAndRecord(
+        peer_key, now_ms > 0 ? now_ms : GetTimeMillis());
 }
 
 MiningPoolManager::Operation::Operation(MiningPoolManager &pool)
