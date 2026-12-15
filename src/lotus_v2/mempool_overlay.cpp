@@ -355,6 +355,7 @@ bool SmtKeyBit(const Hash &key, unsigned depth) noexcept {
 }
 
 bool SmtInsert(std::shared_ptr<const SmtNode> &root, const Coin &coin) {
+    SmtReadScope scope(root);
     Hash leaf_hash{};
     if (!UtxoLeaf(coin, leaf_hash)) {
         return false;
@@ -366,6 +367,7 @@ bool SmtInsert(std::shared_ptr<const SmtNode> &root, const Coin &coin) {
 }
 
 void SmtErase(std::shared_ptr<const SmtNode> &root, const Outpoint &outpoint) {
+    SmtReadScope scope(root);
     const Hash key = OutpointKey(outpoint);
     root = SmtEraseFrom(root, outpoint, key, false);
 }
@@ -414,11 +416,13 @@ size_t SmtBatchUpdateParallel(
         active_shards[s] = true;
     }
 
+    SmtReadScope scope(root);
     std::array<std::shared_ptr<const SmtNode>, 16> shards{};
     UnzipSmtToDepth4(root, shards);
     std::array<size_t, 16> shard_rejected{};
 
     ParallelFor16Shards(active_shards, [&](unsigned s) {
+        SmtReadScope shard_scope(root);
         auto cur = shards[s];
         for (size_t idx : shard_erased[s]) {
             cur = SmtEraseFrom(cur, erased[idx], erased_keys[idx], true);
@@ -445,6 +449,7 @@ std::shared_ptr<const Coin> SmtFind(const std::shared_ptr<const SmtNode> &root,
     if (!root) {
         return nullptr;
     }
+    SmtReadScope scope(root);
     const Hash key = OutpointKey(outpoint);
     // `root` owns every node it links to. A node loaded from the store is
     // owned by `hold` instead, until the walk has moved below it.
@@ -1208,6 +1213,7 @@ UtxoOverlayArena::ImportSmtNode(const std::shared_ptr<const SmtNode> &smt_node) 
     if (!smt_node) {
         return kNullIdx;
     }
+    SmtReadScope scope(base_smt_root_);
     return AllocNode(OverlayNodeFromSmt(smt_node));
 }
 
@@ -1639,6 +1645,7 @@ const std::shared_ptr<const SmtNode> &UtxoOverlayArena::GetSmtRoot() const {
                 self(self, n.child[0], n.child[0] == kNullIdx ? n.base_child[0] : nullptr);
                 self(self, n.child[1], n.child[1] == kNullIdx ? n.base_child[1] : nullptr);
             };
+            SmtReadScope scope(base_smt_root_);
             collect(collect, root_idx_, nullptr);
             ParallelFor16Shards(active, [&](unsigned s) {
                 shard_base[s] = ExportSmtNode(shard_idx[s]);
