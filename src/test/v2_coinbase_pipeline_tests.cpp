@@ -35,6 +35,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <vector>
@@ -692,25 +693,8 @@ BOOST_FIXTURE_TEST_CASE(reverse_peel_checks_the_parents_coinbase_coins,
         Active().m_header_history_tree.GetFrontierAt(index->nHeight, frontier));
     const std::vector<lotus::v2::Coin> pending = Pending(block.GetHash());
     BOOST_CHECK_EQUAL(pending.size(), 1U);
-
-    // A UTXO_h whose copy of one of block h-1's coinbase coins differs.
-    std::vector<lotus::v2::Coin> forged = coins;
     const TxId parent_cb = parent.vtx[0]->GetId();
-    auto it = std::find_if(forged.begin(), forged.end(), [&](const auto &c) {
-        return c.coinbase && c.outpoint == V2Outpoint(parent_cb, 1);
-    });
-    BOOST_REQUIRE(it != forged.end());
-    it->output.value -= 1;
-    BOOST_REQUIRE(ImportV2BlockStateCoinsAndMonetary(
-        block.GetHash(), forged, monetary, frontier, pending, index->nBits,
-        true));
     Chainstate::FastSyncPeelResult result;
-    BOOST_CHECK(!Active().PeelFastSyncBlock(
-        block.GetHash(), CoinbaseOnlyUndo(block, parent.GetHash()), nullptr,
-        result, error));
-    BOOST_CHECK_EQUAL(
-        error,
-        "UTXO_h coinbase coins of block h-1 do not match its coinbase");
 
     // A state that claims a coin that is not the block's own coinbase coin
     // as waiting is not imported at all.
@@ -737,6 +721,100 @@ BOOST_FIXTURE_TEST_CASE(reverse_peel_checks_the_parents_coinbase_coins,
         BOOST_CHECK(!Holds(parent.GetHash(), parent_cb, coin.outpoint.index));
     }
     BOOST_CHECK(!Holds(parent.GetHash(), parent_cb, 3));
+}
+
+// The coinbase coins of block h that a pivot at h+1 holds in its tree are
+// checked against block h's coinbase, whether or not block h is stored when
+// h+1 is peeled: a node that connects h+1 derives them from block h and
+// rejects a tree with any other (bad-blk-stateroot). One coin too many, and
+// one coin altered, are each refused when block h is peeled.
+struct ForgedParentCoinbaseSetup : PipelineSetup {
+    void PeelWith(const std::function<void(std::vector<lotus::v2::Coin> &,
+                                           const lotus::v2::Coin &)> &forge) {
+        const CBlock parent = Mine({OpTrueOutput(500 * COIN),
+                                    OpTrueOutput(300 * COIN), BurnOutput()});
+        const CBlock block = Mine({OpTrueOutput(1000 * COIN)});
+        LOCK(cs_main);
+        CBlockIndex *index =
+            m_node.chainman->m_blockman.LookupBlockIndex(block.GetHash());
+        CBlockIndex *parent_index = index->pprev;
+        std::vector<lotus::v2::Coin> coins;
+        lotus::v2::MonetaryState monetary;
+        BOOST_REQUIRE(GetV2BlockStateCoinsAndMonetary(
+            block.GetHash(), uint64_t(index->nHeight), coins, monetary));
+        const auto grandparent_monetary =
+            Monetary(parent_index->pprev->GetBlockHash());
+        const auto parent_monetary = Monetary(parent.GetHash());
+        std::string error;
+        BOOST_REQUIRE_MESSAGE(Active().ActivateVerifiedFastSyncPivot(
+                                  index, coins, monetary, error),
+                              error);
+        lotus::v2::HeaderHistoryFrontier frontier;
+        BOOST_REQUIRE(Active().m_header_history_tree.GetFrontierAt(
+            index->nHeight, frontier));
+
+        // The pivot's tree with block h's coinbase coins forged.
+        const auto it =
+            std::find_if(coins.begin(), coins.end(), [&](const auto &c) {
+                return c.coinbase &&
+                       c.outpoint == V2Outpoint(parent.vtx[0]->GetId(), 1);
+            });
+        BOOST_REQUIRE(it != coins.end());
+        const lotus::v2::Coin real = *it;
+        forge(coins, real);
+        BOOST_REQUIRE(ImportV2BlockStateCoinsAndMonetary(
+            block.GetHash(), coins, monetary, frontier,
+            Pending(block.GetHash()), index->nBits, true));
+        // Block h is not stored.
+        parent_index->nStatus = parent_index->nStatus.withData(false);
+
+        Chainstate::FastSyncPeelResult result;
+        lotus::v2::BlockUndoMessage undo;
+        std::copy_n(block.GetHash().begin(), 32, undo.block_id.begin());
+        undo.parent_monetary_state =
+            lotus::v2::EncodeMonetaryState(parent_monetary);
+        BOOST_REQUIRE_MESSAGE(Active().PeelFastSyncBlock(block.GetHash(), undo,
+                                                         nullptr, result,
+                                                         error),
+                              error);
+        BOOST_REQUIRE_EQUAL(Active().GetEarliestVerifiedHeight(),
+                            parent_index->nHeight);
+
+        lotus::v2::BlockUndoMessage parent_undo;
+        std::copy_n(parent.GetHash().begin(), 32, parent_undo.block_id.begin());
+        parent_undo.parent_monetary_state =
+            lotus::v2::EncodeMonetaryState(grandparent_monetary);
+        BOOST_CHECK(!Active().PeelFastSyncBlock(parent.GetHash(), parent_undo,
+                                                &parent, result, error));
+        BOOST_CHECK_EQUAL(error,
+                          "The coinbase coins waiting with the state of "
+                          "block h do not match its coinbase");
+        BOOST_CHECK_EQUAL(Active().GetEarliestVerifiedHeight(),
+                          parent_index->nHeight);
+        BOOST_CHECK(!parent_index->nStatus.hasData());
+    }
+};
+
+BOOST_FIXTURE_TEST_CASE(reverse_peel_refuses_an_extra_coinbase_coin_of_block_h,
+                        ForgedParentCoinbaseSetup) {
+    PeelWith([](std::vector<lotus::v2::Coin> &coins,
+                const lotus::v2::Coin &real) {
+        lotus::v2::Coin extra = real;
+        extra.outpoint.index = 7;
+        coins.push_back(extra);
+    });
+}
+
+BOOST_FIXTURE_TEST_CASE(reverse_peel_refuses_an_altered_coinbase_coin_of_block_h,
+                        ForgedParentCoinbaseSetup) {
+    PeelWith([](std::vector<lotus::v2::Coin> &coins,
+                const lotus::v2::Coin &real) {
+        for (auto &coin : coins) {
+            if (coin.outpoint == real.outpoint) {
+                coin.output.value -= 1;
+            }
+        }
+    });
 }
 
 // The pivot's tree does not hold the pivot block's own coinbase coins, so
