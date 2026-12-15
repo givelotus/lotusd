@@ -6,6 +6,7 @@
 
 #include <avalanche/processor.h>
 #include <lotus_v2/fast_sync.h>
+#include <lotus_v2/utxo_tree_store.h>
 #include <node/snapshot.h>
 
 #include <blockencodings.h>
@@ -18,6 +19,7 @@
 #include <logging.h>
 #include <net.h>
 #include <net_processing.h>
+#include <node/kernel_notifications.h>
 #include <node/txadmission.h>
 #include <netmessagemaker.h>
 #include <pow/pow.h>
@@ -31,6 +33,7 @@
 #include <util/time.h>
 #include <validation.h>
 #include <validationinterface.h>
+#include <warnings.h>
 
 #include <test/util/metrics.h>
 #include <test/util/mining.h>
@@ -169,6 +172,14 @@ void FundTxInputInCoinsTip(ChainstateManager &chainman,
 } // namespace
 
 BOOST_FIXTURE_TEST_SUITE(v2_protocol_handler_tests, RegTestingSetup)
+
+BOOST_AUTO_TEST_CASE(undo_requires_retained_active_parent) {
+    constexpr int tip = BLOCK_STATE_RETENTION + 10;
+    BOOST_CHECK(CanServeUndo(true, tip, 11));
+    BOOST_CHECK(!CanServeUndo(true, tip, 10));
+    BOOST_CHECK(!CanServeUndo(false, tip, 11));
+    BOOST_CHECK(!CanServeUndo(true, tip, 0));
+}
 
 BOOST_AUTO_TEST_CASE(shorttx_parallel_decode_matches_serial_wire) {
     ShortTxResponse response;
@@ -2042,6 +2053,36 @@ BOOST_AUTO_TEST_CASE(tachyon_avalanche_snapsync_reverse_peel_and_opt_out) {
     // A third swarm peer, so that one may miss an undo (notfound) and the
     // peel still has two others.
     const auto peer_spare{make_peer(965, 0xa0b0c065)};
+
+    // A peer present in both lookup tables should receive just one request
+    // for the missing block alongside the undo request.
+    auto *dual_peer = make_peer(966, 0xa0b0c066).release();
+    connman->AddTestNode(*dual_peer);
+    const auto original_status{WITH_LOCK(cs_main, return pivot_index->nStatus)};
+    WITH_LOCK(cs_main, pivot_index->nStatus = original_status.withData(false));
+    const bool started{v2_handler->StartReversePeelSwarm(
+        {dual_peer->GetId()}, swarm_err)};
+    WITH_LOCK(cs_main, pivot_index->nStatus = original_status);
+    BOOST_REQUIRE(started);
+    size_t requests{0};
+    {
+        V1TransportDeserializer decoder(config, dual_peer->GetId());
+        LOCK(dual_peer->cs_vSend);
+        for (const auto &chunk : dual_peer->vSendMsg) {
+            Span<const uint8_t> bytes{chunk};
+            while (!bytes.empty()) {
+                BOOST_REQUIRE_GE(decoder.Read(config, bytes), 0);
+                if (!decoder.Complete()) continue;
+                bool reject{false};
+                auto msg = decoder.GetMessage(NodeClock::time_point{}, reject);
+                BOOST_REQUIRE(!reject);
+                if (msg.m_type == NetMsgType::GETDATA) ++requests;
+            }
+        }
+    }
+    BOOST_CHECK_EQUAL(requests, 1U);
+    peerman->FinalizeNode(config, *dual_peer);
+    connman->ClearTestNodes();
 
     BOOST_REQUIRE(v2_handler->StartReversePeelSwarm(
         {peer_bad2.GetId(), peer_honest.GetId(), peer_spare->GetId()},
@@ -4007,6 +4048,24 @@ BOOST_AUTO_TEST_CASE(block_relay_tracker) {
     BOOST_CHECK_EQUAL(tracker.Size(), BlockRelayTracker::MAX_BLOCKS);
     BOOST_CHECK(!tracker.Connected(BlockHash{uint256{uint8_t(10)}}, t0));
     BOOST_CHECK(tracker.Connected(BlockHash{uint256{uint8_t(11)}}, t0));
+}
+
+// A tree store failure met while serving a peer stops the node, unless it
+// is a read of a tree older than the store keeps for its readers: that
+// fails the request alone.
+BOOST_AUTO_TEST_CASE(a_stale_tree_read_while_serving_fails_the_request_alone) {
+    m_node.notifications->m_shutdown_on_fatal_error = false;
+    lotus::v2::net::StopServingOnTreeStoreFailure(
+        *m_node.notifications,
+        lotus::v2::UtxoTreeStaleReadError("the tree read is old"),
+        "getutxoshard");
+    BOOST_CHECK_EQUAL(m_node.exit_status.load(), EXIT_SUCCESS);
+    lotus::v2::net::StopServingOnTreeStoreFailure(
+        *m_node.notifications, lotus::v2::UtxoTreeStoreError("a node is missing"),
+        "getutxoshard");
+    BOOST_CHECK_EQUAL(m_node.exit_status.load(), EXIT_FAILURE);
+    m_node.exit_status.store(EXIT_SUCCESS);
+    SetMiscWarning(Untranslated(""));
 }
 
 BOOST_AUTO_TEST_SUITE_END()
