@@ -1127,6 +1127,9 @@ ShareSubmissionResult MiningPoolManager::SubmitShare(
     ShareSubmissionResult result;
     const Consensus::Params &consensusParams =
         config.GetChainParams().GetConsensus();
+    // Whether this call took the release of the block it found, so that no
+    // other thread submits it first and leaves the finder uninformed.
+    bool releasing = false;
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         const int64_t now_ms =
