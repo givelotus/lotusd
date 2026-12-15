@@ -149,6 +149,30 @@ BOOST_AUTO_TEST_CASE(request_body_reserves_what_arrives) {
 
 // Review R7: a request's credentials are checked once, by the server as the
 // header arrives; the handler reuses the result.
+// X-Forwarded-Proto is believed only from a trusted proxy speaking HTTP, not
+// from a client whose address a trusted L4 proxy forwarded (PROXY header);
+// that proxy's own TLS flag counts.
+BOOST_AUTO_TEST_CASE(scheme_trusts_only_the_http_peer) {
+    const std::string plain{"GET / HTTP/1.1\r\nHost: a\r\n\r\n"};
+    const std::string forwarded{
+        "GET / HTTP/1.1\r\nHost: a\r\nX-Forwarded-Proto: https\r\n\r\n"};
+    const auto scheme{[](const std::string &raw, bool tls, bool tcp_trusted,
+                         bool proxy_tls, bool http_trusted) {
+        return HTTPSchemeForTesting(raw, tls, tcp_trusted, proxy_tls,
+                                    http_trusted);
+    }};
+    BOOST_CHECK_EQUAL(scheme(plain, false, false, false, false), "http");
+    BOOST_CHECK_EQUAL(scheme(plain, true, false, false, false), "https");
+    BOOST_CHECK_EQUAL(scheme(forwarded, false, false, false, false), "http");
+    // An HTTP reverse proxy we trust.
+    BOOST_CHECK_EQUAL(scheme(forwarded, false, true, false, true), "https");
+    // A trusted L4 proxy forwarding an untrusted client: its header is the
+    // client's.
+    BOOST_CHECK_EQUAL(scheme(forwarded, false, true, false, false), "http");
+    // That proxy saying the client used TLS.
+    BOOST_CHECK_EQUAL(scheme(plain, false, true, true, false), "https");
+}
+
 BOOST_AUTO_TEST_CASE(credentials_are_checked_once) {
     int checks{0};
     SetHTTPBodyAuthorizer(
