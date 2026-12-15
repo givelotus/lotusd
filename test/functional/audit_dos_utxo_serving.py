@@ -10,6 +10,10 @@ node builds the answer for a block once and serves the copy it kept to
 every later request for that block, and a peer that sends more requests in
 a second than the node serves is not answered for the rest.
 
+A request for a block below the tip can make the node undo up to 50 blocks
+to reach that block's state. Each block undone counts against the peer's
+rate as a request does.
+
 A peer sends 40 getutxoroots for the tip and 40 getblockundo for an older
 block: all are answered, each answer is built once, and another peer's ping
 is answered meanwhile. Then a peer sends 2,000 getutxoroots at once and is
@@ -17,13 +21,18 @@ not answered for all of them.
 """
 
 from p2p_v2_fast_sync_and_reverse_peel import V2_OP_TRUE_ADDRESS, block_hash_to_v2_id
-from test_framework.messages import msg_getblockundo, msg_getutxoroots
+from test_framework.messages import (
+    msg_getblockundo,
+    msg_getutxoroots,
+    msg_getutxoshard,
+)
 from test_framework.p2p import P2PInterface, p2p_lock
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal
 
 BURST = 40
 FLOOD = 2000
+REWINDS = 100
 LAUNCH = ["-coinbaseversion=7", "-gbtwithoutpeers=1"]
 
 
@@ -32,12 +41,16 @@ class Peer(P2PInterface):
         super().__init__()
         self.roots = 0
         self.undos = 0
+        self.shards = 0
 
     def on_utxoroots(self, message):
         self.roots += 1
 
     def on_blockundo(self, message):
         self.undos += 1
+
+    def on_utxoshard(self, message):
+        self.shards += 1
 
 
 class UtxoServingTest(BitcoinTestFramework):
@@ -122,6 +135,28 @@ class UtxoServingTest(BitcoinTestFramework):
             assert_equal(post_flush.roots, 1)
             assert_equal(post_flush.undos, 1)
         assert post_flush.is_connected
+
+        self.log.info("Blocks undone for a peer count against its request rate")
+        # The node holds the tip's state alone. It answers for a block
+        # below from the nearest state above, undoing up to 50 blocks, and
+        # keeps 256 derived states: a peer walking down 50 blocks at a time
+        # over 550 blocks and starting again has 50 undone by every request.
+        # Each block undone counts as a request against the 512 a second.
+        cycle = [
+            block_hash_to_v2_id(node.getblockhash(tip_height - 50 * k))
+            for k in range(1, 12)
+        ]
+        walker = node.add_p2p_connection(Peer())
+        for i in range(REWINDS):
+            walker.send_without_ping(msg_getutxoshard(cycle[i % len(cycle)], 8, i))
+        walker.sync_with_ping(timeout=120)
+        with p2p_lock:
+            answered = walker.shards
+        self.log.info(f"{answered} of {REWINDS} answered")
+        # Ten in a one-second window, and one more as the window fills. The
+        # requests may straddle two windows.
+        assert 0 < answered <= 22, answered
+        assert walker.is_connected
 
 
 if __name__ == "__main__":

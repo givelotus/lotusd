@@ -56,6 +56,7 @@ void SmtDetachStore(const UtxoTreeStore *store);
 
 // The loaded form of an unloaded node. Throws UtxoTreeStoreError.
 SmtNodePtr SmtLoadUnloaded(const SmtNode &node);
+SmtNodePtr SmtLoadUnloaded(const SmtNodePtr &node);
 
 // `node` loaded; nullptr for nullptr. A node loaded here is owned by `hold`
 // and lives until `hold` is assigned again or destroyed.
@@ -63,9 +64,24 @@ inline const SmtNode *SmtLoad(const SmtNodePtr &node, SmtNodePtr &hold) {
     if (!node || node->IsLoaded()) {
         return node.get();
     }
-    hold = SmtLoadUnloaded(*node);
+    hold = SmtLoadUnloaded(node);
     return hold.get();
 }
+
+// Binds the current thread's tree-read staleness check to `root` (when `root`
+// came from SmtHeld) for the lifetime of this scope. A missing node on a
+// reader whose own held view was dropped throws UtxoTreeStaleReadError; a
+// missing node on an unheld or non-stale reader throws UtxoTreeStoreError.
+class SmtReadScope {
+public:
+    explicit SmtReadScope(const SmtNodePtr &root) noexcept;
+    ~SmtReadScope() noexcept;
+    SmtReadScope(const SmtReadScope &) = delete;
+    SmtReadScope &operator=(const SmtReadScope &) = delete;
+
+private:
+    const void *m_prev{nullptr};
+};
 
 // `root` for a reader that may keep it across flushes: the same tree, and a
 // pointer to the same node, that also holds (UtxoTreeStore::Hold) every
