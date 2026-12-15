@@ -1075,7 +1075,7 @@ std::vector<CTransactionRef> V2PeerProtocolHandler::GetScopedTransactions(
             return it->second.txs;
         }
     }
-    if (scope == ReconScope::LIVE_MEMPOOL) {
+    if (scope == ReconScope::LIVE_MEMPOOL && !for_peer) {
         std::vector<CTransactionRef> mempool_txs;
         {
             LOCK(m_mempool.cs);
@@ -1083,12 +1083,6 @@ std::vector<CTransactionRef> V2PeerProtocolHandler::GetScopedTransactions(
             for (const auto &entry : m_mempool.mapTx) {
                 mempool_txs.push_back(entry->GetSharedTx());
             }
-        }
-        if (for_peer) {
-            // Answering a peer from our mempool: only what it could fetch
-            // by getdata, or a short-id request would hand out
-            // transactions before we announced them.
-            m_peerman.FilterFetchableTxs(*for_peer, mempool_txs);
         }
         return NormalizeCtorTxList(mempool_txs);
     }

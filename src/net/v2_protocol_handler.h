@@ -536,8 +536,8 @@ public:
 
     /**
      * Register or update the local transaction set for a specific
-     * (ReconScope, context_id) pair. For LIVE_MEMPOOL with a null context_id,
-     * the handler also reads directly from m_mempool when no explicit set is
+     * (ReconScope, context_id) pair. For LIVE_MEMPOOL, our own view (not a
+     * peer's request) reads directly from m_mempool when no explicit set is
      * registered.
      */
     void SetScopedTransactions(ReconScope scope, const uint256 &context_id,
@@ -546,10 +546,12 @@ public:
 
     /**
      * Retrieve the current local transactions for (scope, context_id).
-     * When answering a peer (for_peer), a set read from the mempool holds
-     * only the transactions that peer may fetch by getdata
-     * (PeerManager::FilterFetchableTxs). Registered sets
-     * (SetScopedTransactions) are returned as they are.
+     * Registered sets (SetScopedTransactions) are returned as they are.
+     * Without one, LIVE_MEMPOOL is the whole mempool for our own view, and
+     * nothing when answering a peer (for_peer): copying and sorting the
+     * mempool for every request would let any peer make each of its
+     * getshorttx messages cost that much. A peer fetches live-mempool
+     * bodies by short id under a relay epoch (ResolveRelayShortIds).
      */
     std::vector<CTransactionRef>
     GetScopedTransactions(ReconScope scope, const uint256 &context_id,
