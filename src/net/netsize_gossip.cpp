@@ -67,6 +67,7 @@ void Gossip::RemovePeer(NodeId peer) {
         }
     }
     m_sources.erase(peer);
+    m_peer_checks.erase(peer);
 }
 
 void Gossip::OnTip(const CBlockIndex &tip, bool at_front) {
@@ -94,6 +95,9 @@ void Gossip::OnTip(const CBlockIndex &tip, bool at_front) {
             }
         }
         m_window = std::move(window);
+        if (m_tip != tip.GetBlockHash()) {
+            m_peer_checks.clear();
+        }
         m_tip_height = tip.nHeight;
         m_tip = tip.GetBlockHash();
         for (auto &[peer, known] : m_peer_known) {
@@ -162,6 +166,12 @@ ClaimResult Gossip::OnClaim(NodeId from, const Claim &claim) {
             ++m_unverified;
             return ClaimResult::NOT_IMPROVED;
         }
+        uint32_t &checks{m_peer_checks[from]};
+        if (checks >= MAX_PEER_CHECKS_PER_TIP) {
+            ++m_unverified;
+            return ClaimResult::OVER_BUDGET;
+        }
+        ++checks;
     }
     ++m_checked;
     const auto verify_start{std::chrono::steady_clock::now()};
