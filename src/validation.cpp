@@ -12031,8 +12031,11 @@ bool Chainstate::EnsureBlockState(const CBlockIndex *target,
     };
 
     // The blocks to start from: the nearest ancestor whose state is in
-    // memory (nullptr below), the tip of the chain, and the block the tree
-    // store was flushed at. The last two can be on another branch than the
+    // memory (nullptr below), the nearest block above the target on the
+    // active chain whose state is (so that the states of old blocks asked
+    // for one below the other are derived a step each, not each from the
+    // tip again), the tip of the chain, and the block the tree store was
+    // flushed at. The last two can be on another branch than the
     // target, or above it: the way then leads back to the fork first. The
     // shortest way is tried first, and the next when a block, its undo data
     // or a record it takes is not there.
@@ -12047,6 +12050,15 @@ bool Chainstate::EnsureBlockState(const CBlockIndex *target,
                               (target->nHeight - fork->nHeight),
                           source);
     };
+    if (m_chain.Contains(target)) {
+        for (int height = target->nHeight + 1; height < m_chain.Height();
+             ++height) {
+            if (HaveBlockState(m_chain[height])) {
+                add_way(m_chain[height]);
+                break;
+            }
+        }
+    }
     add_way(m_chain.Tip());
     if (!dir.empty()) {
         const BlockStateStoreInfo store = GetBlockStateStoreInfo(dir);
