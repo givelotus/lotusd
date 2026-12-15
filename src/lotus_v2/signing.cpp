@@ -678,14 +678,25 @@ bool SignBip340Message(const std::array<uint8_t, 32> &secret_key,
 }
 
 namespace {
+// Below this many signatures a batch equation costs more per signature than
+// checking each alone (test_vm_cost_work, `batch` group: a batch of 2 took
+// 8% longer per signature than two single checks, a batch of 4 2% longer,
+// 8 the same), so a short slice is checked one by one. The verdict is the
+// same either way.
+constexpr size_t MIN_SCHNORR_BATCH = 8;
+
 bool VerifyBatchSlice(std::span<const BatchSigItem> slice) {
     if (slice.empty()) return true;
-    if (slice.size() == 1) {
-        return secp256k1_schnorrsig_verify(
-                   secp256k1_context_static, slice[0].sig.data(),
-                   slice[0].msg.data(), slice[0].msg.size(),
-                   reinterpret_cast<const secp256k1_xonly_pubkey *>(
-                       slice[0].parsed_pubkey.data())) == 1;
+    if (slice.size() < MIN_SCHNORR_BATCH) {
+        for (const auto &item : slice) {
+            if (secp256k1_schnorrsig_verify(
+                    secp256k1_context_static, item.sig.data(), item.msg.data(),
+                    item.msg.size(),
+                    reinterpret_cast<const secp256k1_xonly_pubkey *>(
+                        item.parsed_pubkey.data())) != 1)
+                return false;
+        }
+        return true;
     }
     const size_t n = slice.size();
     std::vector<const unsigned char *> sigs(n);
@@ -708,12 +719,15 @@ bool VerifyBatchSlice(std::span<const BatchSigItem> slice) {
 
 bool VerifyLegacyBatchSlice(std::span<const LegacyBatchSigItem> slice) {
     if (slice.empty()) return true;
-    if (slice.size() == 1) {
-        return secp256k1_schnorr_verify(
-                   secp256k1_context_static, slice[0].sig.data(),
-                   slice[0].msg.data(),
-                   reinterpret_cast<const secp256k1_pubkey *>(
-                       slice[0].parsed_pubkey.data())) == 1;
+    if (slice.size() < MIN_SCHNORR_BATCH) {
+        for (const auto &item : slice) {
+            if (secp256k1_schnorr_verify(
+                    secp256k1_context_static, item.sig.data(), item.msg.data(),
+                    reinterpret_cast<const secp256k1_pubkey *>(
+                        item.parsed_pubkey.data())) != 1)
+                return false;
+        }
+        return true;
     }
     const size_t n = slice.size();
     std::vector<const unsigned char *> sigs(n);
