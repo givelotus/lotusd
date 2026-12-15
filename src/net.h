@@ -225,6 +225,13 @@ bool IsPeerAddrLocalGood(CNode *pnode);
 std::optional<CService> GetLocalAddrForPeer(CNode &node);
 
 /**
+ * A seed name with no seeder records, `<domain>[:port]`, as the node it
+ * names: its WebSocket endpoint, on the default port unless one is given.
+ */
+std::optional<CService> SeedNodeService(const std::string &seed,
+                                        uint16_t default_port);
+
+/**
  * Mark a network as reachable or unreachable (no automatic connects to it)
  * @note Networks are reachable by default
  */
@@ -1470,7 +1477,8 @@ public:
     void OpenNetworkConnection(const CAddress &addrConnect, bool fCountFailure,
                                CSemaphoreGrant *grantOutbound,
                                const char *strDest, ConnectionType conn_type);
-    bool CheckIncomingNonce(uint64_t nonce);
+    bool CheckIncomingNonce(uint64_t nonce)
+        EXCLUSIVE_LOCKS_REQUIRED(!m_self_addrs_mutex);
 
     bool ForNode(NodeId id, std::function<bool(CNode *pnode)> func);
 
@@ -1685,7 +1693,7 @@ private:
                           std::function<void(const CAddress &, ConnectionType)>
                               mockOpenConnection)
         EXCLUSIVE_LOCKS_REQUIRED(!m_addr_fetches_mutex, !m_added_nodes_mutex,
-                                 !m_nodes_mutex);
+                                 !m_nodes_mutex, !m_self_addrs_mutex);
     void ThreadMessageHandler() EXCLUSIVE_LOCKS_REQUIRED(!mutexMsgProc);
     void AcceptConnection(const ListenSocket &hListenSocket);
 
@@ -1876,6 +1884,12 @@ private:
     AddrMan &addrman;
     std::deque<std::string> m_addr_fetches GUARDED_BY(m_addr_fetches_mutex);
     Mutex m_addr_fetches_mutex;
+    /**
+     * Addresses an outbound connection reached this node itself at, as a
+     * seed name does on the seed: not dialed again.
+     */
+    std::set<CService> m_self_addrs GUARDED_BY(m_self_addrs_mutex);
+    Mutex m_self_addrs_mutex;
     std::vector<std::string> m_added_nodes GUARDED_BY(m_added_nodes_mutex);
     mutable Mutex m_added_nodes_mutex;
     std::vector<CNode *> m_nodes GUARDED_BY(m_nodes_mutex);
