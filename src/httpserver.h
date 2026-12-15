@@ -22,6 +22,8 @@
 static const int DEFAULT_HTTP_THREADS = 4;
 static const int DEFAULT_HTTP_WORKQUEUE = 16;
 static const int DEFAULT_HTTP_SERVER_TIMEOUT = 30;
+//! Maximum concurrent /pool/jobs long-poll waiters decoupled from workqueue.
+static const int DEFAULT_POOL_MAX_LONGPOLL = 4096;
 //! Threads doing socket I/O, TLS and WebSocket framing for the HTTP server.
 static const int DEFAULT_HTTP_IO_THREADS = 2;
 static const bool DEFAULT_HTTP_TLS_EPHEMERAL = true;
@@ -197,6 +199,15 @@ void UnregisterHTTPHandler(const std::string &prefix, bool exactMatch);
 void HTTPReleaseWorkQueueSlot() noexcept;
 void HTTPAcquireWorkQueueSlot() noexcept;
 
+/**
+ * Acquire/release a bounded /pool/jobs long-poll waiter slot decoupled from
+ * HTTPCoroutinePool active capacity (-poolmaxlongpoll).
+ */
+bool HTTPTryAcquirePoolLongPollSlot() noexcept;
+void HTTPReleasePoolLongPollSlot() noexcept;
+size_t HTTPActivePoolLongPollCount() noexcept;
+bool IsHTTPServerInterrupted() noexcept;
+
 class HTTPScopedWaitSuspension {
 public:
     HTTPScopedWaitSuspension() noexcept { HTTPReleaseWorkQueueSlot(); }
@@ -204,6 +215,23 @@ public:
     HTTPScopedWaitSuspension(const HTTPScopedWaitSuspension &) = delete;
     HTTPScopedWaitSuspension &
     operator=(const HTTPScopedWaitSuspension &) = delete;
+};
+
+class HTTPScopedPoolLongPoll {
+public:
+    HTTPScopedPoolLongPoll() noexcept
+        : m_acquired(HTTPTryAcquirePoolLongPollSlot()) {}
+    ~HTTPScopedPoolLongPoll() noexcept {
+        if (m_acquired) {
+            HTTPReleasePoolLongPollSlot();
+        }
+    }
+    bool Acquired() const noexcept { return m_acquired; }
+    HTTPScopedPoolLongPoll(const HTTPScopedPoolLongPoll &) = delete;
+    HTTPScopedPoolLongPoll &operator=(const HTTPScopedPoolLongPoll &) = delete;
+
+private:
+    bool m_acquired{false};
 };
 
 /** Return the HTTP coroutine thread pool executor if running. */

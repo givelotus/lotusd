@@ -11,9 +11,11 @@
 #include <logging.h>
 #include <node/context.h>
 #include <node/mining_pool.h>
+#include <random.h>
 #include <rpc/async_waiter.h>
 #include <rpc/protocol.h>
 #include <rpc/server_util.h>
+#include <uint256.h>
 #include <util/strencodings.h>
 #include <util/string.h>
 #include <validation.h>
@@ -758,6 +760,36 @@ bool ParsePoolUint64(const UniValue &val, uint64_t &out) {
     return true;
 }
 
+static constexpr int64_t DEFAULT_POOL_LONGPOLL_TIMEOUT_MS = 15000;
+static constexpr int64_t MIN_POOL_LONGPOLL_TIMEOUT_MS = 10;
+static constexpr int64_t MAX_POOL_LONGPOLL_TIMEOUT_MS = 30000;
+
+static int64_t ParseAndJitterPoolTimeoutMs(
+    const std::map<std::string, std::string> &qparams) {
+    int64_t base_ms = DEFAULT_POOL_LONGPOLL_TIMEOUT_MS;
+    if (auto it = qparams.find("timeout_ms"); it != qparams.end()) {
+        int64_t parsed = 0;
+        const std::string_view sv = TrimStringView(it->second);
+        const auto [ptr, ec] =
+            std::from_chars(sv.data(), sv.data() + sv.size(), parsed);
+        if (ec == std::errc{} && ptr == sv.data() + sv.size()) {
+            base_ms = std::clamp<int64_t>(parsed, MIN_POOL_LONGPOLL_TIMEOUT_MS,
+                                          MAX_POOL_LONGPOLL_TIMEOUT_MS);
+        }
+    }
+    const int64_t max_jitter = base_ms / 10;
+    if (max_jitter <= 0) {
+        return base_ms;
+    }
+    thread_local FastRandomContext rng;
+    const int64_t delta =
+        static_cast<int64_t>(
+            rng.randrange(static_cast<uint64_t>(2 * max_jitter + 1))) -
+        max_jitter;
+    return std::clamp<int64_t>(base_ms + delta, MIN_POOL_LONGPOLL_TIMEOUT_MS,
+                               MAX_POOL_LONGPOLL_TIMEOUT_MS);
+}
+
 static boost::asio::awaitable<bool> HandlePoolJobsHTTPAsync(
     Config &config, const std::any &context, HTTPRequest *req,
     boost::asio::any_io_executor executor) {
@@ -805,30 +837,64 @@ static boost::asio::awaitable<bool> HandlePoolJobsHTTPAsync(
         if (auto it = qparams.find("longpoll"); it != qparams.end()) {
             longpoll = (it->second == "1" || it->second == "true");
         }
-        int64_t timeout_ms = 15000;
-        if (auto it = qparams.find("timeout_ms"); it != qparams.end()) {
-            timeout_ms = std::clamp<int64_t>(std::atoll(it->second.c_str()), 10, 60000);
+
+        std::optional<BlockHash> since_tip;
+        if (auto it = qparams.find("since_tip"); it != qparams.end()) {
+            if (const auto parsed = uint256::FromHex(it->second)) {
+                since_tip = BlockHash(*parsed);
+            } else {
+                // Malformed since_tip fails safe with immediate non-longpoll return.
+                longpoll = false;
+            }
         }
 
+        std::optional<HTTPScopedPoolLongPoll> longpoll_slot;
         if (longpoll && node.chainman) {
-            BlockHash watched_tip;
+            std::optional<BlockHash> watched_tip;
             {
                 LOCK(cs_main);
                 if (const CBlockIndex *tip = node.chainman->ActiveTip()) {
-                    watched_tip = tip->GetBlockHash();
+                    const BlockHash active_hash = tip->GetBlockHash();
+                    if (!since_tip.has_value() || active_hash == *since_tip) {
+                        watched_tip = active_hash;
+                    }
                 }
             }
-            const auto deadline =
-                std::chrono::steady_clock::now() +
-                std::chrono::milliseconds(timeout_ms);
-            co_await GetRPCBlockChangeWaiter().WaitUntilDeadline(
-                executor, deadline, [&node, &watched_tip]() {
-                    LOCK(cs_main);
-                    const CBlockIndex *tip =
-                        node.chainman ? node.chainman->ActiveTip() : nullptr;
-                    return !tip || tip->GetBlockHash() != watched_tip ||
-                           !IsRPCRunning();
-                });
+            if (watched_tip.has_value()) {
+                longpoll_slot.emplace();
+                if (!longpoll_slot->Acquired()) {
+                    longpoll_slot.reset();
+                    req->WriteHeader("X-Pool-Longpoll", "busy");
+                } else {
+                    const int64_t timeout_ms =
+                        ParseAndJitterPoolTimeoutMs(qparams);
+                    const auto deadline =
+                        SteadyClock::now() +
+                        std::chrono::milliseconds(timeout_ms);
+                    co_await GetRPCBlockChangeWaiter().WaitUntilDeadline(
+                        executor, deadline, [&node, tip_hash = *watched_tip]() {
+                            if (!IsRPCRunning() || IsHTTPServerInterrupted()) {
+                                return true;
+                            }
+                            LOCK(cs_main);
+                            const CBlockIndex *tip =
+                                node.chainman ? node.chainman->ActiveTip()
+                                              : nullptr;
+                            return !tip || tip->GetBlockHash() != tip_hash;
+                        });
+                    // The wait is over: building the job and the reply is
+                    // ordinary work, counted against the HTTP work queue.
+                    longpoll_slot.reset();
+                    if (IsHTTPServerInterrupted() || !pool->IsEnabled()) {
+                        req->WriteHeader("Content-Type", "application/json");
+                        req->WriteReply(
+                            HTTP_SERVICE_UNAVAILABLE,
+                            "{\"error\":\"mining-pool-unavailable\","
+                            "\"code\":\"unavailable\"}\n");
+                        co_return false;
+                    }
+                }
+            }
         }
 
         const UniValue job_json =

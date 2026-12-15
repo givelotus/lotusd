@@ -67,7 +67,7 @@ difficulty has moved it. The pool takes note of the tip, with the chain lock
 held, whenever it brings the unpaid shares in line with the chain (which
 every job does), when one of its blocks joins the chain and every second, so
 that taking a share never waits for the chain lock. Two minutes outlasts a
-long poll (at most 60 seconds) and a block interval, and eight jobs is
+long poll (at most 30 seconds) and a block interval, and eight jobs is
 several times what a miner that asks for a job every 5 seconds and with
 every share has in flight. How many workers there are does not matter: each
 keeps its own jobs.
@@ -134,6 +134,25 @@ should rate-limit `/pool/jobs` per client in front of the node.
 or `worker_id`, and optionally `time` or `ntime`) as a JSON object in the
 body, or, with no body, from the query string. A body larger than 4 KiB is
 refused with HTTP 413 (`body-too-large`) before it is parsed.
+
+`GET /pool/jobs?longpoll=1` waits for the next block before answering, for
+`timeout_ms` (default 15,000, at most 30,000, with up to 10% jitter so that
+many miners do not ask again at once). With `since_tip=<block id>` it
+answers at once if the tip is no longer that block, so a miner that missed
+a block is not kept waiting; a `since_tip` that is not 64 hex digits gets
+the current job at once. Waiting long polls do not use the HTTP work
+queue, so they never delay shares, statistics or RPC calls. At most
+`-poolmaxlongpoll` (default 4,096) wait at once; past that a long poll gets
+the current job at once, with the header `X-Pool-Longpoll: busy`.
+
+Each address may make 240 pool requests a minute; past that the pool
+answers HTTP 429 with `code: retry` and a `Retry-After` header. `/pool/jobs`,
+`/pool/submit` and `/pool/stats` are also served on `-publicbind`
+listeners. A reverse proxy in front of the pool should send its requests
+to such a listener with `X-Forwarded-For`, and the node should name it in
+`-trustedproxy`, so that each miner is counted by its own address. (Sent to
+the RPC listener instead, a forwarded address is checked against
+`-rpcallowip`.)
 
 ## Fee
 

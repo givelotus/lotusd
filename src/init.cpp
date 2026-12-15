@@ -1799,6 +1799,14 @@ void SetupServerArgs(NodeContext &node) {
                   "in the built-in mining pool (default: %d)",
                   lotus::v2::node::DEFAULT_POOL_TARGET_SPACING_SEC),
         ArgsManager::ALLOW_ANY, OptionsCategory::BLOCK_CREATION);
+    argsman.AddArg(
+        "-poolmaxlongpoll=<n>",
+        strprintf("Maximum number of concurrent /pool/jobs long-poll waiters "
+                  "decoupled from the HTTP work queue (default: %d). When "
+                  "reached, additional long-poll requests return the current "
+                  "job immediately.",
+                  DEFAULT_POOL_MAX_LONGPOLL),
+        ArgsManager::ALLOW_ANY, OptionsCategory::BLOCK_CREATION);
 
     argsman.AddArg("-server", "Accept command line and JSON-RPC commands",
                    ArgsManager::ALLOW_ANY, OptionsCategory::RPC);
