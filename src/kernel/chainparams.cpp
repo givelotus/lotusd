@@ -278,8 +278,11 @@ public:
         }
         CheckGenesisTargetIsTheWorkAnchor(genesis, m_monetary_network);
 
-        // Lotus V2 has no DNS seeders yet. The inherited eCash seeders and
-        // fixed seeds would only ever return eCash nodes.
+        // The inherited eCash seeders and fixed seeds would only ever return
+        // eCash nodes. Mainnet has no seed yet: before launch, add the host
+        // name of a public node here, as testnet does. A plain name is
+        // enough (no seeder records needed): a fresh node keeps it as an
+        // outbound peer on the default port and syncs from it.
         vSeeds.clear();
 
         base58Prefixes[PUBKEY_ADDRESS] = std::vector<uint8_t>(1, 0);
@@ -393,8 +396,9 @@ public:
         vSeeds.clear();
         // The testnet's public node, a first peer for a node that knows none.
         // It is not a seeder: finding no seeder records under the name,
-        // ThreadDNSAddressSeed connects to the name itself to fetch addresses,
-        // and address gossip gives the rest.
+        // ThreadDNSAddressSeed keeps the name as a node's address, so the
+        // node syncs from it as an outbound peer, and address gossip gives
+        // the rest.
         vSeeds.emplace_back("testnet.lotus.net");
 
         base58Prefixes[PUBKEY_ADDRESS] = std::vector<uint8_t>(1, 111);
