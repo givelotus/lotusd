@@ -271,3 +271,15 @@ Lotus:
   adjusted time. `rtt.nodetime` changes accordingly. With a time offset
   from peers the reported `nexttarget` no longer differs from the target
   the policy holds the block to.
+- A node serving fast sync (`-serveutxoshards`, on by default) answers
+  `getutxoshard`, `getutxoroots` and `getblockundo` by walking its UTXO tree
+  to what the reply carries: a shard's own coins and the path to it, the 256
+  shard roots, or each coin the block spent. Before, every such request
+  copied, sorted and re-indexed the whole coin set on the message handler,
+  holding the lock that block states are changed under: about 8 ms per
+  shard at 10,000 coins and a second at a million, so one peer within its
+  request allowance could stall the node from a few thousand coins on. A
+  shard now takes about 3 ms at a million coins, a roots or undo reply well
+  under a millisecond, and the replies are byte for byte what they were. A
+  kept `utxoroots` reply is now sent before the block's state is looked for,
+  and a block's body is read for `getblockundo` without holding `cs_main`.
