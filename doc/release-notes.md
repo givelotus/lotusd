@@ -428,7 +428,9 @@ Lotus:
   for 250 blocks of 200 outputs each, held until the tree was next written.
 - A failure of the UTXO tree store while the node answers `getutxoroots`,
   `getutxoshard` or `getblockundo` stops the node, as such a failure does
-  elsewhere, instead of being logged while the node runs on. A read of a
-  tree older than the store keeps for its readers fails that request alone,
-  as it does for an RPC. A request for a block whose state the node does
-  not hold is still answered as before.
+  elsewhere, instead of being logged while the node runs on. This holds
+  also for a node found missing while the store has let go of a view kept
+  for a slow reader, which fails only the request of an RPC: these
+  requests read under the lock that flushes take and read no such kept
+  view, so for them a missing node means a damaged store. A request for a
+  block whose state the node does not hold is still answered as before.
