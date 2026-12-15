@@ -35,6 +35,7 @@ namespace {
     using UInt = __uint128_t;
 #ifdef LOTUS_V2_VM_TEST_INSTRUMENTATION
     VmCryptoFault vm_crypto_fault = VmCryptoFault::None;
+    VmSizeProbe *vm_size_probe = nullptr;
 #define VM_TEST_CRYPTO_FAIL(name) (vm_crypto_fault == VmCryptoFault::name)
 #else
 #define VM_TEST_CRYPTO_FAIL(name) false
@@ -1365,6 +1366,16 @@ namespace {
                 Tick();
                 const auto &ins = code[i];
                 const VmOpcode op = ins.op;
+#ifdef LOTUS_V2_VM_TEST_INSTRUMENTATION
+                if (vm_size_probe) {
+                    VmSizeProbe::Actual seen{i, uint16_t(op), {}, {}};
+                    for (const auto &item : stack)
+                        seen.main.push_back(item.size());
+                    for (const auto &item : alternate)
+                        seen.alt.push_back(item.size());
+                    vm_size_probe->actual.push_back(std::move(seen));
+                }
+#endif
                 if (op == 0x61 || op == 0x62) {
                     VmBytes cond_bytes = Pop();
                     const std::array<size_t, 1> cond_op{cond_bytes.size()};
@@ -2808,6 +2819,7 @@ VmPreparationCounts VmPreparationWorkCounts() { return preparation_counts; }
 void SetVmCryptoFault(VmCryptoFault fault) {
     vm_crypto_fault = fault;
 }
+void SetVmSizeProbe(VmSizeProbe *probe) { vm_size_probe = probe; }
 #define VM_COUNT_PREPARATION(field) (++preparation_counts.field)
 #else
 #define VM_COUNT_PREPARATION(field) ((void)0)
