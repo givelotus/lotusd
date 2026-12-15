@@ -213,3 +213,18 @@ Lotus:
   and `state_root`, the `branches` and the `paths`. `gettxout` shows it for
   every coin; a coin in the inherited format has `is_legacy`, `value` and
   `legacy_script`. The existing fields are unchanged.
+- The built-in mining pool keeps each job for two minutes after handing it
+  out, and each worker's eight newest jobs, in place of 64 jobs shared by all
+  workers, so a share for a job handed out moments ago is no longer rejected
+  `job-not-found` when workers are many. A job is its worker's alone, and a
+  share for a job whose parent is no longer the tip is rejected
+  `job-not-found`. A share is judged against, and weighs, the share target
+  its job was handed out with, so a share in flight when the worker's target
+  tightened is still a share; a job's share target is never harder than the
+  network target. A hash is credited once, whichever job or worker sends it
+  (`duplicate-share`), and a share's time may be from its job's time to 60
+  seconds after it (`time-out-of-range` otherwise). `active_workers` and
+  `pool_hashrate` count the workers heard from in the last two minutes. A
+  worker is forgotten two minutes after it was last heard from, keeping its
+  unpaid shares; at most 16,384 workers with ids of at most 128 bytes are
+  kept, and a share never makes a worker. See doc/mining-pool.md.
