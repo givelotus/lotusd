@@ -2070,6 +2070,22 @@ BOOST_AUTO_TEST_CASE(seed_node_service) {
     for (const char *bad : {"", "a b", "node.example.com:99999", "x.y/z"}) {
         BOOST_CHECK_MESSAGE(!SeedNodeService(bad, 11605), bad);
     }
+
+    // A seed given as an address is the node at that address, by the same
+    // rule, when the address book can keep it.
+    const auto literal{SeedNodeService("1.2.3.4:20001", 11605)};
+    BOOST_REQUIRE(literal);
+    BOOST_CHECK(literal->IsIPv4());
+    BOOST_CHECK_EQUAL(literal->ToStringAddrPort(), "1.2.3.4:20001");
+    const auto literal6{SeedNodeService("[2a00:1450::7]", 11605)};
+    BOOST_REQUIRE(literal6);
+    BOOST_CHECK(literal6->IsIPv6());
+    BOOST_CHECK_EQUAL(literal6->GetPort(), 11605);
+    // One it can't keep (loopback, a private network) stays an address
+    // fetch.
+    for (const char *unkept : {"127.0.0.1:20001", "10.0.0.1", "[::1]:20001"}) {
+        BOOST_CHECK_MESSAGE(!SeedNodeService(unkept, 11605), unkept);
+    }
 }
 
 BOOST_AUTO_TEST_CASE(net_wss_address) {
