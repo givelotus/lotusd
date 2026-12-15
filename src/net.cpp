@@ -208,6 +208,17 @@ bool GetLocal(CService &addr, const CNetAddr *paddrPeer) {
     return nBestScore >= 0;
 }
 
+std::optional<CService> SeedNodeService(const std::string &seed,
+                                        uint16_t default_port) {
+    uint16_t port{default_port};
+    std::string host;
+    CNetAddr domain;
+    if (!SplitHostPort(seed, port, host) || !domain.SetWSSDomain(host)) {
+        return std::nullopt;
+    }
+    return CService{domain, port};
+}
+
 //! Convert the pnSeed6 array into usable address objects.
 static std::vector<CAddress>
 convertSeed6(const std::vector<SeedSpec6> &vSeedsIn) {
@@ -502,6 +513,7 @@ bool CConnman::CheckIncomingNonce(uint64_t nonce) {
     for (const CNode *pnode : m_nodes) {
         if (!pnode->fSuccessfullyConnected && !pnode->IsInboundConn() &&
             pnode->GetLocalNonce() == nonce) {
+            WITH_LOCK(m_self_addrs_mutex, m_self_addrs.insert(pnode->addr));
             return false;
         }
     }
@@ -3396,10 +3408,20 @@ void CConnman::ThreadDNSAddressSeed() {
                     found++;
                 }
                 addrman.Add(vAdd, resolveSource);
+            } else if (const auto node{SeedNodeService(
+                           seed, config->GetChainParams().GetDefaultPort())}) {
+                // No seeder records: the name is a node, as the testnet's
+                // seed is. Keep it as an address, so it is dialed as an
+                // ordinary outbound peer, which syncs from it and asks it for
+                // addresses. An address fetch would leave without syncing,
+                // and on a network that has only the seed would never be
+                // followed by a peer.
+                CAddress addr(*node, requiredServiceBits);
+                addr.nTime = rng.rand_uniform_delay(
+                    Now<NodeSeconds>() - 3 * 24h, -4 * 24h);
+                addrman.Add({addr}, resolveSource);
+                found++;
             } else {
-                // We now avoid directly using results from DNS Seeds which do
-                // not support service bit filtering, instead using them as a
-                // addrfetch to get nodes with our desired service bits.
                 AddAddrFetch(seed);
             }
         }
@@ -3772,7 +3794,9 @@ void CConnman::ThreadOpenConnections(
             }
 
             // if we selected an invalid or local address, restart
-            if (!addr.IsValid() || IsLocal(addr)) {
+            if (!addr.IsValid() || IsLocal(addr) ||
+                WITH_LOCK(m_self_addrs_mutex,
+                          return m_self_addrs.contains(addr))) {
                 break;
             }
 
