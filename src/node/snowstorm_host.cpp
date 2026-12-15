@@ -319,6 +319,9 @@ struct EvCapture {
     BlockHash tip;
     int height;
     std::vector<CaptureEntry> entries;
+    //! The block the tip mark the capture took had connected, if it was
+    //! for this tip: the carry across it is decided as the mark's would be
+    std::shared_ptr<const CBlock> connected;
 };
 struct EvInfo {
     std::shared_ptr<std::promise<UniValue>> reply;
@@ -2583,7 +2586,10 @@ void SnowstormHost::Handle(EvCapture &ev) {
     }
     if (ev.tip.IsNull()) return;
     if (!m_have_tip || ev.tip != m_tip) {
-        ResetTip(ev.tip, ev.height);
+        // The capture took the tip's mark, so it carries what the mark would
+        // have (§11.3), from the shadow it has just rebuilt.
+        const Carry carry{CarryAcross(ev.tip, std::move(ev.connected))};
+        ResetTip(ev.tip, ev.height, carry);
         return;
     }
     // Same tip: rejoin the core to this exact membership.
@@ -4936,6 +4942,7 @@ void SnowstormHost::JobThread() {
             m_jobs.pop_front();
         }
         if (std::holds_alternative<JobCapture>(job)) {
+            if (m_hold_hook) m_hold_hook(SnowstormHoldPoint::CAPTURE);
             RunCapture();
         } else if (const auto *relay{std::get_if<JobRelay>(&job)}) {
             for (const TxId &txid : relay->txids) m_peerman.RelayTransaction(txid);
@@ -5045,7 +5052,9 @@ void SnowstormHost::RunCapture() {
         LOCK(m_mempool.cs);
         // Holding mempool.cs keeps writers out between these two steps, and no
         // tip section can be open.
-        m_journal->BeginCapture();
+        if (auto mark{m_journal->BeginCapture()}; mark && mark->hash == capture.tip) {
+            capture.connected = std::move(mark->connected);
+        }
         capture.entries.reserve(m_mempool.size());
         for (const auto &entry : m_mempool.mapTx.get<entry_id>()) {
             capture.entries.push_back({entry->GetSharedTx(), entry->GetEntryId()});
