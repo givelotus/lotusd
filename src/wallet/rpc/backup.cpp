@@ -10,6 +10,7 @@
 #include <core_io.h>
 #include <interfaces/chain.h>
 #include <key_io.h>
+#include <lotus_v2/multisig.h>
 #include <merkleblock.h>
 #include <primitives/block.h>
 #include <rpc/server.h>
@@ -912,6 +913,24 @@ RPCHelpMan importwallet() {
                     const CScript &script = script_pair.first;
                     int64_t time = script_pair.second;
 
+                    // A native multisig program is watched, as
+                    // addmultisigaddress watches it; it is no redeem script.
+                    if (lotus::v2::ParseMultisigProgram(
+                            std::span<const uint8_t>(script.data(),
+                                                     script.size()))) {
+                        if (!pwallet->ImportScriptPubKeys(
+                                "", {script}, false /* have_solving_data */,
+                                false /* apply_label */, time)) {
+                            pwallet->WalletLogPrintf(
+                                "Error importing multisig program %s\n",
+                                HexStr(script));
+                            fGood = false;
+                            continue;
+                        }
+                        progress++;
+                        continue;
+                    }
+
                     if (!pwallet->ImportScripts({script}, time)) {
                         pwallet->WalletLogPrintf("Error importing script %s\n",
                                                  HexStr(script));
@@ -1173,6 +1192,20 @@ RPCHelpMan dumpwallet() {
                                       create_time);
                     file << strprintf(" # addr=%s\n", address);
                 }
+            }
+            // A native multisig address is watched by its program, not kept
+            // as a script; importwallet watches the program again.
+            for (const CScript &program : spk_man.GetWatchedMultisigPrograms()) {
+                std::string create_time = "0";
+                auto it = spk_man.m_script_metadata.find(CScriptID(program));
+                if (it != spk_man.m_script_metadata.end()) {
+                    create_time = FormatISO8601DateTime(it->second.nCreateTime);
+                }
+                const CTxDestination dest = NativeScriptDestination(
+                    std::span<const uint8_t>(program.data(), program.size()));
+                file << strprintf("%s %s script=1 # addr=%s\n",
+                                  HexStr(program), create_time,
+                                  EncodeDestination(dest, config));
             }
             file << "\n";
             file << "# End of dump\n";
