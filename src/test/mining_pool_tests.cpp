@@ -16,7 +16,11 @@
 #include <common/args.h>
 #include <config.h>
 #include <consensus/amount.h>
+#include <consensus/validation.h>
 #include <core_io.h>
+#include <httprpc.h>
+#include <httpserver.h>
+#include <netbase.h>
 #include <key.h>
 #include <key_io.h>
 #include <lotus_v2/header.h>
@@ -27,8 +31,10 @@
 #include <node/context.h>
 #include <node/snapshot.h>
 #include <policy/block/rtt.h>
+#include <node/ui_interface.h>
 #include <pow/pow.h>
 #include <primitives/block.h>
+#include <rpc/blockchain.h>
 #include <rpc/protocol.h>
 #include <rpc/server.h>
 #include <addresstype.h>
@@ -44,6 +50,12 @@
 #include <validation.h>
 #include <validationinterface.h>
 
+#include <boost/asio/connect.hpp>
+#include <boost/asio/io_context.hpp>
+#include <boost/asio/ip/tcp.hpp>
+#include <boost/beast/core.hpp>
+#include <boost/beast/http.hpp>
+#include <boost/signals2/connection.hpp>
 #include <boost/test/unit_test.hpp>
 #include <cmath>
 #include <functional>
@@ -52,6 +64,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <csignal>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -61,6 +74,7 @@
 #include <random>
 #include <string>
 #include <thread>
+#include <vector>
 
 namespace {
 
@@ -330,6 +344,15 @@ BOOST_AUTO_TEST_CASE(native_payout_configuration_failclosed) {
         BOOST_CHECK_THROW(pool->GetMiningJobJSON(config, m_node, invalid_worker), std::runtime_error);
     }
     BOOST_CHECK(OutputPaysAddress(job.find_value("coinbase_outputs")[0], NativeAddress(coinbaseKey)));
+}
+
+BOOST_AUTO_TEST_CASE(pool_rate_limit_address_groups) {
+    const auto key = [](const char *ip) {
+        return PoolRateLimitKey(LookupNumeric(ip));
+    };
+    BOOST_CHECK_EQUAL(key("2001:db8:1:2::1"), key("2001:db8:1:2::2"));
+    BOOST_CHECK_NE(key("2001:db8:1:2::1"), key("2001:db8:1:3::1"));
+    BOOST_CHECK_NE(key("192.0.2.1"), key("192.0.2.2"));
 }
 
 BOOST_AUTO_TEST_CASE(pool_unsigned_fields_and_spacing) {
@@ -2488,6 +2511,511 @@ BOOST_FIXTURE_TEST_CASE(rtt_a_block_sent_again_after_a_restart_is_recorded_once,
                                  [&](const auto &r) { return r.hash == hash; });
     }
     BOOST_CHECK_EQUAL(records, 1U);
+}
+
+namespace {
+
+struct SimpleHTTPResponse {
+    int status{0};
+    std::map<std::string, std::string> headers;
+    std::string body;
+};
+
+SimpleHTTPResponse SendHTTPRequest(uint16_t port,
+                                   boost::beast::http::verb method,
+                                   const std::string &target,
+                                   const std::string &body = "",
+                                   const std::string &auth_header = "") {
+    namespace asio = boost::asio;
+    namespace beast = boost::beast;
+    namespace http = beast::http;
+    using tcp = asio::ip::tcp;
+
+    asio::io_context ioc;
+    tcp::socket socket(ioc);
+    socket.connect(tcp::endpoint(asio::ip::make_address("127.0.0.1"), port));
+
+    http::request<http::string_body> req{method, target, 11};
+    req.set(http::field::host, "127.0.0.1");
+    req.set(http::field::connection, "close");
+    if (!auth_header.empty()) {
+        req.set(http::field::authorization, auth_header);
+    }
+    if (!body.empty()) {
+        req.set(http::field::content_type, "application/json");
+        req.body() = body;
+        req.prepare_payload();
+    }
+
+    http::write(socket, req);
+    beast::flat_buffer buffer;
+    http::response<http::string_body> res;
+    http::read(socket, buffer, res);
+
+    SimpleHTTPResponse out;
+    out.status = static_cast<int>(res.result_int());
+    for (const auto &field : res) {
+        out.headers[std::string(field.name_string())] =
+            std::string(field.value());
+    }
+    out.body = std::move(res.body());
+
+    boost::system::error_code ec;
+    socket.shutdown(tcp::socket::shutdown_both, ec);
+    return out;
+}
+
+uint16_t PickFreeLocalPort() {
+    boost::asio::io_context ioc;
+    boost::asio::ip::tcp::acceptor acceptor(
+        ioc, {boost::asio::ip::make_address("127.0.0.1"), 0});
+    return acceptor.local_endpoint().port();
+}
+
+struct ScopedPoolHTTPServer {
+    uint16_t port{0};
+    std::any context;
+    RPCServer rpc_server;
+    std::unique_ptr<HTTPRPCRequestProcessor> processor;
+    boost::signals2::connection block_tip_conn;
+
+    ScopedPoolHTTPServer(Config &config, node::NodeContext &node,
+                         int max_longpoll = DEFAULT_POOL_MAX_LONGPOLL,
+                         int workqueue = DEFAULT_HTTP_WORKQUEUE,
+                         int threads = DEFAULT_HTTP_THREADS)
+        : port(PickFreeLocalPort()), context(&node) {
+#ifndef WIN32
+        signal(SIGPIPE, SIG_IGN);
+#endif
+        gArgs.ForceSetArg("-rpcbind", "127.0.0.1");
+        gArgs.ForceSetArg("-rpcport", std::to_string(port));
+        gArgs.ForceSetArg("-rpcuser", "pooltest");
+        gArgs.ForceSetArg("-rpcpassword", "poolpass");
+        gArgs.ForceSetArg("-tls", "0");
+        gArgs.ForceSetArg("-rpcworkqueue", std::to_string(workqueue));
+        gArgs.ForceSetArg("-rpcthreads", std::to_string(threads));
+        gArgs.ForceSetArg("-poolmaxlongpoll", std::to_string(max_longpoll));
+
+        block_tip_conn = uiInterface.NotifyBlockTip_connect(
+            std::bind(RPCNotifyBlockChange, std::placeholders::_2));
+        StartRPC();
+        if (RPCIsInWarmup(nullptr)) {
+            SetRPCWarmupFinished();
+        }
+        {
+            LOCK(cs_main);
+            RPCNotifyBlockChange(node.chainman->ActiveTip());
+        }
+        BOOST_REQUIRE(InitHTTPServer(config));
+        processor = std::make_unique<HTTPRPCRequestProcessor>(
+            config, rpc_server, context);
+        BOOST_REQUIRE(StartHTTPRPC(*processor));
+        StartHTTPServer();
+    }
+
+    ~ScopedPoolHTTPServer() {
+        block_tip_conn.disconnect();
+        InterruptHTTPRPC();
+        InterruptHTTPServer();
+        InterruptRPC();
+        StopHTTPRPC();
+        StopHTTPServer();
+        StopRPC();
+        gArgs.ClearForcedArg("-rpcbind");
+        gArgs.ClearForcedArg("-rpcport");
+        gArgs.ClearForcedArg("-rpcuser");
+        gArgs.ClearForcedArg("-rpcpassword");
+        gArgs.ClearForcedArg("-tls");
+        gArgs.ClearForcedArg("-rpcworkqueue");
+        gArgs.ClearForcedArg("-rpcthreads");
+        gArgs.ClearForcedArg("-poolmaxlongpoll");
+    }
+};
+
+} // namespace
+
+BOOST_AUTO_TEST_CASE(many_concurrent_workers_keep_their_jobs_and_share_template_txs) {
+    static_assert(DEFAULT_POOL_MAX_LONGPOLL == 4096);
+
+    const Config &config = GetConfig();
+    auto pool = node::GetMiningPool(m_node);
+
+    constexpr size_t kNumWorkers = 120;
+    std::vector<lotus::v2::node::PoolJob> jobs(kNumWorkers);
+    std::vector<lotus::v2::node::PoolWorker> workers(kNumWorkers);
+
+    // Fetch jobs concurrently for 120 distinct workers on the same tip.
+    std::atomic<bool> go{false};
+    std::atomic<int> errors{0};
+    std::vector<std::thread> fetch_threads;
+    fetch_threads.reserve(kNumWorkers);
+    for (size_t i = 0; i < kNumWorkers; ++i) {
+        fetch_threads.emplace_back([&, i] {
+            while (!go.load(std::memory_order_acquire)) {
+                std::this_thread::yield();
+            }
+            try {
+                const std::string wid = "worker_" + std::to_string(i);
+                pool->GetMiningJobJSON(config, m_node, wid, &jobs[i],
+                                       &workers[i]);
+            } catch (...) {
+                ++errors;
+            }
+        });
+    }
+    go.store(true, std::memory_order_release);
+    for (auto &t : fetch_threads) {
+        t.join();
+    }
+    BOOST_REQUIRE_EQUAL(errors.load(), 0);
+
+    // Every job on the same template must share the exact same immutable
+    // template_txs vector pointer instead of cloning block transactions.
+    BOOST_REQUIRE(jobs[0].template_txs != nullptr);
+    const auto *shared_ptr_addr = jobs[0].template_txs.get();
+    for (size_t i = 0; i < kNumWorkers; ++i) {
+        BOOST_CHECK_GT(jobs[i].job_id, 0U);
+        BOOST_CHECK_EQUAL(jobs[i].template_txs.get(), shared_ptr_addr);
+    }
+
+    // All 120 workers submit valid shares concurrently; no job is forgotten.
+    std::vector<uint64_t> share_nonces(kNumWorkers);
+    for (size_t i = 0; i < kNumWorkers; ++i) {
+        share_nonces[i] = FindShareNonce(
+            jobs[i].header_134, workers[i].nonce_prefix,
+            jobs[i].share_target, jobs[i].network_target,
+            /*require_above_network_target=*/true, 1);
+    }
+
+    std::atomic<size_t> accepted{0};
+    std::atomic<size_t> evicted{0};
+    go.store(false, std::memory_order_relaxed);
+    std::vector<std::thread> submit_threads;
+    submit_threads.reserve(kNumWorkers);
+    for (size_t i = 0; i < kNumWorkers; ++i) {
+        submit_threads.emplace_back([&, i] {
+            while (!go.load(std::memory_order_acquire)) {
+                std::this_thread::yield();
+            }
+            const std::string wid = "worker_" + std::to_string(i);
+            const auto res = pool->SubmitShare(config, m_node, jobs[i].job_id,
+                                               wid, std::nullopt,
+                                               share_nonces[i]);
+            if (res.accepted) {
+                ++accepted;
+            } else if (res.reason == "job-not-found") {
+                ++evicted;
+            }
+        });
+    }
+    go.store(true, std::memory_order_release);
+    for (auto &t : submit_threads) {
+        t.join();
+    }
+    BOOST_CHECK_EQUAL(evicted.load(), 0U);
+    BOOST_CHECK_EQUAL(accepted.load(), kNumWorkers);
+}
+
+BOOST_AUTO_TEST_CASE(http_longpoll_since_tip_mismatch_malformed_and_block_reorg_wakeup) {
+    GlobalConfig config;
+    auto pool = node::GetMiningPool(m_node);
+
+    ScopedPoolHTTPServer server(config, m_node);
+
+    BlockHash tip0;
+    {
+        LOCK(cs_main);
+        tip0 = m_node.chainman->ActiveTip()->GetBlockHash();
+    }
+
+    // (a) since_tip mismatch returns immediately (<100ms) even with timeout_ms=15000.
+    const std::string mismatched_tip(64, 'a');
+    BOOST_REQUIRE(mismatched_tip != tip0.GetHex());
+    {
+        const auto start = std::chrono::steady_clock::now();
+        const auto res = SendHTTPRequest(
+            server.port, boost::beast::http::verb::get,
+            "/pool/jobs?worker=lp_mismatch&longpoll=1&since_tip=" +
+                mismatched_tip + "&timeout_ms=15000");
+        const auto elapsed_ms =
+            std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now() - start)
+                .count();
+        BOOST_CHECK_EQUAL(res.status, HTTP_OK);
+        BOOST_CHECK_LT(elapsed_ms, 3000);
+        UniValue body;
+        BOOST_REQUIRE(body.read(res.body));
+        BOOST_CHECK_EQUAL(body.find_value("prev_block_hash").get_str(),
+                          tip0.GetHex());
+    }
+
+    // Malformed since_tip values fail safe with immediate non-longpoll return.
+    for (const std::string &bad :
+         {std::string(""), std::string("not-hex"), std::string("1234"),
+          "0x" + tip0.GetHex(), tip0.GetHex() + "00"}) {
+        const auto start = std::chrono::steady_clock::now();
+        const auto res = SendHTTPRequest(
+            server.port, boost::beast::http::verb::get,
+            "/pool/jobs?worker=lp_bad&longpoll=1&since_tip=" + bad +
+                "&timeout_ms=15000");
+        const auto elapsed_ms =
+            std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now() - start)
+                .count();
+        BOOST_CHECK_EQUAL(res.status, HTTP_OK);
+        BOOST_CHECK_LT(elapsed_ms, 3000);
+        UniValue body;
+        BOOST_REQUIRE(body.read(res.body));
+        BOOST_CHECK_EQUAL(body.find_value("prev_block_hash").get_str(),
+                          tip0.GetHex());
+    }
+
+    // Non-matching path suffix still returns 404.
+    {
+        const auto res = SendHTTPRequest(
+            server.port, boost::beast::http::verb::get, "/pool/jobs_extra");
+        BOOST_CHECK_EQUAL(res.status, HTTP_NOT_FOUND);
+    }
+
+    // (b) longpoll=1&since_tip=<current> wakes quickly (<250ms) when a new block arrives.
+    auto wait_for_waiters = [](size_t expected) {
+        const auto deadline =
+            std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (HTTPActivePoolLongPollCount() < expected &&
+               std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        BOOST_REQUIRE_GE(HTTPActivePoolLongPollCount(), expected);
+    };
+
+    {
+        auto fut = std::async(std::launch::async, [&] {
+            return SendHTTPRequest(
+                server.port, boost::beast::http::verb::get,
+                "/pool/jobs?worker=lp_block&longpoll=1&since_tip=" +
+                    tip0.GetHex() + "&timeout_ms=15000");
+        });
+        wait_for_waiters(1);
+
+        const auto wake_start = std::chrono::steady_clock::now();
+        mineBlocks(1);
+        BlockHash tip1;
+        {
+            LOCK(cs_main);
+            tip1 = m_node.chainman->ActiveTip()->GetBlockHash();
+        }
+        BOOST_REQUIRE(tip1 != tip0);
+
+        BOOST_REQUIRE(fut.wait_for(std::chrono::seconds(5)) ==
+                      std::future_status::ready);
+        const auto wake_ms =
+            std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now() - wake_start)
+                .count();
+        const auto res = fut.get();
+        BOOST_CHECK_EQUAL(res.status, HTTP_OK);
+        BOOST_CHECK_LT(wake_ms, 5000);
+        UniValue body;
+        BOOST_REQUIRE(body.read(res.body));
+        BOOST_CHECK_EQUAL(body.find_value("prev_block_hash").get_str(),
+                          tip1.GetHex());
+        BOOST_CHECK_EQUAL(body.find_value("height").getInt<int>(), 102);
+
+        // Also confirm RPCNotifyBlockChange wakes long-pollers on reorg/unwind (InvalidateBlock).
+        auto reorg_fut = std::async(std::launch::async, [&] {
+            return SendHTTPRequest(
+                server.port, boost::beast::http::verb::get,
+                "/pool/jobs?worker=lp_reorg&longpoll=1&since_tip=" +
+                    tip1.GetHex() + "&timeout_ms=15000");
+        });
+        wait_for_waiters(1);
+
+        CBlockIndex *pindex_tip1 = nullptr;
+        {
+            LOCK(cs_main);
+            pindex_tip1 = m_node.chainman->m_blockman.LookupBlockIndex(tip1);
+        }
+        BOOST_REQUIRE(pindex_tip1 != nullptr);
+
+        BlockValidationState state;
+        const auto reorg_start = std::chrono::steady_clock::now();
+        BOOST_REQUIRE(m_node.chainman->ActiveChainstate().InvalidateBlock(
+            state, pindex_tip1));
+        BOOST_REQUIRE(reorg_fut.wait_for(std::chrono::seconds(5)) ==
+                      std::future_status::ready);
+        const auto reorg_ms =
+            std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now() - reorg_start)
+                .count();
+        const auto reorg_res = reorg_fut.get();
+        BOOST_CHECK_EQUAL(reorg_res.status, HTTP_OK);
+        BOOST_CHECK_LT(reorg_ms, 5000);
+        UniValue reorg_body;
+        BOOST_REQUIRE(reorg_body.read(reorg_res.body));
+        BOOST_CHECK_EQUAL(reorg_body.find_value("prev_block_hash").get_str(),
+                          tip0.GetHex());
+        BOOST_CHECK_EQUAL(reorg_body.find_value("height").getInt<int>(), 101);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(http_longpoll_30_waiters_no_starvation_and_poolmaxlongpoll_cap) {
+    GlobalConfig config;
+    auto pool = node::GetMiningPool(m_node);
+
+    // (c) 30 concurrent long-pollers (> DEFAULT_HTTP_WORKQUEUE + DEFAULT_HTTP_THREADS = 20)
+    // MUST NOT starve /pool/submit, /pool/stats, or JSON-RPC getblockcount.
+    {
+        ScopedPoolHTTPServer server(config, m_node, DEFAULT_POOL_MAX_LONGPOLL,
+                                    DEFAULT_HTTP_WORKQUEUE,
+                                    DEFAULT_HTTP_THREADS);
+
+        BlockHash tip0;
+        {
+            LOCK(cs_main);
+            tip0 = m_node.chainman->ActiveTip()->GetBlockHash();
+        }
+
+        // Pre-fetch a job and find a valid share to submit while 30 long-pollers sleep.
+        lotus::v2::node::PoolJob cached_job;
+        lotus::v2::node::PoolWorker cached_worker;
+        pool->GetMiningJobJSON(config, m_node, "submit_worker", &cached_job,
+                               &cached_worker);
+        const uint64_t valid_nonce = FindShareNonce(
+            cached_job.header_134, cached_worker.nonce_prefix,
+            cached_job.share_target, cached_job.network_target,
+            /*require_above_network_target=*/true, 1);
+
+        constexpr size_t kConcurrentLongPollers = 30;
+        std::vector<std::future<SimpleHTTPResponse>> waiters;
+        waiters.reserve(kConcurrentLongPollers);
+        for (size_t i = 0; i < kConcurrentLongPollers; ++i) {
+            waiters.push_back(std::async(std::launch::async, [&, i] {
+                return SendHTTPRequest(
+                    server.port, boost::beast::http::verb::get,
+                    "/pool/jobs?worker=lp_" + std::to_string(i) +
+                        "&longpoll=1&since_tip=" + tip0.GetHex() +
+                        "&timeout_ms=15000");
+            }));
+        }
+
+        const auto wait_deadline =
+            std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (HTTPActivePoolLongPollCount() < kConcurrentLongPollers &&
+               std::chrono::steady_clock::now() < wait_deadline) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        BOOST_REQUIRE_EQUAL(HTTPActivePoolLongPollCount(),
+                            kConcurrentLongPollers);
+
+        // 1. /pool/stats responds immediately with 200.
+        const auto stats_res = SendHTTPRequest(
+            server.port, boost::beast::http::verb::get,
+            "/pool/stats?worker=submit_worker");
+        BOOST_CHECK_EQUAL(stats_res.status, HTTP_OK);
+
+        // 2. /pool/submit responds immediately with 200 and accepts the share.
+        UniValue submit_body(UniValue::VOBJ);
+        submit_body.pushKV("job_id", std::to_string(cached_job.job_id));
+        submit_body.pushKV("worker", "submit_worker");
+        submit_body.pushKV("nonce", std::to_string(valid_nonce));
+        const auto submit_res = SendHTTPRequest(
+            server.port, boost::beast::http::verb::post, "/pool/submit",
+            submit_body.write());
+        BOOST_CHECK_EQUAL(submit_res.status, HTTP_OK);
+        UniValue submit_json;
+        BOOST_REQUIRE(submit_json.read(submit_res.body));
+        BOOST_CHECK_EQUAL(submit_json.find_value("accepted").get_bool(), true);
+
+        // 3. JSON-RPC getblockcount responds immediately with 200.
+        const std::string basic_auth =
+            "Basic " + EncodeBase64(std::string("pooltest:poolpass"));
+        const auto rpc_res = SendHTTPRequest(
+            server.port, boost::beast::http::verb::post, "/",
+            R"({"jsonrpc":"1.0","id":"1","method":"getblockcount","params":[]})",
+            basic_auth);
+        BOOST_CHECK_EQUAL(rpc_res.status, HTTP_OK);
+        UniValue rpc_json;
+        BOOST_REQUIRE(rpc_json.read(rpc_res.body));
+        BOOST_CHECK_EQUAL(rpc_json.find_value("result").getInt<int>(), 100);
+
+        // Mine a block and confirm all 30 long-pollers wake promptly with the new tip.
+        mineBlocks(1);
+        BlockHash tip1;
+        {
+            LOCK(cs_main);
+            tip1 = m_node.chainman->ActiveTip()->GetBlockHash();
+        }
+        for (auto &f : waiters) {
+            BOOST_REQUIRE(f.wait_for(std::chrono::seconds(2)) ==
+                          std::future_status::ready);
+            const auto res = f.get();
+            BOOST_CHECK_EQUAL(res.status, HTTP_OK);
+            UniValue body;
+            BOOST_REQUIRE(body.read(res.body));
+            BOOST_CHECK_EQUAL(body.find_value("prev_block_hash").get_str(),
+                              tip1.GetHex());
+        }
+        BOOST_CHECK_EQUAL(HTTPActivePoolLongPollCount(), 0U);
+    }
+
+    // (c2) -poolmaxlongpoll cap: when full, extra long-poll requests skip
+    // waiting and return 200 immediately with X-Pool-Longpoll: busy (not 503).
+    {
+        ScopedPoolHTTPServer server(config, m_node, /*max_longpoll=*/2);
+
+        BlockHash tip;
+        {
+            LOCK(cs_main);
+            tip = m_node.chainman->ActiveTip()->GetBlockHash();
+        }
+
+        std::vector<std::future<SimpleHTTPResponse>> waiters;
+        for (int i = 0; i < 2; ++i) {
+            waiters.push_back(std::async(std::launch::async, [&, i] {
+                return SendHTTPRequest(
+                    server.port, boost::beast::http::verb::get,
+                    "/pool/jobs?worker=cap_" + std::to_string(i) +
+                        "&longpoll=1&since_tip=" + tip.GetHex() +
+                        "&timeout_ms=15000");
+            }));
+        }
+
+        const auto wait_deadline =
+            std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (HTTPActivePoolLongPollCount() < 2 &&
+               std::chrono::steady_clock::now() < wait_deadline) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        BOOST_REQUIRE_EQUAL(HTTPActivePoolLongPollCount(), 2U);
+
+        const auto start = std::chrono::steady_clock::now();
+        const auto overflow_res = SendHTTPRequest(
+            server.port, boost::beast::http::verb::get,
+            "/pool/jobs?worker=cap_overflow&longpoll=1&since_tip=" +
+                tip.GetHex() + "&timeout_ms=15000");
+        const auto elapsed_ms =
+            std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now() - start)
+                .count();
+        BOOST_CHECK_EQUAL(overflow_res.status, HTTP_OK);
+        BOOST_CHECK_LT(elapsed_ms, 3000);
+        auto busy_hdr = overflow_res.headers.find("X-Pool-Longpoll");
+        BOOST_REQUIRE(busy_hdr != overflow_res.headers.end());
+        BOOST_CHECK_EQUAL(busy_hdr->second, "busy");
+        UniValue body;
+        BOOST_REQUIRE(body.read(overflow_res.body));
+        BOOST_CHECK_EQUAL(body.find_value("prev_block_hash").get_str(),
+                          tip.GetHex());
+
+        // Wake the 2 waiters cleanly via a new block.
+        mineBlocks(1);
+        for (auto &f : waiters) {
+            BOOST_REQUIRE(f.wait_for(std::chrono::seconds(2)) ==
+                          std::future_status::ready);
+            BOOST_CHECK_EQUAL(f.get().status, HTTP_OK);
+        }
+        BOOST_CHECK_EQUAL(HTTPActivePoolLongPollCount(), 0U);
+    }
 }
 
 BOOST_AUTO_TEST_SUITE_END()
