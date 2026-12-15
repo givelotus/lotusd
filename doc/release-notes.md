@@ -1,34 +1,54 @@
 # Lotus 20.0.0-preview.6: before you upgrade
 
-- Every node must be upgraded. This preview changes a consensus rule: the
-  cost of a script that uses STATEVERIFY (details below). A node of this
-  version and a node of an earlier one can disagree on whether a block is
-  valid once such a script is mined. The public testnet is not reset: no
-  script on it has ever used STATEVERIFY, so its chain, genesis and
-  balances stay as they are.
-- This preview also changes the signature rule, a second consensus change
-  for which every node must upgrade. Every signature opcode now comes in two
-  forms. CHECKSIG, CHECKDATASIG and CHECKMULTISIG push true or false: a
-  signature that does not verify, of any size, the empty one included,
-  pushes false and the script goes on. CHECKSIGVERIFY and the two new
-  opcodes CHECKMULTISIGVERIFY (c5) and CHECKDATASIGVERIFY (c6) push nothing
-  and fail the script on such a signature; their checks are left to the
-  block's batch (BIP340, Ed25519) or verified in parallel (ECDSA). Each
-  price covers a deferred check alone in its batch, so a BIP340 or ECDSA
-  signature costs the same in both forms (210); an Ed25519 signature costs
-  41,000 under CHECKDATASIGVERIFY and 49,400 under CHECKDATASIG; a P-256
-  signature costs 720 in both forms, up from 620. A malformed key,
-  algorithm, message width, count or bitfield is still a script error under
-  both forms. CHECKMULTISIG
-  no longer treats 64 zero bytes as an abstaining signer: it is a signature
-  that does not verify. The public testnet is not reset: every script on it
-  is a key-hash payment ending in CHECKSIG, whose result and price are
-  unchanged, and a node of this version syncs it from genesis.
-- Pool miners: a job request can be answered `code: retry`, which means
-  wait and ask again, not an error. `POST /pool/submit` refuses a body
-  larger than 4 KiB with HTTP 413 (`body-too-large`); a share's fields may
-  also be sent in the query string with no body. The embedded wallet's
-  browser miner handles both.
+- Every node must be upgraded: this preview changes two consensus rules
+  since preview.5. A node of this version and a node of preview.5 or older
+  can disagree on whether a block is valid once a script that uses either
+  rule is mined. The public testnet is not reset: its chain, genesis and
+  balances stay as they are, and a node of this version syncs it from
+  genesis with full validation.
+- STATEVERIFY's cost. The static cost pass now follows STATEVERIFY (`0xed`,
+  `Hash32 ->`): it pops the 32-byte root at the size it tracked for it and
+  pushes nothing, so the instructions after it keep their tracked sizes.
+  Before, the pass lost track of the stack there and charged STATEVERIFY
+  and everything after it as if every item were 8,192 bytes. Every script
+  with a STATEVERIFY now costs less (details below). No script on the
+  public testnet has ever used STATEVERIFY.
+- The signature rule. Every signature opcode now comes in two forms.
+  CHECKSIG, CHECKDATASIG and CHECKMULTISIG push true or false: a signature
+  that does not verify, of any size, the empty one included, pushes false
+  and the script goes on. CHECKSIGVERIFY and the two new opcodes
+  CHECKMULTISIGVERIFY (`c5`) and CHECKDATASIGVERIFY (`c6`) push nothing and
+  fail the script on such a signature; their checks are left to the
+  block's batch (BIP340, Ed25519) or verified in parallel (ECDSA). A
+  malformed key, algorithm, message width, count or bitfield is still a
+  script error under both forms. CHECKMULTISIG no longer treats 64 zero
+  bytes as an abstaining signer: the abstain value is removed, and 64 zero
+  bytes are a signature that does not verify. Prices per signature: BIP340
+  210 in both forms; secp256k1 ECDSA 210 in both forms; P-256 720 in both
+  forms (up from 620); Ed25519 49,400 under CHECKDATASIG and 41,000 under
+  CHECKDATASIGVERIFY. Each price covers a deferred check alone in its
+  batch. Every script on the public testnet is a key-hash payment ending
+  in CHECKSIG, whose result and price are unchanged.
+- Pool miners will notice:
+  - `GET /pool/jobs?longpoll=1` takes `since_tip=<block id>` and answers at
+    once when the tip is already another block; a malformed `since_tip`
+    gets the current job at once. `timeout_ms` is now at most 30,000 (it
+    was 60,000), with up to 10% jitter. Long polls no longer use the HTTP
+    work queue: at most `-poolmaxlongpoll` (default 4,096) wait at once, and
+    past that a long poll gets the current job at once with the header
+    `X-Pool-Longpoll: busy`.
+  - Each address may make 240 pool requests a minute; past that the answer
+    is HTTP 429 with `code: retry` and `Retry-After`. Behind a reverse
+    proxy, serve the pool from a `-publicbind` listener (which now serves
+    `/pool/jobs`, `/pool/submit` and `/pool/stats`) and set `-trustedproxy`,
+    so each miner is counted by its own address and not the proxy's.
+  - A job request can be answered `code: retry` (wait and ask again, not an
+    error). A job takes 64 shares; past that, ask for a new job. Every job
+    has its own header, so a hash is credited once.
+  - `POST /pool/submit` refuses a body larger than 4 KiB with HTTP 413
+    (`body-too-large`); a share's fields may also be sent in the query
+    string with no body. The embedded wallet's browser miner handles all
+    of these.
 - Mainnet's seed is `mainnet.lotus.net`. Mainnet still cannot be started:
   its genesis block is not yet set.
 
@@ -275,6 +295,16 @@ Lotus:
 - `POST /pool/submit` refuses a body larger than 4 KiB with HTTP 413
   (`body-too-large`) before parsing it, and with no body takes the share's
   fields from the query string, as the browser wallet sends them.
+- `GET /pool/jobs?longpoll=1` takes `since_tip=<block id>` and answers at
+  once when the tip is already another block (a malformed value gets the
+  current job at once). `timeout_ms` is clamped to 10..30,000 ms and
+  jittered by up to 10%. Waiting long polls no longer count against
+  `-rpcworkqueue` and `-rpcthreads`; `-poolmaxlongpoll` (default 4,096)
+  bounds them, and past it a long poll gets the current job at once with
+  `X-Pool-Longpoll: busy`. A long poll woken by shutdown is answered 503
+  with `code: unavailable`. Long-poll waiters register and leave in
+  constant time and their wake condition is never checked under the
+  waiter's lock. See doc/mining-pool.md.
 - A WebSocket peer's frames are decoded about one message at a time. Before,
   one read decoded every frame it held, so a peer (even before the version
   handshake) could pack thousands of small compressed frames, each expanding
