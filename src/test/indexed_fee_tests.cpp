@@ -1654,6 +1654,48 @@ BOOST_AUTO_TEST_CASE(every_template_meets_the_fee_floor) {
     BOOST_CHECK_GE(empty, 1U);
 }
 
+// A parent the fee floor leaves out takes its child with it, however much
+// the child pays: the child's input would be missing from the block. The
+// template the assembler hands out connects, and a block holding the child
+// without its parent is refused by the template check itself.
+BOOST_AUTO_TEST_CASE(a_trimmed_parent_takes_its_child_out_of_the_template) {
+    const uint64_t cost = Cost(Spend(coins[0], Amount::zero()));
+    const Amount alone = Owed(Floor(cost), cost);
+    const Amount full = Owed(Floor(12 * cost), cost);
+    const CTransactionRef parent = Spend(coins[0], alone - SATOSHI);
+    const CTransactionRef child = Spend(parent, full);
+    const CTransactionRef other = Spend(coins[1], full);
+    {
+        LOCK2(cs_main, m_node.mempool->cs);
+        TestMemPoolEntryHelper entry;
+        m_node.mempool->addUnchecked(entry.Fee(alone - SATOSHI).FromTx(parent));
+        m_node.mempool->addUnchecked(entry.Fee(full).FromTx(child));
+        m_node.mempool->addUnchecked(entry.Fee(full).FromTx(other));
+    }
+    ::node::BlockAssembler::Options options;
+    options.coinbase_version = m_coinbase_version;
+    BOOST_REQUIRE(options.test_block_validity);
+    const std::unique_ptr<::node::CBlockTemplate> built =
+        ::node::BlockAssembler{::node::BlockFitter(GetConfig()), Active(),
+                               m_node.mempool.get(), options}
+            .CreateNewBlock(CTxOut(Amount::zero(), pay_to));
+    const CBlock &block = built->block;
+    BOOST_REQUIRE_EQUAL(block.vtx.size(), 2U);
+    BOOST_CHECK(*block.vtx[1] == *other);
+    BOOST_CHECK_EQUAL(Verdict(block), "valid");
+
+    // The block it must not build: the child without its parent.
+    CBlock orphaned = CreateBlock({CMutableTransaction(*child)}, pay_to, Active());
+    std::vector<MonetaryOrdinaryTx> accounting{V2OrdinaryAccounting(*child, full)};
+    accounting.back().cost = Cost(child);
+    LOCK(cs_main);
+    BlockValidationState state;
+    BOOST_CHECK(!::node::TestTemplateValidity(state, Active(), orphaned,
+                                              Active().m_chain.Tip(),
+                                              accounting));
+    BOOST_CHECK_EQUAL(state.GetRejectReason(), "bad-txns-inputs-missingorspent");
+}
+
 BOOST_AUTO_TEST_SUITE_END()
 
 BOOST_FIXTURE_TEST_SUITE(coinbase_size_tests, WideBlockFeeSetup)
