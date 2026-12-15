@@ -7362,7 +7362,8 @@ void PeerManagerImpl::ProcessMessage(
         // Network-size claims, to full-relay peers that understand them
         if (auto *gossip{netsize::GetGossip()};
             gossip && IsNetsizePeer(pfrom, *peer)) {
-            gossip->AddPeer(pfrom.GetId(), pfrom.IsInboundConn());
+            gossip->AddPeer(pfrom.GetId(), pfrom.IsInboundConn(),
+                            pfrom.nKeyedNetGroup);
         }
         return;
     }
