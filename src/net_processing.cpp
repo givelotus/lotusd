@@ -998,9 +998,6 @@ public:
     lotus::v2::net::V2PeerProtocolHandler *GetV2ProtocolHandler() override {
         return &m_v2_protocol_handler;
     }
-    void FilterFetchableTxs(NodeId peer_id,
-                            std::vector<CTransactionRef> &txs) const override
-        EXCLUSIVE_LOCKS_REQUIRED(!m_peer_mutex);
     /**
      * The mempool sequence below which peer_id may fetch transactions
      * (0, nothing, without transaction relay)
@@ -4241,23 +4238,11 @@ uint64_t PeerManagerImpl::FetchableSequence(NodeId peer_id) const {
                      return tx_relay->m_last_inv_sequence);
 }
 
-void PeerManagerImpl::FilterFetchableTxs(
-    NodeId peer_id, std::vector<CTransactionRef> &txs) const {
-    const uint64_t fetchable{FetchableSequence(peer_id)};
-    RCULock lock;
-    std::erase_if(txs, [&](const CTransactionRef &tx) {
-        bool may_fetch{false};
-        m_mempool.withEntry(tx->GetId(), [&](const CTxMemPoolEntry &entry) {
-            may_fetch = entry.GetSequence() < fetchable;
-        });
-        return !may_fetch;
-    });
-}
-
 std::vector<CTransactionRef> PeerManagerImpl::ResolveRelayShortIds(
     NodeId peer_id, const uint256 &context_id,
     const std::vector<uint64_t> &short_ids) const {
-    // Only what this peer could fetch by getdata (see FilterFetchableTxs).
+    // Only what this peer could fetch by getdata: in the mempool, and
+    // entered it before our last transaction announcement to the peer.
     const uint64_t fetchable{FetchableSequence(peer_id)};
     std::vector<TxId> txids;
     txids.reserve(short_ids.size());
