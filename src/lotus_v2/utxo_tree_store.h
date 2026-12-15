@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <span>
@@ -51,6 +52,15 @@ namespace lotus::v2 {
 // for one more flush after the flush that replaced it; after the second, a
 // node only it named is gone and ReadNode returns nothing.
 //
+// A reader that may keep a tree longer (an RPC answering from a published
+// snapshot of the tip) takes a Hold. While the hold lives, the store also
+// keeps the view of the nodes as they were when the hold was taken, and the
+// one before it, through later flushes, but not for ever: once
+// MAX_HELD_VIEWS more flushes that delete nodes have followed, it lets go of
+// the view, and a reader still holding it finds its nodes gone
+// (UtxoTreeStaleReadError at the tree cache), which fails that reader and
+// nothing else. A slow reader cannot keep old pages from reuse for longer.
+//
 // Threading: any number of threads may read concurrently, also during a
 // flush. One flush at a time.
 
@@ -69,6 +79,16 @@ public:
 
 private:
     std::string m_what;
+};
+
+// A node is gone while a store has let go of a view that a reader still
+// holds (UtxoTreeStore::Hold): most likely that reader's tree is older than
+// the store keeps for it. Whoever answers a request from a held tree fails
+// that request and runs on; for anyone else it is a store failure as any
+// other, which this still is.
+class UtxoTreeStaleReadError : public UtxoTreeStoreError {
+public:
+    using UtxoTreeStoreError::UtxoTreeStoreError;
 };
 
 struct UtxoTreeBlockState {
@@ -94,9 +114,22 @@ public:
     UtxoTreeStore &operator=(const UtxoTreeStore &) = delete;
 
     // The record stored for `hash`: from the tree as of the last flush, else
-    // from the tree as it was before the last flush that deleted nodes.
-    // Empty when neither holds the node.
+    // from the tree as it was before the last flush that deleted nodes, else
+    // from a view a hold keeps. Empty when none holds the node.
     std::optional<std::vector<uint8_t>> ReadNode(const Hash &hash) const;
+
+    // Flushes that delete nodes after which a hold no longer keeps a view.
+    static constexpr uint64_t MAX_HELD_VIEWS = 8;
+
+    // Keeps readable, while the returned value or a copy of it lives, every
+    // node of the trees the store holds now and held before its last flush
+    // that deleted nodes, for up to MAX_HELD_VIEWS later flushes that
+    // delete nodes. Any thread; the value may be released on any thread, also
+    // after the store is closed.
+    std::shared_ptr<const void> Hold() const;
+
+    // True while a value of Hold() names a view the store has let go of.
+    bool DroppedHeldView() const;
 
     // The block whose tree the store holds; empty for a new store.
     std::optional<Hash> FlushedBlock() const;
@@ -186,10 +219,16 @@ private:
     mutable std::mutex m_read_txn_mutex;
     mutable std::vector<MDBX_txn *> m_read_txn_pool;
 
-    // A read transaction that still sees the nodes as they were before the
-    // last flush that deleted any; nullptr until such a flush.
-    mutable std::mutex m_previous_view_mutex;
-    MDBX_txn *m_previous_view{nullptr};
+    // The nodes as they were at the end of each generation, the time
+    // between two flushes that delete nodes, for as long as anyone keeps
+    // them. The store keeps the generation now and the one before it, whose
+    // view is the one ReadNode always has; holds keep others.
+    struct Views;
+    struct Generation;
+    const std::shared_ptr<Views> m_views;
+    // Guarded by m_views->mutex.
+    std::shared_ptr<Generation> m_generation;
+    std::shared_ptr<Generation> m_previous;
 };
 
 } // namespace lotus::v2
