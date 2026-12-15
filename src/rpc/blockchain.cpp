@@ -3549,6 +3549,7 @@ static RPCHelpMan setfastsyncpivot() {
             Chainstate &active_chainstate = chainman.ActiveChainstate();
 
             const BlockHash block_hash(ParseHashV(request.params[0], "blockhash"));
+            size_t netgroups = 0;
             {
                 LOCK(cs_main);
                 const CBlockIndex *pindex =
@@ -3556,6 +3557,10 @@ static RPCHelpMan setfastsyncpivot() {
                 if (!pindex) {
                     throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY,
                                        "Block not found");
+                }
+                if (const auto &peerman =
+                        EnsureAnyNodeContext(request.context).peerman) {
+                    netgroups = peerman->OutboundNetGroupsWithBlock(*pindex);
                 }
             }
 
@@ -3632,7 +3637,8 @@ static RPCHelpMan setfastsyncpivot() {
                     if (!active_chainstate.ActivateVerifiedFastSyncPivot(
                             pindex_pivot, assembled_utxo.Coins(),
                             assembled_monetary, err,
-                            pivot_block ? &*pivot_block : nullptr)) {
+                            pivot_block ? &*pivot_block : nullptr,
+                            netgroups)) {
                         throw JSONRPCError(RPC_VERIFY_ERROR, err);
                     }
                     coins_imported = assembled_utxo.Coins().size();
@@ -3641,6 +3647,11 @@ static RPCHelpMan setfastsyncpivot() {
                 LOCK(cs_main);
                 const CBlockIndex *pindex =
                     chainman.m_blockman.LookupBlockIndex(block_hash);
+                std::string err;
+                if (!active_chainstate.CheckFastSyncPivotChoice(
+                        pindex, netgroups, err)) {
+                    throw JSONRPCError(RPC_VERIFY_ERROR, err);
+                }
                 active_chainstate.ActivateFastSyncPivot(pindex->nHeight);
                 node::PublishChainTipSnapshot(chainman,
                                               active_chainstate.GetMempool());

@@ -1041,6 +1041,8 @@ public:
             Misbehaving(*peer, reason);
         }
     }
+    size_t OutboundNetGroupsWithBlock(const CBlockIndex &block) override
+        EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
     void RelayTransactionBatch(
         std::span<const CTransactionRef> txs,
         std::optional<bool> is_local = std::nullopt) override
@@ -2502,6 +2504,19 @@ bool PeerManagerImpl::CanDirectFetch() {
     return m_chainman.ActiveChain().Tip()->Time() >
            GetAdjustedTime() -
                m_chainparams.GetConsensus().PowTargetSpacing() * 20;
+}
+
+size_t PeerManagerImpl::OutboundNetGroupsWithBlock(const CBlockIndex &block) {
+    AssertLockHeld(::cs_main);
+    std::set<uint64_t> groups;
+    m_connman.ForEachNode([&](CNode *pnode) EXCLUSIVE_LOCKS_REQUIRED(::cs_main) {
+        const CNodeState *state = State(pnode->GetId());
+        if (!pnode->IsInboundConn() && state && state->pindexBestKnownBlock &&
+            state->pindexBestKnownBlock->GetAncestor(block.nHeight) == &block) {
+            groups.insert(pnode->nKeyedNetGroup);
+        }
+    });
+    return groups.size();
 }
 
 static bool PeerHasHeader(CNodeState *state, const CBlockIndex *pindex)
