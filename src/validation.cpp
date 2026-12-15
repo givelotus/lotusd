@@ -5110,6 +5110,36 @@ bool Chainstate::ActivateVerifiedFastSyncPivot(
     return true;
 }
 
+/**
+ * Two rules every block of the chain meets that its own bytes do not decide
+ * alone: what its scripts are charged in total stays within the budget of
+ * the size limit that applies to it, and every spendable native output holds
+ * at least the dust limit its parent's committed state fixes. ConnectBlock
+ * and the reverse peel (PeelFastSyncBlock) both apply them through this.
+ */
+static bool CheckBlockScriptCostAndDust(const CBlock &block,
+                                        uint64_t size_limit,
+                                        uint64_t dust_limit,
+                                        BlockValidationState &state) {
+    // The charges are read from the transactions.
+    if (!V2BlockScriptCostWithinBudget(block, size_limit)) {
+        return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS,
+                             "bad-blk-script-cost",
+                             "the block's scripts cost more than a block may "
+                             "hold");
+    }
+    for (const CTransactionRef &ptx : block.vtx) {
+        TxValidationState tx_state;
+        if (!CheckNativeOutputMinimum(*ptx, dust_limit, tx_state)) {
+            return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS,
+                                 tx_state.GetRejectReason(),
+                                 strprintf("transaction %s",
+                                           ptx->GetId().ToString()));
+        }
+    }
+    return true;
+}
+
 /** Whether two lists hold the same coins, each exactly, in any order. */
 static bool SameCoins(std::vector<lotus::v2::Coin> a,
                       std::vector<lotus::v2::Coin> b) {
@@ -5472,6 +5502,25 @@ bool Chainstate::PeelFastSyncBlock(
     if (expected_parent_state_root != parent_hdr.state_root) {
         err_out = "Peeled parent StateRoot mismatch against parent header";
         return false;
+    }
+    // The parent's monetary state is authenticated now, and with it the
+    // block's dust limit.
+    {
+        uint64_t dust_limit;
+        try {
+            dust_limit = V2DustLimitOf(parent_mon_state);
+        } catch (const std::runtime_error &failure) {
+            err_out = strprintf("No dust limit for the peeled block: %s",
+                                failure.what());
+            return false;
+        }
+        BlockValidationState limits_state;
+        if (!CheckBlockScriptCostAndDust(
+                block, m_blockman.NextBlockSizeLimit(parent_index).limit,
+                dust_limit, limits_state)) {
+            err_out = "Invalid peeled block: " + limits_state.ToString();
+            return false;
+        }
     }
 
     std::vector<std::optional<uint64_t>> peeled_costs;
@@ -7085,16 +7134,6 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
     for (const CTransactionRef &ptx : block.vtx) {
         issuance_costs.push_back(V2TransactionLinearCost(*ptx));
     }
-    // Limit what the block's scripts are charged in total, a consensus rule.
-    // The charges are read from the transactions, so a block over the
-    // budget is rejected here, before a coin is read or a script runs.
-    if (!V2BlockScriptCostWithinBudget(
-            block, m_blockman.NextBlockSizeLimit(pindex->pprev).limit)) {
-        return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS,
-                             "bad-blk-script-cost",
-                             "the block's scripts cost more than a block may "
-                             "hold");
-    }
     // The block's rules and its state are derived from its parent's state,
     // which is in memory unless the UTXO tree was flushed at another block
     // since.
@@ -7110,9 +7149,9 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
     } catch (const V2StateCacheError &error) {
         return FatalError(m_chainman.GetNotifications(), state, error.what());
     }
-    // Every spendable native output holds at least this block's dust limit,
-    // which the parent's committed state fixes.
-    if (pindex->pprev != nullptr) {
+    // The script budget and the dust limit, before a coin is read or a
+    // script runs. The parent's committed state fixes the dust limit.
+    {
         uint64_t dust_limit;
         try {
             dust_limit = V2DustLimitAfter(pindex->pprev->GetBlockHash(),
@@ -7123,14 +7162,10 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
         } catch (const std::runtime_error &failure) {
             return state.Error(failure.what());
         }
-        for (const CTransactionRef &ptx : block.vtx) {
-            TxValidationState tx_state;
-            if (!CheckNativeOutputMinimum(*ptx, dust_limit, tx_state)) {
-                return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS,
-                                     tx_state.GetRejectReason(),
-                                     strprintf("transaction %s",
-                                               ptx->GetId().ToString()));
-            }
+        if (!CheckBlockScriptCostAndDust(
+                block, m_blockman.NextBlockSizeLimit(pindex->pprev).limit,
+                dust_limit, state)) {
+            return false;
         }
     }
     int nInputs = 0;
