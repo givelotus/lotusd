@@ -312,31 +312,41 @@ void UtxoDivergence(CoinProof &proof, unsigned bit, const UtxoSubtree &node,
 bool UtxoSet::Insert(const Coin &coin) {
     Hash ignored;
     if (!UtxoLeaf(coin, ignored)) return false;
-    const Hash key = OutpointKey(coin.outpoint);
-    for (const Coin &existing : coins_) {
-        if (existing.outpoint == coin.outpoint || OutpointKey(existing.outpoint) == key) return false;
-    }
+    // The same outpoint has the same key, so one lookup refuses both a
+    // duplicate outpoint and an occupied key.
+    const auto [slot, added] = index_.try_emplace(OutpointKey(coin.outpoint), coins_.size());
+    if (!added) return false;
     Coin stored = coin;
     if (stored.expiration_height == 0) {
         stored.expiration_height = ComputeUtxoExpirationHeight(
             stored.creation_height, stored.coinbase, stored.fee_per_output);
     }
-    coins_.push_back(std::move(stored));
+    try {
+        coins_.push_back(std::move(stored));
+    } catch (...) {
+        index_.erase(slot);
+        throw;
+    }
     return true;
 }
 
 bool UtxoSet::Erase(const Outpoint &outpoint) {
-    auto it = std::find_if(coins_.begin(), coins_.end(),
-                           [&](const Coin &coin) { return coin.outpoint == outpoint; });
-    if (it == coins_.end()) return false;
-    coins_.erase(it);
+    const auto it = index_.find(OutpointKey(outpoint));
+    if (it == index_.end() || !(coins_[it->second].outpoint == outpoint)) return false;
+    const size_t place = it->second;
+    index_.erase(it);
+    if (place + 1 != coins_.size()) {
+        coins_[place] = std::move(coins_.back());
+        index_.at(OutpointKey(coins_[place].outpoint)) = place;
+    }
+    coins_.pop_back();
     return true;
 }
 
 const Coin *UtxoSet::Find(const Outpoint &outpoint) const {
-    auto it = std::find_if(coins_.begin(), coins_.end(),
-                           [&](const Coin &coin) { return coin.outpoint == outpoint; });
-    return it == coins_.end() ? nullptr : &(*it);
+    const auto it = index_.find(OutpointKey(outpoint));
+    if (it == index_.end() || !(coins_[it->second].outpoint == outpoint)) return nullptr;
+    return &coins_[it->second];
 }
 
 Hash UtxoSet::Root() const { return RootOf(Entries(coins_)); }
