@@ -10,6 +10,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <map>
 #include <optional>
 #include <span>
 #include <stdexcept>
@@ -273,8 +274,11 @@ void UtxoDivergence(CoinProof &proof, unsigned bit, const UtxoSubtree &node,
 bool VerifyCoinProof(const Outpoint &query, const CoinProof &proof,
                      const Hash &expected_root);
 
-// Bounded scalar reference model, not a database or incremental production
-// index. Every operation recomputes its root from the complete coin set.
+// Scalar reference model, not a database or incremental production index.
+// Root and Prove recompute from the complete coin set. Insert, Erase and Find
+// go through an index by tree key, so filling a set of N coins takes
+// O(N log N), not N^2 / 2 key comparisons. Coins() is in insertion order
+// until an Erase, which moves the last coin into the erased one's place.
 class UtxoSet {
 public:
     bool Insert(const Coin &coin); // Reject duplicate outpoint or occupied key.
@@ -287,6 +291,9 @@ public:
 
 private:
     std::vector<Coin> coins_;
+    // OutpointKey of each coin to its place in coins_. Ordered, so a peer
+    // who chooses outpoints cannot make lookups slow.
+    std::map<Hash, size_t> index_;
 };
 
 // 128-bit atoms: the bootstrap reserve of the moving-reference profiles
