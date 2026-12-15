@@ -52,6 +52,7 @@
 #include <lotus_v2/block_cost.h>
 #include <lotus_v2/fast_sync.h>
 #include <lotus_v2/mempool_overlay.h>
+#include <lotus_v2/output.h>
 #include <lotus_v2/tagged_hash.h>
 #include <lotus_v2/vm.h>
 #include <random.h>
@@ -13956,10 +13957,24 @@ util::Result<CBlockIndex *> ChainstateManager::ActivateSnapshot(
             return util::Error{std::move(reason)};
         };
 
-    if (!this->PopulateAndValidateSnapshot(*snapshot_chainstate, coins_file,
-                                           metadata)) {
+    // Whatever the snapshot does to its loading, its directory goes with it.
+    bool populated = false;
+    std::string population_error;
+    try {
+        populated = this->PopulateAndValidateSnapshot(*snapshot_chainstate,
+                                                      coins_file, metadata);
+    } catch (const V2StateCacheError &) {
+        // The node's own tree store failed, not the snapshot.
+        throw;
+    } catch (const std::exception &e) {
+        population_error = e.what();
+    }
+    if (!populated) {
         LOCK(::cs_main);
-        return cleanup_bad_snapshot(Untranslated("population failed"));
+        return cleanup_bad_snapshot(Untranslated(
+            population_error.empty() ? "population failed"
+                                     : "population failed: " +
+                                           population_error));
     }
 
     // cs_main required for rest of snapshot activation.
@@ -14143,6 +14158,22 @@ bool ChainstateManager::PopulateAndValidateSnapshot(
                         .Field(BCLog::LogField::Count,
                                coins_count - coins_left);
                     return false;
+                }
+                // Every output a transaction can create has a coin encoding,
+                // which the snapshot's hash commits to.
+                {
+                    std::vector<uint8_t> encoded;
+                    std::string encode_error;
+                    if (!lotus::v2::EncodeCoinOutput(
+                            coin.GetTxOut().ToV2Output(), encoded,
+                            encode_error)) {
+                        LogInfoEvent(
+                            BCLog::ALL, "snapshot_coin_output_invalid",
+                            "[snapshot] bad snapshot data after deserializing {count} coins - bad tx out")
+                            .Field(BCLog::LogField::Count,
+                                   coins_count - coins_left);
+                        return false;
+                    }
                 }
                 coins_cache.EmplaceCoinInternalDANGER(std::move(outpoint),
                                                       std::move(coin));
