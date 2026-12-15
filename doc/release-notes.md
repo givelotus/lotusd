@@ -245,3 +245,8 @@ Lotus:
   without one is no longer answered from a copy of the whole mempool, which
   any peer could make the node build, sort and hash for every message. This
   node never sends such requests.
+- A peer has at most 128 `netsize` claims checked per tip; more are ignored,
+  without penalty, until the tip changes. Before, a peer could make keys and
+  send its claims for a block largest id first, so that each was checked
+  (four curve multiplications on the message handler) and passed on to
+  every peer.
