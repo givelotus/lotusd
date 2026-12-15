@@ -951,6 +951,8 @@ int H3Session::OnRecvData(int64_t stream_id, const uint8_t *data,
     if (m_conn) {
         m_conn->ExtendCredit(stream_id, len);
     }
+    // Once the session has ended its capsules mean nothing: they are not
+    // kept (the credit above lets the peer reach its FIN).
     if (stream_id != m_session_id || !m_accepted || m_session_closed) {
         return 0;
     }
