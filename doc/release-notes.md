@@ -371,3 +371,9 @@ Lotus:
   now fails the script as a malformed key, decided by the node itself,
   instead of as an operational error from the crypto library. Which scripts
   and blocks are valid does not change: the script failed either way.
+- `dumpwallet` fails, and removes the file, when the dump could not be
+  written whole (for example on a full disk); it used to report success
+  with a truncated dump. `importwallet` imports what it can read and then
+  fails, saying how many lines were neither a key nor a script, or that
+  the file could not be read to its end; it used to skip such lines and
+  report success.
