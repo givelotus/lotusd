@@ -185,11 +185,26 @@ cases += [(script, args, 0, 0, wide)
               ("4e6979" + _root + "ed4e4e6d6a4e", ()))
           for wide in (False, True)]
 
+_keys3 = "".join("20" + f"{i:02x}" * 32 for i in (1, 2, 3))
 approved_cases = cases + [
-    # CHECKDATASIG: a constant selector picks the profile, else the dearest.
-    (selector + "bd", (b"s" * 64, b"m" * 32, b"k" * 32), 0, 0, False)
+    # CHECKDATASIG and CHECKDATASIGVERIFY: a constant selector picks the
+    # profile, else the dearest; the VERIFY form pushes nothing.
+    (selector + op, (b"s" * 64, b"m" * 32, b"k" * 32), 0, 0, False)
     for selector in ("00", "4e", "4f", "50", "51", "4d")
+    for op in ("bd", "c6", "c64e")
 ] + [
+    ("c6", (b"s" * 64, b"m" * 32, b"k" * 32, number(2)), 0, 0, False),
+    ("c6", (), 0, 0, False),
+    ("7950c6", (), 0, 0, False),
+] + [
+    # CHECKMULTISIG(VERIFY): constant counts price m signatures, else 64.
+    (_keys3 + "4f50" + op, (b"\x03", b"s" * 64, b"t" * 64), 1, 1, False)
+    for op in ("c4", "c5", "c54e", "c49c")
+] + [
+    (_keys3 + "4e4e9e50" + op, (b"\x03", b"s" * 64, b"t" * 64), 1, 1, False)
+    for op in ("c4", "c5")
+] + [
+    ("bc4e", (b"s" * 64, b"k" * 32), 1, 1, False),
     ("bd", (b"s" * 64, b"m" * 32, b"k" * 32, number(0)), 0, 0, False),
     ("bd", (), 0, 0, False),
     ("7900bd", (), 0, 0, False),
