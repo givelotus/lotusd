@@ -420,3 +420,9 @@ Lotus:
   held to either rule.
 - A fast-sync pivot with less work than the active chain's tip, or one
   marked invalid, is refused before the node's coins are replaced.
+- A node serving fast sync derives the state of an old block it is asked
+  for from the nearest block above it whose state it holds. Before, it
+  started from the tip each time, so a peer asking for the blocks below the
+  tip one after the other, each lower than the last, made work and memory
+  grow with the square of how far down it went: 0.6 seconds and 11 MB
+  for 250 blocks of 200 outputs each, held until the tree was next written.
