@@ -56,6 +56,13 @@ uint64_t MaxFrameLength();
 //! Largest frame length field accepted from a peer whose messages are
 //! bounded by `message_limit` (its P2PReceiveBudget)
 uint64_t MaxFrameLength(uint64_t message_limit);
+//! Bytes one session may hold received and not yet read by the node: the
+//! node's receive threshold, the largest frame admitted (`max_frame`, a
+//! length; one may finish above the threshold), a length prefix's worth and
+//! the QUIC window already granted (`window`). Saturating: `max_frame` is
+//! the largest 64-bit value when the peer's messages are unbounded.
+uint64_t SessionReceiveLimit(uint64_t receive_limit, uint64_t max_frame,
+                             uint64_t window);
 } // namespace quic_frame
 
 /** Per-peer compression state of the five class streams */

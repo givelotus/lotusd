@@ -419,8 +419,8 @@ public:
             admitted = std::max<uint64_t>(admitted,
                                           partial.PendingFrameLength());
         }
-        const uint64_t limit{m_receive_limit + admitted + 4 +
-                             MAX_RECEIVE_WINDOW};
+        const uint64_t limit{quic_frame::SessionReceiveLimit(
+            m_receive_limit, admitted, MAX_RECEIVE_WINDOW)};
         if (buffered > limit || len > limit - buffered) {
             RejectReceiveLimit(session);
             return;

@@ -237,6 +237,30 @@ BOOST_AUTO_TEST_CASE(frame_length_is_64_bit) {
     BOOST_CHECK(!unasked.Feed(length, frames, unsolicited));
 }
 
+// A session's receive bound adds a frame length to the node's threshold and
+// window. With an unbounded grant that length is the largest 64-bit value:
+// the bound saturates instead of wrapping to a few tens of MiB, which would
+// refuse a large solicited block as it arrived.
+BOOST_AUTO_TEST_CASE(session_receive_limit_saturates) {
+    constexpr uint64_t MAX{std::numeric_limits<uint64_t>::max()};
+    const uint64_t threshold{8 << 20};
+    const uint64_t window{32 << 20};
+    const uint64_t frame{quic_frame::MaxFrameLength(
+        MAX_PROTOCOL_MESSAGE_LENGTH + CMessageHeader::HEADER_SIZE)};
+    BOOST_CHECK_EQUAL(
+        quic_frame::SessionReceiveLimit(threshold, frame, window),
+        threshold + frame + 4 + window);
+    // A grant for a reply only the 64-bit length bounds
+    // (MAX_SOLICITED_PAYLOAD_LENGTH).
+    P2PReceiveBudget budget;
+    budget.SetPayloadLimit(MAX - CMessageHeader::HEADER_SIZE);
+    const uint64_t unbounded{quic_frame::MaxFrameLength(budget.MessageLimit())};
+    BOOST_CHECK_EQUAL(unbounded, MAX);
+    BOOST_CHECK_EQUAL(
+        quic_frame::SessionReceiveLimit(threshold, unbounded, window), MAX);
+    BOOST_CHECK_EQUAL(quic_frame::SessionReceiveLimit(MAX, 1, window), MAX);
+}
+
 // Review R7: a frame is admitted once, as its length arrives. A grant that
 // ends while its body is in flight (a smaller bound in a later Feed) does
 // not close the session, and the frame keeps the limit it was admitted at.
