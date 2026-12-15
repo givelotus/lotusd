@@ -31,6 +31,8 @@
 #include <wallet/spend.h>
 #include <wallet/wallet.h>
 
+#include <fstream>
+#include <test/util/file_size_limit.h>
 #include <test/util/logging.h>
 #include <test/util/setup_common.h>
 #include <wallet/test/wallet_test_fixture.h>
@@ -483,6 +485,100 @@ BOOST_FIXTURE_TEST_CASE(importwallet_rescan, TestChain100Setup) {
             BOOST_CHECK_EQUAL(found, expected);
         }
     }
+}
+
+namespace {
+// The message of the RPC error `call` throws, or "" if it throws none.
+template <typename Call> std::string RpcErrorOf(Call call) {
+    try {
+        call();
+    } catch (const UniValue &error) {
+        return error.find_value("message").get_str();
+    }
+    return "";
+}
+
+std::shared_ptr<CWallet> LegacyWalletAtTip(TestChain100Setup &setup,
+                                           WalletContext &context) {
+    auto wallet = std::make_shared<CWallet>(setup.m_node.chain.get(), "",
+                                            CreateDummyWalletDatabase());
+    {
+        LOCK(wallet->cs_wallet);
+        wallet->SetupLegacyScriptPubKeyMan();
+        LOCK(Assert(setup.m_node.chainman)->GetMutex());
+        wallet->SetLastBlockProcessed(
+            setup.m_node.chainman->ActiveHeight(),
+            setup.m_node.chainman->ActiveTip()->GetBlockHash());
+    }
+    AddWallet(context, wallet);
+    return wallet;
+}
+} // namespace
+
+#ifndef WIN32
+// A dump that could not be written whole is an error, and leaves no file that
+// looks like a dump.
+BOOST_FIXTURE_TEST_CASE(dumpwallet_fails_when_its_file_cannot_be_written,
+                        TestChain100Setup) {
+    WalletContext context;
+    auto wallet = LegacyWalletAtTip(*this, context);
+    {
+        auto spk_man = wallet->GetLegacyScriptPubKeyMan();
+        LOCK2(wallet->cs_wallet, spk_man->cs_KeyStore);
+        for (int i = 0; i < 40; ++i) {
+            CKey key;
+            key.MakeNewKey(true);
+            BOOST_REQUIRE(spk_man->AddKeyPubKey(key, key.GetPubKey()));
+        }
+    }
+    const fs::path file = gArgs.GetDataDirNet() / "short.dump";
+    JSONRPCRequest request;
+    request.context = &context;
+    request.params.setArray();
+    request.params.push_back(fs::PathToString(file));
+    std::string error;
+    {
+        // Room for the header and a few keys, not for forty.
+        FileSizeLimit limit(1024);
+        BOOST_REQUIRE(limit.Active());
+        error = RpcErrorOf(
+            [&] { ::dumpwallet().HandleRequest(GetConfig(), request); });
+    }
+    BOOST_CHECK_MESSAGE(error.find("could not be written") !=
+                            std::string::npos,
+                        error);
+    BOOST_CHECK(!fs::exists(file));
+    RemoveWallet(context, wallet, /*load_on_start=*/std::nullopt);
+}
+#endif
+
+// A dump line that is neither a key nor a script is not passed over in
+// silence: the rest is imported and the call fails, saying how many.
+BOOST_FIXTURE_TEST_CASE(importwallet_reports_lines_it_cannot_read,
+                        TestChain100Setup) {
+    const fs::path file = gArgs.GetDataDirNet() / "damaged.dump";
+    {
+        std::ofstream out(file);
+        out << "# Wallet dump\n\n"
+            << EncodeSecret(coinbaseKey) << " 1970-01-01T00:00:01Z label=\n"
+            << "L1notakeyatall 1970-01-01T00:00:01Z label=\n"
+            << "# End of dump\n";
+    }
+    WalletContext context;
+    auto wallet = LegacyWalletAtTip(*this, context);
+    JSONRPCRequest request;
+    request.context = &context;
+    request.params.setArray();
+    request.params.push_back(fs::PathToString(file));
+    const std::string error = RpcErrorOf(
+        [&] { ::importwallet().HandleRequest(GetConfig(), request); });
+    BOOST_CHECK_MESSAGE(error.find("1 line") != std::string::npos, error);
+    {
+        LOCK(wallet->cs_wallet);
+        BOOST_CHECK(wallet->GetLegacyScriptPubKeyMan()->HaveKey(
+            coinbaseKey.GetPubKey().GetID()));
+    }
+    RemoveWallet(context, wallet, /*load_on_start=*/std::nullopt);
 }
 
 // Check that GetImmatureCredit() returns a newly calculated value instead of
