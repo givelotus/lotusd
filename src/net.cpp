@@ -212,10 +212,14 @@ std::optional<CService> SeedNodeService(const std::string &seed,
                                         uint16_t default_port) {
     uint16_t port{default_port};
     std::string host;
-    CNetAddr domain;
-    if (!SplitHostPort(seed, port, host) || !domain.SetWSSDomain(host)) {
-        return std::nullopt;
+    if (!SplitHostPort(seed, port, host)) return std::nullopt;
+    // An address is the node at it, when the address book can keep it.
+    if (const auto ip{LookupHost(host, /*fAllowLookup=*/false)}) {
+        if (!ip->IsRoutable()) return std::nullopt;
+        return CService{*ip, port};
     }
+    CNetAddr domain;
+    if (!domain.SetWSSDomain(host)) return std::nullopt;
     return CService{domain, port};
 }
 
@@ -3376,12 +3380,9 @@ void CConnman::ThreadDNSAddressSeed() {
         LogInfoEvent(BCLog::ALL, "dns_seed_loading",
                      "Loading addresses from DNS seed {name}")
             .Field(BCLog::LogField::Name, seed);
-        if (HaveNameProxy() ||
-            Lookup(seed, config->GetChainParams().GetDefaultPort(),
-                   /*fAllowLookup=*/false)
-                .has_value()) {
-            // Through a name proxy, or a seed given as an address: no seeder
-            // records to look up, so fetch addresses from the seed itself.
+        if (HaveNameProxy()) {
+            // Through a name proxy: no seeder records to look up, so fetch
+            // addresses from the seed itself.
             AddAddrFetch(seed);
         } else {
             std::vector<CAddress> vAdd;
@@ -3395,7 +3396,13 @@ void CConnman::ThreadDNSAddressSeed() {
 
             // Limits number of IPs learned from a DNS seed
             unsigned int nMaxIPs = 256;
-            const auto addresses{LookupHost(host, nMaxIPs, true)};
+            // A seed given as an address has no seeder records.
+            const bool literal{Lookup(seed,
+                                      config->GetChainParams().GetDefaultPort(),
+                                      /*fAllowLookup=*/false)
+                                   .has_value()};
+            const auto addresses{literal ? std::vector<CNetAddr>{}
+                                         : LookupHost(host, nMaxIPs, true)};
             if (!addresses.empty()) {
                 for (const CNetAddr &ip : addresses) {
                     CAddress addr = CAddress(
@@ -3410,8 +3417,8 @@ void CConnman::ThreadDNSAddressSeed() {
                 addrman.Add(vAdd, resolveSource);
             } else if (const auto node{SeedNodeService(
                            seed, config->GetChainParams().GetDefaultPort())}) {
-                // No seeder records: the name is a node, as the testnet's
-                // seed is. Keep it as an address, so it is dialed as an
+                // No seeder records: the name or address is a node, as the
+                // testnet's seed is. Keep it as an address, so it is dialed as an
                 // ordinary outbound peer, which syncs from it and asks it for
                 // addresses. An address fetch would leave without syncing,
                 // and on a network that has only the seed would never be
