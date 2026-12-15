@@ -6,6 +6,7 @@
 
 #include <avalanche/processor.h>
 #include <lotus_v2/fast_sync.h>
+#include <lotus_v2/utxo_tree_store.h>
 #include <node/snapshot.h>
 
 #include <blockencodings.h>
@@ -18,6 +19,7 @@
 #include <logging.h>
 #include <net.h>
 #include <net_processing.h>
+#include <node/kernel_notifications.h>
 #include <node/txadmission.h>
 #include <netmessagemaker.h>
 #include <pow/pow.h>
@@ -31,6 +33,7 @@
 #include <util/time.h>
 #include <validation.h>
 #include <validationinterface.h>
+#include <warnings.h>
 
 #include <test/util/metrics.h>
 #include <test/util/mining.h>
@@ -4007,6 +4010,24 @@ BOOST_AUTO_TEST_CASE(block_relay_tracker) {
     BOOST_CHECK_EQUAL(tracker.Size(), BlockRelayTracker::MAX_BLOCKS);
     BOOST_CHECK(!tracker.Connected(BlockHash{uint256{uint8_t(10)}}, t0));
     BOOST_CHECK(tracker.Connected(BlockHash{uint256{uint8_t(11)}}, t0));
+}
+
+// A tree store failure met while serving a peer stops the node, unless it
+// is a read of a tree older than the store keeps for its readers: that
+// fails the request alone.
+BOOST_AUTO_TEST_CASE(a_stale_tree_read_while_serving_fails_the_request_alone) {
+    m_node.notifications->m_shutdown_on_fatal_error = false;
+    lotus::v2::net::StopServingOnTreeStoreFailure(
+        *m_node.notifications,
+        lotus::v2::UtxoTreeStaleReadError("the tree read is old"),
+        "getutxoshard");
+    BOOST_CHECK_EQUAL(m_node.exit_status.load(), EXIT_SUCCESS);
+    lotus::v2::net::StopServingOnTreeStoreFailure(
+        *m_node.notifications, lotus::v2::UtxoTreeStoreError("a node is missing"),
+        "getutxoshard");
+    BOOST_CHECK_EQUAL(m_node.exit_status.load(), EXIT_FAILURE);
+    m_node.exit_status.store(EXIT_SUCCESS);
+    SetMiscWarning(Untranslated(""));
 }
 
 BOOST_AUTO_TEST_SUITE_END()
