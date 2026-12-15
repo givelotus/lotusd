@@ -2328,6 +2328,10 @@ bool V2PeerProtocolHandler::StartFastSyncSwarm(
             err = "pivot height must be > 0";
             return false;
         }
+        if (!m_chainman.ActiveChainstate().CheckFastSyncPivotChoice(pindex,
+                                                                    err)) {
+            return false;
+        }
         const CBlockHeader hdr = pindex->GetBlockHeader();
         if (hdr.hashStateRoot.IsNull()) {
             err = "pivot block header has null state root";
