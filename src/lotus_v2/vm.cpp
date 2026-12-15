@@ -796,6 +796,63 @@ namespace {
     using PkeyPtr = std::unique_ptr<EVP_PKEY, PkeyDeleter>;
     using PkeyCtxPtr = std::unique_ptr<EVP_PKEY_CTX, PkeyCtxDeleter>;
 
+    struct BnCtxDeleter {
+        void operator()(BN_CTX *ctx) const { BN_CTX_free(ctx); }
+    };
+    // Whether the x of a compressed P-256 key is a point's: x < p and
+    // x^3 - 3x + b is a square mod p (Euler's criterion; it is never zero on
+    // this curve, whose order is odd). Either parity of y is then a point.
+    // Decided here, so that a key off the curve is a malformed key whatever
+    // the provider's import says; a failure of the arithmetic itself is
+    // operational.
+    bool P256XOnCurve(std::span<const uint8_t, 32> x_bytes) {
+        static constexpr uint8_t P[32] = {
+            0xff, 0xff, 0xff, 0xff, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff, 0xff,
+            0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
+        static constexpr uint8_t B[32] = {
+            0x5a, 0xc6, 0x35, 0xd8, 0xaa, 0x3a, 0x93, 0xe7, 0xb3, 0xeb, 0xbd,
+            0x55, 0x76, 0x98, 0x86, 0xbc, 0x65, 0x1d, 0x06, 0xb0, 0xcc, 0x53,
+            0xb0, 0xf6, 0x3b, 0xce, 0x3c, 0x3e, 0x27, 0xd2, 0x60, 0x4b};
+        std::unique_ptr<BN_CTX, BnCtxDeleter> ctx(BN_CTX_new());
+        if (!ctx)
+            throw VmFailure("CHECKDATASIG P-256 arithmetic unavailable",
+                            VmStatus::OperationalError);
+        BN_CTX_start(ctx.get());
+        BIGNUM *p = BN_CTX_get(ctx.get()), *b = BN_CTX_get(ctx.get()),
+               *x = BN_CTX_get(ctx.get()), *rhs = BN_CTX_get(ctx.get()),
+               *t = BN_CTX_get(ctx.get()), *e = BN_CTX_get(ctx.get());
+        const bool ok =
+            e && BN_bin2bn(P, 32, p) && BN_bin2bn(B, 32, b) &&
+            BN_bin2bn(x_bytes.data(), 32, x);
+        if (!ok) {
+            BN_CTX_end(ctx.get());
+            throw VmFailure("CHECKDATASIG P-256 arithmetic unavailable",
+                            VmStatus::OperationalError);
+        }
+        if (BN_cmp(x, p) >= 0) {
+            BN_CTX_end(ctx.get());
+            return false;
+        }
+        // rhs = x^3 - 3x + b mod p; e = (p - 1) / 2; t = rhs^e mod p.
+        const bool computed =
+            BN_mod_sqr(t, x, p, ctx.get()) &&
+            BN_mod_mul(rhs, t, x, p, ctx.get()) &&
+            BN_set_word(t, 3) && BN_mod_mul(t, t, x, p, ctx.get()) &&
+            BN_mod_sub(rhs, rhs, t, p, ctx.get()) &&
+            BN_mod_add(rhs, rhs, b, p, ctx.get()) && BN_copy(e, p) &&
+            BN_sub_word(e, 1) && BN_rshift1(e, e) &&
+            BN_mod_exp(t, rhs, e, p, ctx.get());
+        if (!computed) {
+            BN_CTX_end(ctx.get());
+            throw VmFailure("CHECKDATASIG P-256 arithmetic unavailable",
+                            VmStatus::OperationalError);
+        }
+        const bool square = BN_is_one(t) || BN_is_zero(rhs);
+        BN_CTX_end(ctx.get());
+        return square;
+    }
+
     // Profile 1: SEC1-compressed P-256 key; malformed keys are script errors.
     // The message is the already-computed digest and is not hashed again.
     bool VerifyP256Ecdsa(std::span<const uint8_t> key,
@@ -805,6 +862,8 @@ namespace {
             throw VmFailure("CHECKDATASIG P-256 key encoding");
         if (!signature.empty() && signature.size() != 64)
             throw VmFailure("CHECKDATASIG signature width");
+        if (!P256XOnCurve(key.subspan<1, 32>()))
+            throw VmFailure("CHECKDATASIG P-256 key encoding");
         char group[] = "prime256v1";
         VmBytes point(key.begin(), key.end());
         OSSL_PARAM params[] = {
@@ -821,8 +880,8 @@ namespace {
         if (!import || EVP_PKEY_fromdata_init(import.get()) != 1)
             throw VmFailure("CHECKDATASIG P-256 provider unavailable",
                             VmStatus::OperationalError);
-        // Import failure does not prove malformed key: providers may fail for
-        // local reasons. Keep rejection conservative until independently known.
+        // A key off the curve is refused above, by the node's own check. An
+        // import that still fails is the provider's failure, not the key's.
         if (EVP_PKEY_fromdata(import.get(), &raw, EVP_PKEY_PUBLIC_KEY,
                               params) != 1)
             throw VmFailure("CHECKDATASIG P-256 key import failed",
