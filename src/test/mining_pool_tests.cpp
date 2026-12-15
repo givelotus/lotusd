@@ -477,11 +477,10 @@ BOOST_AUTO_TEST_CASE(share_validation_accept_duplicate_and_high_hash) {
     BOOST_CHECK_EQUAL(res_dup.find_value("rejected_shares").getInt<uint64_t>(),
                       1U);
 
-    // 3. High-hash share -> rejected with "high-hash"
-    const uint256 updated_target =
-        Uint256FromNumericHex(res_valid.find_value("share_target").get_str());
+    // 3. High-hash share -> rejected with "high-hash". A share is judged
+    // against the target of its job.
     const uint64_t high_hash_nonce =
-        FindHighHashNonce(hdr, prefix, updated_target, 5000);
+        FindHighHashNonce(hdr, prefix, share_target, 5000);
 
     JSONRPCRequest high_req;
     high_req.context = &m_node;
@@ -512,6 +511,406 @@ BOOST_AUTO_TEST_CASE(share_validation_accept_duplicate_and_high_hash) {
     BOOST_CHECK_EQUAL(res_prefix.find_value("accepted").get_bool(), false);
     BOOST_CHECK_EQUAL(res_prefix.find_value("reason").get_str(),
                       "nonce-prefix-mismatch");
+}
+
+namespace {
+using lotus::v2::node::PoolJob;
+using lotus::v2::node::PoolWorker;
+
+struct IssuedJob {
+    PoolJob job;
+    PoolWorker worker;
+    //! The share target the job was handed out with.
+    uint256 share_target;
+};
+
+IssuedJob Issue(node::MiningPoolManager &pool, const Config &config,
+                node::NodeContext &node, const std::string &worker_id) {
+    IssuedJob issued;
+    const UniValue json = pool.GetMiningJobJSON(config, node, worker_id,
+                                                &issued.job, &issued.worker);
+    issued.share_target =
+        Uint256FromNumericHex(json.find_value("share_target").get_str());
+    return issued;
+}
+
+/** A nonce of the job's worker whose hash meets `easy`, but neither `hard`
+ * nor the network target, with the job's time or `time`. */
+uint64_t NonceBetween(const PoolJob &job, uint32_t prefix, const uint256 &easy,
+                      const uint256 &hard, uint64_t &cursor,
+                      std::optional<uint64_t> time = std::nullopt) {
+    CBlockHeader header = job.header_134;
+    if (time) header.SetBlockTime(*time);
+    for (int tries = 0; tries < 1'000'000; ++tries) {
+        header.nNonce = (uint64_t(prefix) << 40) | ++cursor;
+        const BlockHash hash = header.GetHash();
+        if (HashMeetsTarget(hash, easy) && !HashMeetsTarget(hash, hard) &&
+            !HashMeetsTarget(hash, job.network_target)) {
+            return header.nNonce;
+        }
+    }
+    BOOST_FAIL("No nonce in range");
+    return 0;
+}
+
+/** A share of the job that is not a block. */
+uint64_t ShareNonce(const IssuedJob &it, uint32_t prefix, uint64_t &cursor,
+                    std::optional<uint64_t> time = std::nullopt) {
+    return NonceBetween(it.job, prefix, it.share_target, uint256::ZERO, cursor,
+                        time);
+}
+
+uint64_t Stat(const UniValue &stats, const std::string &key) {
+    return stats.find_value(key).getInt<uint64_t>();
+}
+} // namespace
+
+// The pool used to keep 64 jobs for all its workers together, so a job was
+// overwritten seconds after it was handed out once workers were many.
+BOOST_AUTO_TEST_CASE(jobs_are_kept_by_age_and_by_worker) {
+    const Config &config = GetConfig();
+    auto pool = node::GetMiningPool(m_node);
+    pool->Reset();
+
+    std::vector<IssuedJob> issued;
+    for (int i = 0; i < 300; ++i) {
+        issued.push_back(Issue(*pool, config, m_node, strprintf("rig_%d", i)));
+    }
+    SetMockTime(GetTime() + 60);
+    for (const IssuedJob &it : issued) {
+        uint64_t cursor = 0;
+        const auto res = pool->SubmitShare(
+            config, m_node, it.job.job_id, it.worker.worker_id, std::nullopt,
+            ShareNonce(it, it.worker.nonce_prefix, cursor));
+        BOOST_CHECK_EQUAL(res.reason, "accepted");
+    }
+
+    // A job is kept for two minutes after it was handed out...
+    const IssuedJob old_job = Issue(*pool, config, m_node, "rig_0");
+    SetMockTime(GetTime() + 121);
+    uint64_t cursor = 0;
+    BOOST_CHECK_EQUAL(
+        pool->SubmitShare(config, m_node, old_job.job.job_id, "rig_0",
+                          std::nullopt,
+                          ShareNonce(old_job, old_job.worker.nonce_prefix,
+                                     cursor))
+            .reason,
+        "job-not-found");
+
+    // ...and among the eight newest of its worker.
+    std::vector<IssuedJob> mine;
+    for (int i = 0; i < 9; ++i) {
+        mine.push_back(Issue(*pool, config, m_node, "rig_1"));
+    }
+    BOOST_CHECK_EQUAL(
+        pool->SubmitShare(config, m_node, mine[0].job.job_id, "rig_1",
+                          std::nullopt,
+                          ShareNonce(mine[0], mine[0].worker.nonce_prefix,
+                                     cursor))
+            .reason,
+        "job-not-found");
+    BOOST_CHECK_EQUAL(
+        pool->SubmitShare(config, m_node, mine[1].job.job_id, "rig_1",
+                          std::nullopt,
+                          ShareNonce(mine[1], mine[1].worker.nonce_prefix,
+                                     cursor))
+            .reason,
+        "accepted");
+
+    // A job is its worker's alone.
+    BOOST_CHECK_EQUAL(
+        pool->SubmitShare(config, m_node, mine[2].job.job_id, "rig_2",
+                          std::nullopt,
+                          ShareNonce(mine[2], 0, cursor))
+            .reason,
+        "job-not-found");
+}
+
+// A share in flight when the reply to an earlier one tightened the worker's
+// target was rejected, though it met the target of its job.
+BOOST_AUTO_TEST_CASE(a_share_is_judged_by_its_own_job) {
+    const Config &config = GetConfig();
+    const Consensus::Params &params = config.GetChainParams().GetConsensus();
+    auto pool = node::GetMiningPool(m_node);
+    pool->Reset();
+
+    const IssuedJob it = Issue(*pool, config, m_node, "fast_rig");
+    const uint32_t prefix = it.worker.nonce_prefix;
+    uint64_t cursor = 0;
+    uint256 target = it.share_target;
+    for (int i = 0; i < 2; ++i) {
+        const auto res = pool->SubmitShare(config, m_node, it.job.job_id,
+                                           "fast_rig", std::nullopt,
+                                           ShareNonce(it, prefix, cursor));
+        BOOST_REQUIRE(res.accepted);
+        target = res.share_target;
+    }
+    BOOST_REQUIRE(UintToArith256(target) <
+                  UintToArith256(it.share_target));
+
+    const auto weight_before = pool->GetUnpaid().unpaid.weight;
+    const auto res = pool->SubmitShare(
+        config, m_node, it.job.job_id, "fast_rig", std::nullopt,
+        NonceBetween(it.job, prefix, it.share_target, target, cursor));
+    BOOST_CHECK_EQUAL(res.reason, "accepted");
+    // It weighs what its job's target says.
+    const arith_uint256 unit = UintToArith256(it.share_target) >> 16;
+    BOOST_CHECK_EQUAL(pool->GetUnpaid().unpaid.weight - weight_before,
+                      (UintToArith256(params.powLimit) / unit).GetLow64());
+}
+
+// A worker whose target was tightened past the network's lost the blocks it
+// found: they were rejected as high-hash before they were looked at.
+BOOST_AUTO_TEST_CASE(a_block_is_always_a_share) {
+    const Config &config = GetConfig();
+    auto pool = node::GetMiningPool(m_node);
+    pool->Reset();
+    pool->SetWorkerShareTarget("big_rig", uint256::ONE, config);
+    const IssuedJob it = Issue(*pool, config, m_node, "big_rig");
+    BOOST_CHECK(it.share_target == it.job.network_target);
+
+    const uint64_t nonce =
+        FindShareNonce(it.job.header_134, it.worker.nonce_prefix,
+                       it.job.network_target, it.job.network_target,
+                       /*require_above_network_target=*/false);
+    const auto res = pool->SubmitShare(config, m_node, it.job.job_id,
+                                       "big_rig", std::nullopt, nonce);
+    BOOST_CHECK_EQUAL(res.reason, "accepted");
+    BOOST_CHECK(res.block_found);
+}
+
+// Jobs built from the same template and unpaid shares have the same header,
+// and duplicates were found only within a job: one hash could be credited
+// again on every new job, under every worker name.
+BOOST_AUTO_TEST_CASE(a_hash_is_credited_once) {
+    const Config &config = GetConfig();
+    auto pool = node::GetMiningPool(m_node);
+    pool->Reset();
+
+    const IssuedJob a = Issue(*pool, config, m_node, "rig_a");
+    const IssuedJob a2 = Issue(*pool, config, m_node, "rig_a");
+    const IssuedJob b = Issue(*pool, config, m_node, "rig_b");
+    for (const IssuedJob *other : {&a2, &b}) {
+        CBlockHeader x = a.job.header_134, y = other->job.header_134;
+        x.nNonce = y.nNonce = 0;
+        BOOST_REQUIRE(x.GetHash() == y.GetHash());
+    }
+
+    // An unprefixed nonce, the same time rolled forward, on every job.
+    const uint64_t time = a.job.header_134.GetBlockTime() + 7;
+    uint64_t cursor = 0;
+    const uint64_t nonce = ShareNonce(a, 0, cursor, time);
+    BOOST_CHECK_EQUAL(pool->SubmitShare(config, m_node, a.job.job_id, "rig_a",
+                                        time, nonce)
+                          .reason,
+                      "accepted");
+    const auto weight = pool->GetUnpaid().unpaid.weight;
+    for (const IssuedJob *again : {&a, &a2, &b}) {
+        BOOST_CHECK_EQUAL(
+            pool->SubmitShare(config, m_node, again->job.job_id,
+                              again->worker.worker_id, time, nonce)
+                .reason,
+            "duplicate-share");
+    }
+    BOOST_CHECK_EQUAL(pool->GetUnpaid().unpaid.weight, weight);
+
+    // Nor once the jobs it was found on are forgotten: a job handed out
+    // later has a later time than the share's.
+    SetMockTime(GetTime() + 125);
+    const IssuedJob later = Issue(*pool, config, m_node, "rig_b");
+    BOOST_CHECK_EQUAL(pool->SubmitShare(config, m_node, later.job.job_id,
+                                        "rig_b", time, nonce)
+                          .reason,
+                      "time-out-of-range");
+}
+
+// A share's time was taken as sent, any 64-bit value.
+BOOST_AUTO_TEST_CASE(a_share_time_rolls_forward_a_minute_at_most) {
+    const Config &config = GetConfig();
+    auto pool = node::GetMiningPool(m_node);
+    pool->Reset();
+    const IssuedJob it = Issue(*pool, config, m_node, "rig");
+    const uint64_t job_time = it.job.header_134.GetBlockTime();
+    uint64_t cursor = 0;
+    for (const uint64_t time :
+         {uint64_t{0}, job_time - 1, job_time + 61,
+          std::numeric_limits<uint64_t>::max()}) {
+        BOOST_CHECK_EQUAL(
+            pool->SubmitShare(
+                    config, m_node, it.job.job_id, "rig", time,
+                    ShareNonce(it, it.worker.nonce_prefix, cursor, time))
+                .reason,
+            "time-out-of-range");
+    }
+    for (const uint64_t time : {job_time, job_time + 60}) {
+        BOOST_CHECK_EQUAL(
+            pool->SubmitShare(
+                    config, m_node, it.job.job_id, "rig", time,
+                    ShareNonce(it, it.worker.nonce_prefix, cursor, time))
+                .reason,
+            "accepted");
+    }
+}
+
+// A share made a worker for any id it named, before its job was looked up,
+// and worker ids had no limit of number or length.
+BOOST_AUTO_TEST_CASE(workers_are_bounded) {
+    const Config &config = GetConfig();
+    auto pool = node::GetMiningPool(m_node);
+    pool->Reset();
+    for (int i = 0; i < 100; ++i) {
+        const auto res =
+            pool->SubmitShare(config, m_node, i, strprintf("sub:%0200d", i),
+                              std::nullopt, 0);
+        BOOST_CHECK_EQUAL(res.reason, "job-not-found");
+    }
+    BOOST_CHECK_EQUAL(Stat(pool->GetPoolInfoJSON(), "active_workers"), 0U);
+    BOOST_CHECK_EQUAL(Stat(pool->GetPoolInfoJSON(), "total_rejected_shares"),
+                      100U);
+    BOOST_CHECK_THROW(
+        pool->GetMiningJobJSON(config, m_node, "sub:" + std::string(125, 'x')),
+        std::runtime_error);
+    for (size_t i = 0; i < 16384 + 10; ++i) {
+        pool->SetWorkerShareTarget(strprintf("rig_%u", i), uint256::ONE, config);
+    }
+    BOOST_CHECK_EQUAL(Stat(pool->GetPoolInfoJSON(), "active_workers"),
+                      16384U);
+}
+
+// Shares for a job on a parent that is no longer the tip were credited.
+BOOST_AUTO_TEST_CASE(a_share_on_an_old_tip_is_not_credited) {
+    const Config &config = GetConfig();
+    auto pool = node::GetMiningPool(m_node);
+    pool->Reset();
+    const IssuedJob it = Issue(*pool, config, m_node, "rig");
+    CreateAndProcessBlock({}, CScript() << OP_TRUE);
+    // The pool looks at the tip each second.
+    pool->ReleaseHeldBlock(m_node);
+    uint64_t cursor = 0;
+    BOOST_CHECK_EQUAL(
+        pool->SubmitShare(config, m_node, it.job.job_id, "rig", std::nullopt,
+                          ShareNonce(it, it.worker.nonce_prefix, cursor))
+            .reason,
+        "job-not-found");
+}
+
+// Every worker id the pool had seen since it started counted as active,
+// with its last hash rate, for ever.
+BOOST_AUTO_TEST_CASE(idle_workers_are_forgotten_and_keep_their_unpaid_work) {
+    const Config &config = GetConfig();
+    auto pool = node::GetMiningPool(m_node);
+    pool->Reset();
+    CKey key;
+    key.MakeNewKey(true);
+    const std::string address = NativeAddress(key);
+    for (const std::string &id : {address, address + ".rig"}) {
+        const IssuedJob it = Issue(*pool, config, m_node, id);
+        uint64_t cursor = 0;
+        for (int i = 0; i < 2; ++i) {
+            SetMockTime(GetTime() + 5);
+            BOOST_REQUIRE(pool->SubmitShare(config, m_node, it.job.job_id, id,
+                                            std::nullopt,
+                                            ShareNonce(it,
+                                                       it.worker.nonce_prefix,
+                                                       cursor))
+                              .accepted);
+        }
+    }
+    BOOST_CHECK_EQUAL(Stat(pool->GetPoolInfoJSON(), "active_workers"), 2U);
+    BOOST_CHECK_GT(pool->GetPoolInfoJSON().find_value("pool_hashrate").get_real(),
+                   0.0);
+    const std::string unpaid =
+        pool->GetWorkerStatsJSON(address).find_value("unpaid_weight").get_str();
+
+    SetMockTime(GetTime() + 121);
+    BOOST_CHECK_EQUAL(Stat(pool->GetPoolInfoJSON(), "active_workers"), 0U);
+    BOOST_CHECK_EQUAL(pool->GetPoolInfoJSON().find_value("pool_hashrate").get_real(),
+                      0.0);
+    pool->ReleaseHeldBlock(m_node);
+    const UniValue stats = pool->GetWorkerStatsJSON(address);
+    BOOST_CHECK_EQUAL(Stat(stats, "accepted_shares"), 0U);
+    BOOST_CHECK_EQUAL(stats.find_value("unpaid_weight").get_str(), unpaid);
+}
+
+// 200 workers, each at about a share every 5 seconds for 10 minutes: a fast
+// start with shares in flight as its target tightens, then a job handed out
+// every 5 seconds and one with each share, the share on the job before the
+// last. No share is rejected, and once they stop the pool counts none.
+BOOST_AUTO_TEST_CASE(two_hundred_workers_for_ten_minutes) {
+    const Config &config = GetConfig();
+    auto pool = node::GetMiningPool(m_node);
+    pool->Reset();
+    constexpr int WORKERS = 200;
+    struct Sim {
+        std::string id;
+        uint32_t prefix{0};
+        uint64_t cursor{0};
+        std::deque<IssuedJob> jobs;
+        uint256 target;
+    };
+    std::vector<Sim> sims(WORKERS);
+    std::map<std::string, uint64_t> rejects;
+    uint64_t accepted = 0;
+    const auto fetch = [&](Sim &sim) {
+        IssuedJob it = Issue(*pool, config, m_node, sim.id);
+        sim.prefix = it.worker.nonce_prefix;
+        sim.jobs.push_back(std::move(it));
+        while (sim.jobs.size() > 2) sim.jobs.pop_front();
+    };
+    const auto submit = [&](Sim &sim, const IssuedJob &it, bool past_target) {
+        const uint64_t nonce =
+            past_target
+                ? NonceBetween(it.job, sim.prefix, it.share_target, sim.target,
+                               sim.cursor)
+                : ShareNonce(it, sim.prefix, sim.cursor);
+        const auto res = pool->SubmitShare(config, m_node, it.job.job_id, sim.id,
+                                           std::nullopt, nonce);
+        if (res.accepted) {
+            ++accepted;
+            sim.target = res.share_target;
+        } else {
+            ++rejects[res.reason];
+        }
+    };
+
+    const int64_t start = GetTime();
+    for (int w = 0; w < WORKERS; ++w) {
+        sims[w].id = strprintf("sim_%d", w);
+    }
+    // The start: three shares at once on the first job, the third past
+    // the target the second's reply tightened.
+    for (Sim &sim : sims) {
+        fetch(sim);
+        const IssuedJob first = sim.jobs.back();
+        submit(sim, first, false);
+        submit(sim, first, false);
+        submit(sim, first, true);
+        fetch(sim);
+    }
+    SetMockTime(start + 12);
+    for (int64_t t = 12; t <= 600; t += 5) {
+        SetMockTime(start + t);
+        for (Sim &sim : sims) {
+            // The 5-second refresh, then the share found on the job before
+            // it, then the job asked for with the share.
+            fetch(sim);
+            submit(sim, sim.jobs.front(), false);
+            fetch(sim);
+        }
+    }
+    BOOST_CHECK(rejects.empty());
+    for (const auto &[reason, count] : rejects) {
+        BOOST_TEST_MESSAGE(strprintf("%s: %u", reason, count));
+    }
+    BOOST_CHECK_EQUAL(accepted, uint64_t{WORKERS} * (3 + 118));
+    const UniValue info = pool->GetPoolInfoJSON();
+    BOOST_CHECK_EQUAL(Stat(info, "active_workers"), uint64_t{WORKERS});
+    BOOST_CHECK_EQUAL(Stat(info, "total_rejected_shares"), 0U);
+
+    SetMockTime(start + 600 + 121);
+    BOOST_CHECK_EQUAL(Stat(pool->GetPoolInfoJSON(), "active_workers"), 0U);
+    BOOST_CHECK_EQUAL(pool->GetPoolInfoJSON().find_value("pool_hashrate").get_real(),
+                      0.0);
 }
 
 // Exercise the real job builder and the cached coinbase used by SubmitShare,
@@ -884,7 +1283,7 @@ BOOST_AUTO_TEST_CASE(concurrent_jobs_shares_configuration_and_stats) {
             std::this_thread::yield();
         try {
             for (int i = 0; i < 20; ++i) {
-                pool->GetMiningJobJSON(config, m_node, "concurrent");
+                pool->GetMiningJobJSON(config, m_node, "concurrent-jobs");
                 pool->GetWorkerStatsJSON("concurrent");
                 pool->GetPoolInfoJSON();
             }
