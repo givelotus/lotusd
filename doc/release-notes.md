@@ -354,3 +354,6 @@ Lotus:
   (`addmultisigaddress` with the native type), and `importwallet` watches
   them again. A wallet restored from a dump used to lose them: it showed none
   of their coins and could not sign for them.
+- `importaddress` and `importmulti` refuse a native address with
+  `RPC_INVALID_ADDRESS_OR_KEY` and a message that says so. They used to fail
+  with a generic error (`importmulti`: "Missing required fields").
