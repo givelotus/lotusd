@@ -73,7 +73,7 @@ class AbcMiningHeartbeatTest(BitcoinTestFramework):
             assert_equal(gbt["previousblockhash"], tiphash)
             assert_equal(gbt["rtt"]["prevheadertime"], prev_header_time)
             assert_equal(gbt["rtt"]["prevbits"], tip_verbose["bits"])
-            assert_equal(gbt["rtt"]["nodetime"], node.gettime()["adjusted"])
+            assert_equal(gbt["rtt"]["nodetime"], node.gettime()["local"])
             assert "nexttarget" in gbt["rtt"]
             check_solo_rtt(gbt)
 
