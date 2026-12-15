@@ -344,3 +344,7 @@ Lotus:
   of the block it peels against that block's coinbase. Before, it checked
   them only when it peeled the next block up and the block below was stored
   on disk, so a node that had not stored it took them unchecked.
+- Fast sync's reverse peel checks what a block's scripts cost in total
+  against the block's budget, and every output against the dust limit, with
+  the code that connecting a block uses. Before, a peeled block was not
+  held to either rule.
