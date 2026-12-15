@@ -941,4 +941,46 @@ BOOST_FIXTURE_TEST_CASE(reverse_peel_refuses_an_output_below_the_dust_limit,
     BOOST_CHECK(!index->IsValid(BlockValidity::TRANSACTIONS));
 }
 
+// A node serving fast sync derives the state of an old block on request,
+// from a block above it whose state it holds. A peer asking for the blocks
+// below the tip one after the other, each lower than the last, is served
+// from the block it asked for before: one step each, as one request for the
+// lowest would take. Before, each was derived from the tip again, so the
+// work and the memory it holds until the tree is next written grew with
+// the square of how far down the peer went.
+BOOST_FIXTURE_TEST_CASE(old_states_asked_for_downwards_are_derived_once,
+                        StoredPipelineSetup) {
+    std::vector<CTxOut> outs;
+    for (int i = 0; i < 50; ++i) {
+        outs.push_back(OpTrueOutput(18 * COIN));
+    }
+    constexpr int DEPTH = 120;
+    for (int i = 0; i < DEPTH + 5; ++i) {
+        Mine(outs);
+    }
+    LOCK(cs_main);
+    const CBlockIndex *tip = Active().m_chain.Tip();
+    const CBlockIndex *lowest = tip->GetAncestor(tip->nHeight - DEPTH);
+    std::string error;
+    // What one request for the lowest block holds in memory.
+    Active().FlushBlockStateTree();
+    BOOST_REQUIRE_MESSAGE(Active().EnsureBlockState(lowest, error), error);
+    const size_t once = GetBlockStateStoreInfo(TreeDir()).unflushed_bytes;
+    BOOST_REQUIRE_GT(once, 0U);
+    // The same blocks asked for one below the other.
+    Active().FlushBlockStateTree();
+    for (int depth = 1; depth <= DEPTH; ++depth) {
+        BOOST_REQUIRE_MESSAGE(Active().EnsureBlockState(
+                                  tip->GetAncestor(tip->nHeight - depth),
+                                  error),
+                              error);
+    }
+    const size_t downwards =
+        GetBlockStateStoreInfo(TreeDir()).unflushed_bytes;
+    BOOST_CHECK_MESSAGE(downwards <= 2 * once,
+                        strprintf("%u bytes held asking downwards, %u for "
+                                  "the lowest alone",
+                                  downwards, once));
+}
+
 BOOST_AUTO_TEST_SUITE_END()
