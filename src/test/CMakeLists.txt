@@ -229,6 +229,7 @@ add_boost_unit_tests_to_suite(bitcoin test_bitcoin
 		dnsseeds_tests.cpp
 		dstencode_tests.cpp
 		fast_sync_shard_tests.cpp
+		utxo_serving_tests.cpp
 		feefrac_tests.cpp
 		feerate_tests.cpp
 		flatfile_tests.cpp
