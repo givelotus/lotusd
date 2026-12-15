@@ -193,8 +193,36 @@ bool SameSummary(const SmtNode &named, const SmtNode &loaded) {
 }
 
 // `node` itself as a loaded shared pointer.
+struct SmtHeldState {
+    SmtNodePtr root;
+    std::vector<std::shared_ptr<const void>> holds;
+
+    bool Dropped() const noexcept {
+        for (const auto &hold : holds) {
+            if (UtxoTreeStore::IsHoldDropped(hold)) {
+                return true;
+            }
+        }
+        return false;
+    }
+};
+
+struct SmtHeldDeleter {
+    std::shared_ptr<const SmtHeldState> state;
+    void operator()(const SmtNode *) const noexcept {}
+};
+
+thread_local const SmtHeldState *g_active_held{nullptr};
+
+const SmtHeldState *HeldStateOf(const SmtNodePtr &node) noexcept {
+    if (const auto *deleter = std::get_deleter<SmtHeldDeleter>(node)) {
+        return deleter->state.get();
+    }
+    return nullptr;
+}
+
 SmtNodePtr Loaded(const SmtNodePtr &node) {
-    return node->IsLoaded() ? node : SmtLoadUnloaded(*node);
+    return node->IsLoaded() ? node : SmtLoadUnloaded(node);
 }
 
 } // namespace
@@ -251,14 +279,11 @@ SmtNodePtr SmtLoadUnloaded(const SmtNode &node) {
             }
         }
         if (!record) {
-            std::shared_lock<std::shared_mutex> lock(g_stores_mutex);
-            for (const UtxoTreeStore *store : g_stores) {
-                if (store->DroppedHeldView()) {
-                    throw UtxoTreeStaleReadError(
-                        "utxo tree node " + HexStr(node.digest) +
-                        " is no longer stored: the tree read is older than "
-                        "the node keeps for its readers");
-                }
+            if (g_active_held && g_active_held->Dropped()) {
+                throw UtxoTreeStaleReadError(
+                    "utxo tree node " + HexStr(node.digest) +
+                    " is no longer stored: the tree read is older than "
+                    "the node keeps for its readers");
             }
             throw UtxoTreeStoreError("utxo tree store is corrupt: node " +
                                      HexStr(node.digest) + " is missing");
@@ -273,24 +298,44 @@ SmtNodePtr SmtLoadUnloaded(const SmtNode &node) {
     return loaded;
 }
 
+SmtNodePtr SmtLoadUnloaded(const SmtNodePtr &node) {
+    if (const SmtHeldState *state = HeldStateOf(node)) {
+        const SmtHeldState *prev = g_active_held;
+        g_active_held = state;
+        struct Restore {
+            const SmtHeldState *prev;
+            ~Restore() noexcept { g_active_held = prev; }
+        } restore{prev};
+        return SmtLoadUnloaded(*node);
+    }
+    return SmtLoadUnloaded(*node);
+}
+
+SmtReadScope::SmtReadScope(const SmtNodePtr &root) noexcept
+    : m_prev(g_active_held) {
+    if (const SmtHeldState *state = HeldStateOf(root)) {
+        g_active_held = state;
+    }
+}
+
+SmtReadScope::~SmtReadScope() noexcept {
+    g_active_held = static_cast<const SmtHeldState *>(m_prev);
+}
+
 SmtNodePtr SmtHeld(const SmtNodePtr &root) {
     if (!root) {
         return root;
     }
-    struct Held {
-        SmtNodePtr root;
-        std::vector<std::shared_ptr<const void>> holds;
-    };
-    auto held = std::make_shared<Held>();
-    held->root = root;
+    auto state = std::make_shared<SmtHeldState>();
+    state->root = root;
     {
         std::shared_lock<std::shared_mutex> lock(g_stores_mutex);
         for (const UtxoTreeStore *store : g_stores) {
-            held->holds.push_back(store->Hold());
+            state->holds.push_back(store->Hold());
         }
     }
-    const SmtNode *node = held->root.get();
-    return SmtNodePtr(std::move(held), node);
+    const SmtNode *node = state->root.get();
+    return SmtNodePtr(node, SmtHeldDeleter{std::move(state)});
 }
 
 SmtNodePtr SmtUnloaded(const SmtNode &node) {
@@ -533,8 +578,10 @@ SmtNodePtr SmtGraft(const SmtNodePtr &a, const SmtNodePtr &b,
                         std::move(children[1]));
 }
 
-void SmtForEachDigest(const SmtNodePtr &root,
-                      const std::function<void(const Hash &)> &fn) {
+namespace {
+
+void SmtForEachDigestRec(const SmtNodePtr &root,
+                         const std::function<void(const Hash &)> &fn) {
     if (!root) {
         return;
     }
@@ -544,12 +591,12 @@ void SmtForEachDigest(const SmtNodePtr &root,
     }
     SmtNodePtr hold;
     const SmtNode *loaded = SmtLoad(root, hold);
-    SmtForEachDigest(loaded->child[0], fn);
-    SmtForEachDigest(loaded->child[1], fn);
+    SmtForEachDigestRec(loaded->child[0], fn);
+    SmtForEachDigestRec(loaded->child[1], fn);
 }
 
-void SmtForEachNode(const SmtNodePtr &root,
-                    const std::function<void(const SmtNodePtr &)> &fn) {
+void SmtForEachNodeRec(const SmtNodePtr &root,
+                       const std::function<void(const SmtNodePtr &)> &fn) {
     if (!root) {
         return;
     }
@@ -558,11 +605,11 @@ void SmtForEachNode(const SmtNodePtr &root,
     if (loaded->IsLeaf()) {
         return;
     }
-    SmtForEachNode(loaded->child[0], fn);
-    SmtForEachNode(loaded->child[1], fn);
+    SmtForEachNodeRec(loaded->child[0], fn);
+    SmtForEachNodeRec(loaded->child[1], fn);
 }
 
-SmtNodePtr SmtResident(const SmtNodePtr &root) {
+SmtNodePtr SmtResidentRec(const SmtNodePtr &root) {
     if (!root) {
         return nullptr;
     }
@@ -570,14 +617,33 @@ SmtNodePtr SmtResident(const SmtNodePtr &root) {
     if (loaded->IsLeaf()) {
         return loaded;
     }
-    SmtNodePtr left = SmtResident(loaded->child[0]);
-    SmtNodePtr right = SmtResident(loaded->child[1]);
+    SmtNodePtr left = SmtResidentRec(loaded->child[0]);
+    SmtNodePtr right = SmtResidentRec(loaded->child[1]);
     if (left == loaded->child[0] && right == loaded->child[1]) {
         return loaded;
     }
     auto resident = std::make_shared<SmtNode>(*loaded);
     resident->child = {std::move(left), std::move(right)};
     return resident;
+}
+
+} // namespace
+
+void SmtForEachDigest(const SmtNodePtr &root,
+                      const std::function<void(const Hash &)> &fn) {
+    SmtReadScope scope(root);
+    SmtForEachDigestRec(root, fn);
+}
+
+void SmtForEachNode(const SmtNodePtr &root,
+                    const std::function<void(const SmtNodePtr &)> &fn) {
+    SmtReadScope scope(root);
+    SmtForEachNodeRec(root, fn);
+}
+
+SmtNodePtr SmtResident(const SmtNodePtr &root) {
+    SmtReadScope scope(root);
+    return SmtResidentRec(root);
 }
 
 SmtNodeCacheStats GetSmtNodeCacheStats() {
