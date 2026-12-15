@@ -227,6 +227,8 @@ std::optional<CService> GetLocalAddrForPeer(CNode &node);
 /**
  * A seed name with no seeder records, `<domain>[:port]`, as the node it
  * names: its WebSocket endpoint, on the default port unless one is given.
+ * A seed given as an address is the node at it, unless the address book
+ * can't keep it (not routable).
  */
 std::optional<CService> SeedNodeService(const std::string &seed,
                                         uint16_t default_port);
