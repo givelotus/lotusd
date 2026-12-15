@@ -289,3 +289,7 @@ Lotus:
   could send a frame of a megabyte that expanded to tens of gigabytes and
   hold the network thread for as long as that took. The WebSocket and
   WebTransport decoders now share one bounded decoder.
+- A WebTransport session's receive bound no longer wraps when the peer may
+  send an unbounded solicited reply (a block whose size only its header
+  bounds). Before, the bound wrapped to about 40 MiB, and a peer sending a
+  larger block the node had asked for was disconnected.
