@@ -1375,6 +1375,16 @@ void V2PeerProtocolHandler::HandleGetShortTx(
         ++m_stats.malformed_messages;
         return;
     }
+    // A short id names one transaction, sent once however often it is
+    // asked for: a small request must not make us serialize and queue the
+    // same body thousands of times.
+    {
+        std::unordered_set<uint64_t> seen;
+        seen.reserve(req.short_ids.size());
+        std::erase_if(req.short_ids, [&](uint64_t short_id) {
+            return !seen.insert(short_id).second;
+        });
+    }
 
     if (relay_epoch) {
         // Nucleation relay: answer from the relay index (O(request)).
