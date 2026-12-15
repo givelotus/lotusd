@@ -90,6 +90,36 @@ BOOST_AUTO_TEST_CASE(state_index_matches_native_coins_and_rejects_corrupt_transf
     BOOST_CHECK(cs.m_chain.Tip() == tip);
     BOOST_CHECK(!cs.CoinsDB().GetFastSyncSnapshot());
 }
+// A pivot replaces the coin set with its own, so it is one the chain would
+// move to: a block with less work than the tip, or one marked invalid, is
+// refused and changes nothing.
+BOOST_AUTO_TEST_CASE(pivot_with_less_work_than_the_tip_or_marked_invalid_is_refused) {
+    LOCK(cs_main);
+    auto &cs = m_node.chainman->ActiveChainstate();
+    auto *tip = cs.m_chain.Tip();
+    auto *lower = tip->pprev;
+    BOOST_REQUIRE(lower->nChainWork < tip->nChainWork);
+    auto state = ReadState(lower);
+    const auto best = cs.CoinsTip().GetBestBlock();
+    std::string error;
+    BOOST_CHECK(!cs.ActivateVerifiedFastSyncPivot(lower, state.coins, state.monetary, error));
+    BOOST_CHECK_EQUAL(error, "Pivot has less work than the chain's tip");
+    BOOST_CHECK(cs.CoinsTip().GetBestBlock() == best);
+    BOOST_CHECK(cs.m_chain.Tip() == tip);
+    BOOST_CHECK(!cs.IsFastSyncActive());
+    BOOST_CHECK(!cs.CoinsDB().GetFastSyncSnapshot());
+
+    auto tip_state = ReadState(tip);
+    const auto status = tip->nStatus;
+    tip->nStatus = tip->nStatus.withFailed();
+    BOOST_CHECK(!cs.ActivateVerifiedFastSyncPivot(tip, tip_state.coins, tip_state.monetary, error));
+    BOOST_CHECK_EQUAL(error, "Pivot is marked invalid");
+    BOOST_CHECK(cs.CoinsTip().GetBestBlock() == best);
+    BOOST_CHECK(!cs.IsFastSyncActive());
+    tip->nStatus = status;
+    // The tip itself may be the pivot.
+    BOOST_CHECK_MESSAGE(cs.ActivateVerifiedFastSyncPivot(tip, tip_state.coins, tip_state.monetary, error), error);
+}
 BOOST_AUTO_TEST_CASE(atomic_pivot_restart_and_full_reverse_history) {
     LOCK(cs_main);
     auto &cs = m_node.chainman->ActiveChainstate();
