@@ -8,6 +8,7 @@
 #include <net_quic/quic_certificate.h>
 #include <net_quic/quic_engine.h>
 #include <net_quic/udp_socket.h>
+#include <net_quic/webtransport_h3.h>
 #include <net_quic/webtransport_wire.h>
 
 #include <netaddress.h>
@@ -1188,6 +1189,32 @@ BOOST_AUTO_TEST_CASE(webtransport_setup_has_a_deadline) {
     holder->Stop();
     client->Stop();
     server->Stop();
+}
+
+// After its session closes, bytes on the CONNECT stream are not kept: the
+// stream's credit is still given back, so they would pile up for the whole
+// close linger.
+BOOST_AUTO_TEST_CASE(closed_session_keeps_no_capsule_bytes) {
+    H3Options opts;
+    opts.server = true;
+    H3Session session{opts, nullptr};
+    session.AcceptForTest(0);
+    // A capsule arriving in pieces is kept until it is complete.
+    const std::vector<uint8_t> bye{wt::EncodeCloseSession(0, "bye")};
+    BOOST_CHECK_EQUAL(session.OnRecvData(0, bye.data(), bye.size() - 1), 0);
+    BOOST_CHECK(!session.Closed());
+    BOOST_CHECK_EQUAL(session.CapsuleBytesBuffered(), bye.size() - 1);
+    BOOST_CHECK_EQUAL(session.OnRecvData(0, &bye.back(), 1), 0);
+    BOOST_CHECK(session.Closed());
+    BOOST_CHECK_EQUAL(session.CapsuleBytesBuffered(), 0U);
+    // Then a megabyte more, as an incomplete capsule.
+    std::vector<uint8_t> more;
+    wt::EncodeCapsule(more, 0x1234, std::vector<uint8_t>(60000, 0));
+    more.resize(more.size() - 1);
+    for (int i = 0; i < 16; ++i) {
+        BOOST_CHECK_EQUAL(session.OnRecvData(0, more.data(), more.size()), 0);
+    }
+    BOOST_CHECK_EQUAL(session.CapsuleBytesBuffered(), 0U);
 }
 
 BOOST_AUTO_TEST_SUITE_END()
