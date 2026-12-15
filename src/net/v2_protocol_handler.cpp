@@ -2,6 +2,7 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include <net/snapshot_serving.h>
 #include <net/v2_protocol_handler.h>
 
 #include <node/metrics.h>
@@ -12,7 +13,6 @@
 #include <logging.h>
 #include <lotus_v2/fast_sync_serve.h>
 #include <lotus_v2/tagged_hash.h>
-#include <lotus_v2/utxo_tree_store.h>
 #include <net_processing.h>
 #include <netmessagemaker.h>
 #include <node/metrics.h>
@@ -303,6 +303,20 @@ bool V2PeerProtocolHandler::CheckPeerShardRateLimit(
     return true;
 }
 
+void V2PeerProtocolHandler::AccountReplyBytes(NodeId peer_id, size_t bytes) {
+    ChargeShardUnits(peer_id, AdditionalReplyUnits(bytes));
+}
+
+void V2PeerProtocolHandler::ChargeShardUnits(NodeId peer_id, size_t units) {
+    if (!units) return;
+    LOCK(m_mutex);
+    auto it = m_peer_shard_windows.find(peer_id);
+    if (it != m_peer_shard_windows.end()) {
+        auto &count = it->second.count;
+        count = std::min(MAX_SHARD_MESSAGES_PER_WINDOW, count + units);
+    }
+}
+
 bool V2PeerProtocolHandler::SendServedReply(CNode &pfrom, const char *msg_type,
                                             const BlockHash &block) {
     std::shared_ptr<const std::vector<uint8_t>> payload;
@@ -318,6 +332,7 @@ bool V2PeerProtocolHandler::SendServedReply(CNode &pfrom, const char *msg_type,
     if (!payload) {
         return false;
     }
+    AccountReplyBytes(pfrom.GetId(), payload->size());
     m_connman.PushMessage(&pfrom, NetMsg::Make(msg_type, Span{*payload}));
     return true;
 }
@@ -2065,6 +2080,32 @@ void V2PeerProtocolHandler::BlockDataReceived(const BlockHash &hash) {
 void V2PeerProtocolHandler::CheckFastSyncTimeouts(
     NodeId peer_id, std::chrono::microseconds now) {
     LOCK(m_mutex);
+    if (m_swarm.state == FastSyncSwarmState::FETCHING_SHARDS) {
+        // Each request ages independently. One timely reply cannot extend
+        // the deadline for the other shards assigned to this supplier.
+        auto &requests = m_swarm.in_flight_shards;
+        size_t expired = 0;
+        for (auto it = requests.begin(); it != requests.end();) {
+            if (it->second.peer != peer_id || now < it->second.deadline) {
+                ++it;
+                continue;
+            }
+            auto &pending = m_swarm.pending_shards;
+            pending.insert(pending.begin() + expired++, it->first);
+            it = requests.erase(it);
+        }
+        if (expired) {
+            // Give other suppliers the first chance to retry. A late
+            // reply can still satisfy a pending or reassigned request.
+            auto &pacing = m_swarm.peer_pacing[peer_id];
+            pacing.retry_after = now + 30s;
+            pacing.max_in_flight = std::max<size_t>(1, pacing.max_in_flight / 2);
+        }
+        if (!m_swarm.pending_shards.empty()) {
+            DispatchPendingSwarmShardsLocked(now);
+        }
+        return;
+    }
     bool pending =
         (m_swarm.state == FastSyncSwarmState::FETCHING_ROOTS &&
          m_swarm.roots_in_flight_peer == peer_id) ||
@@ -2072,11 +2113,6 @@ void V2PeerProtocolHandler::CheckFastSyncTimeouts(
          m_swarm.undo_in_flight_peer == peer_id) ||
         (m_swarm.state == FastSyncSwarmState::FETCHING_PIVOT_BLOCK &&
          m_swarm.pivot_block_peer == peer_id);
-    if (m_swarm.state == FastSyncSwarmState::FETCHING_SHARDS) {
-        for (const auto &[key, supplier] : m_swarm.in_flight_shards) {
-            if (supplier == peer_id) pending = true;
-        }
-    }
     auto deadline = m_swarm.request_deadlines.find(peer_id);
     if (!pending) {
         m_swarm.request_deadlines.erase(peer_id);
@@ -2110,13 +2146,21 @@ bool V2PeerProtocolHandler::RequestSwarmRootsLocked() {
     return false;
 }
 
-void V2PeerProtocolHandler::DispatchPendingSwarmShardsLocked() {
+void V2PeerProtocolHandler::DispatchPendingSwarmShardsLocked(
+    std::optional<std::chrono::microseconds> now_opt) {
     AssertLockHeld(m_mutex);
-    // At most MAX_UTXO_SHARDS_IN_FLIGHT_PER_PEER requests to each peer (its
-    // shard grants are capped there); the rest wait for replies.
+    const auto now = now_opt.value_or(GetTime<std::chrono::microseconds>());
+    const auto window_us =
+        std::chrono::duration_cast<std::chrono::microseconds>(
+            RATE_LIMIT_WINDOW);
+    // Keep a small headroom below MAX_SHARD_MESSAGES_PER_WINDOW so minor shard
+    // size variance or an earlier UTXOROOTS reply does not trip the supplier's
+    // per-second rate limit.
+    constexpr size_t PACING_BUDGET = MAX_SHARD_MESSAGES_PER_WINDOW - 8;
+
     std::map<NodeId, size_t> in_flight;
-    for (const auto &[key, peer] : m_swarm.in_flight_shards) {
-        ++in_flight[peer];
+    for (const auto &[key, request] : m_swarm.in_flight_shards) {
+        ++in_flight[request.peer];
     }
     while (!m_swarm.pending_shards.empty() && !m_swarm.healthy_peers.empty()) {
         const ShardKey key = m_swarm.pending_shards.front();
@@ -2140,16 +2184,34 @@ void V2PeerProtocolHandler::DispatchPendingSwarmShardsLocked() {
             const size_t idx = m_swarm.rr_cursor % m_swarm.healthy_peers.size();
             const NodeId peer_id = m_swarm.healthy_peers[idx];
             ++m_swarm.rr_cursor;
-            if (in_flight[peer_id] >= MAX_UTXO_SHARDS_IN_FLIGHT_PER_PEER) {
+            auto &pacing = m_swarm.peer_pacing[peer_id];
+            if (now < pacing.window_start ||
+                (now - pacing.window_start) >= window_us) {
+                pacing.window_start = now;
+                pacing.units_used = 0;
+            }
+            const size_t peer_cap = std::min(pacing.max_in_flight,
+                                             MAX_UTXO_SHARDS_IN_FLIGHT_PER_PEER);
+            if (now < pacing.retry_after || in_flight[peer_id] >= peer_cap) {
+                ++full;
+                continue;
+            }
+            const size_t est = std::max<size_t>(1, pacing.estimated_shard_units);
+            const size_t projected =
+                pacing.units_used + in_flight[peer_id] * (est - 1) + est;
+            if ((in_flight[peer_id] > 0 || pacing.units_used > 0) &&
+                projected > PACING_BUDGET) {
                 ++full;
                 continue;
             }
             if (SendRawPayloadToPeerLocked(peer_id, NetMsgType::GETUTXOSHARD,
                                            Span{payload})) {
-                m_swarm.request_deadlines[peer_id] =
-                    GetTime<std::chrono::microseconds>() + 30s;
-                m_swarm.in_flight_shards[key] = peer_id;
+                m_swarm.in_flight_shards.emplace(
+                    key, FastSyncSwarmCoordinatorState::ShardRequest{peer_id, now + 30s});
                 ++in_flight[peer_id];
+                pacing.units_used =
+                    std::min(MAX_SHARD_MESSAGES_PER_WINDOW,
+                             pacing.units_used + 1);
                 dispatched = true;
                 break;
             }
@@ -2288,7 +2350,7 @@ void V2PeerProtocolHandler::HandleSwarmPeerFailureLocked(
 
     for (auto it = m_swarm.in_flight_shards.begin();
          it != m_swarm.in_flight_shards.end();) {
-        if (it->second == peer_id) {
+        if (it->second.peer == peer_id) {
             const ShardKey k = it->first;
             it = m_swarm.in_flight_shards.erase(it);
             enqueue_unique_back(k);
@@ -2535,12 +2597,37 @@ FastSyncSwarmStatus V2PeerProtocolHandler::GetFastSyncSwarmStatus() const {
 void StopServingOnTreeStoreFailure(kernel::Notifications &notifications,
                                    const V2StateCacheError &failure,
                                    const char *request) {
+    // The walk runs without the flush lock. A deleting flush can
+    // retire even a freshly acquired view while the request is paused.
     if (dynamic_cast<const lotus::v2::UtxoTreeStaleReadError *>(&failure)) {
-        LogDebug(BCLog::NET, "%s not answered: %s\n", request,
-                 failure.what());
         return;
     }
+    LogError("%s not answered: %s\n", request, failure.what());
     StopOnTreeStoreFailure(notifications, failure);
+}
+
+// Peer requests may undo a bounded number of active-chain blocks, counted
+// in `undone`. Leave forward replay and recovery from other branches to
+// local validation.
+static bool PrepareServingState(Chainstate &state, const CBlockIndex *target,
+                                size_t &undone)
+    EXCLUSIVE_LOCKS_REQUIRED(cs_main) {
+    const auto &chain = state.m_chain;
+    if (!chain.Contains(target)) return false;
+    const auto source = ServingSource(
+        target->nHeight, chain.Height(), [&](int height) {
+            std::shared_ptr<const SmtNode> root;
+            MonetaryState monetary;
+            return GetV2BlockStateSnapshot(chain[height]->GetBlockHash(),
+                                            root, monetary);
+        });
+    if (!source) return false;
+    std::string error;
+    for (int height = *source; height > target->nHeight; --height) {
+        ++undone;
+        if (!state.DeriveParentBlockState(chain[height], error)) return false;
+    }
+    return true;
 }
 
 void V2PeerProtocolHandler::HandleGetUtxoRoots(
@@ -2600,12 +2687,12 @@ void V2PeerProtocolHandler::HandleGetUtxoRoots(
     }
     CBlockHeader hdr;
     uint64_t height = 0;
+    RewindCharge rewind{*this, pfrom.GetId()};
     {
         LOCK(cs_main);
         const CBlockIndex *pindex = served_block();
-        std::string state_error;
-        if (!pindex || !m_chainman.ActiveChainstate().EnsureBlockState(
-                           pindex, state_error)) {
+        if (!pindex || !PrepareServingState(m_chainman.ActiveChainstate(),
+                                            pindex, rewind.undone)) {
             return;
         }
         hdr = pindex->GetBlockHeader();
@@ -2629,6 +2716,7 @@ void V2PeerProtocolHandler::HandleGetUtxoRoots(
     const std::vector<uint8_t> payload =
         lotus::v2::EncodeUtxoRootsMessage(roots_msg);
     KeepServedReply(NetMsgType::UTXOROOTS, block_hash, payload);
+    AccountReplyBytes(pfrom.GetId(), payload.size());
     m_connman.PushMessage(&pfrom,
                           NetMsg::Make(NetMsgType::UTXOROOTS, Span{payload}));
 } catch (const V2StateCacheError &failure) {
@@ -2673,6 +2761,7 @@ void V2PeerProtocolHandler::HandleUtxoRoots(
                 need_discourage = true;
                 discourage_reason = "bad-utxoroots-commitment";
             } else {
+                m_swarm.request_deadlines.erase(m_swarm.roots_in_flight_peer);
                 m_swarm.has_verified_roots = true;
                 m_swarm.verified_roots = roots_msg;
                 m_swarm.roots_in_flight_peer = -1;
@@ -2690,6 +2779,11 @@ void V2PeerProtocolHandler::HandleUtxoRoots(
                     activate_empty_pivot = true;
                     pivot_hash = m_swarm.pivot_hash;
                 } else {
+                    auto &pacing = m_swarm.peer_pacing[pfrom.GetId()];
+                    pacing.window_start = GetTime<std::chrono::microseconds>();
+                    pacing.units_used = std::min(
+                        MAX_SHARD_MESSAGES_PER_WINDOW,
+                        1 + AdditionalReplyUnits(bytes.size()));
                     m_swarm.state = FastSyncSwarmState::FETCHING_SHARDS;
                     DispatchPendingSwarmShardsLocked();
                 }
@@ -2763,6 +2857,7 @@ void V2PeerProtocolHandler::HandleGetUtxoShard(
     std::memcpy(raw_hash.begin(), req.pivot_block_id.data(), 32);
     const BlockHash block_hash{raw_hash};
     uint64_t height = 0;
+    RewindCharge rewind{*this, pfrom.GetId()};
     {
         LOCK(cs_main);
         const CBlockIndex *pindex =
@@ -2773,11 +2868,10 @@ void V2PeerProtocolHandler::HandleGetUtxoShard(
         // The tree of a block below the tip is derived from the tip's on
         // request. The node keeps what that takes for the last
         // BLOCK_STATE_RETENTION blocks.
-        std::string state_error;
         if (uint64_t(m_chainman.ActiveHeight() - pindex->nHeight) >
                 BLOCK_STATE_RETENTION ||
-            !m_chainman.ActiveChainstate().EnsureBlockState(pindex,
-                                                            state_error)) {
+            !PrepareServingState(m_chainman.ActiveChainstate(), pindex,
+                                 rewind.undone)) {
             return;
         }
         height = static_cast<uint64_t>(pindex->nHeight);
@@ -2802,6 +2896,7 @@ void V2PeerProtocolHandler::HandleGetUtxoShard(
     if (!lotus::v2::EncodeUtxoShardMessage(shard_msg, payload, err)) {
         return;
     }
+    AccountReplyBytes(pfrom.GetId(), payload.size());
     m_connman.PushMessage(&pfrom,
                           NetMsg::Make(NetMsgType::UTXOSHARD, Span{payload}));
 } catch (const V2StateCacheError &failure) {
@@ -2867,6 +2962,16 @@ void V2PeerProtocolHandler::HandleUtxoShard(
                         m_swarm.in_flight_shards.erase(key);
                         if (was_pending) {
                             m_swarm.pending_shards.erase(it_pend);
+                        }
+                        {
+                            auto &pacing = m_swarm.peer_pacing[pfrom.GetId()];
+                            const size_t extra =
+                                AdditionalReplyUnits(bytes.size());
+                            pacing.units_used = std::min(
+                                MAX_SHARD_MESSAGES_PER_WINDOW,
+                                pacing.units_used + extra);
+                            pacing.estimated_shard_units = std::max(
+                                pacing.estimated_shard_units, 1 + extra);
                         }
                         m_swarm.verified_shards[key] = std::move(shard_msg);
                         if (m_swarm.pending_shards.empty() &&
@@ -2975,14 +3080,14 @@ void V2PeerProtocolHandler::HandleGetBlockUndo(
         return;
     }
     const CBlockIndex *served{nullptr};
+    RewindCharge rewind{*this, pfrom.GetId()};
     {
         LOCK(cs_main);
         // A reorganisation may have changed the active chain while unlocked.
         const CBlockIndex *pindex = served_block();
-        std::string state_error;
         if (!pindex ||
-            !m_chainman.ActiveChainstate().EnsureBlockState(pindex->pprev,
-                                                            state_error)) {
+            !PrepareServingState(m_chainman.ActiveChainstate(), pindex->pprev,
+                                 rewind.undone)) {
             return;
         }
         parent_hash = pindex->pprev->GetBlockHash();
@@ -3069,6 +3174,7 @@ void V2PeerProtocolHandler::HandleGetBlockUndo(
         return;
     }
     KeepServedReply(NetMsgType::BLOCKUNDO, block_hash, payload);
+    AccountReplyBytes(pfrom.GetId(), payload.size());
     m_connman.PushMessage(&pfrom,
                           NetMsg::Make(NetMsgType::BLOCKUNDO, Span{payload}));
 } catch (const V2StateCacheError &failure) {

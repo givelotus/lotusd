@@ -128,7 +128,11 @@ public:
     // after the store is closed.
     std::shared_ptr<const void> Hold() const;
 
-    // True while a value of Hold() names a view the store has let go of.
+    // True if the view kept by a value returned from Hold() has been let go of
+    // by a later flush.
+    static bool IsHoldDropped(const std::shared_ptr<const void> &hold) noexcept;
+
+    // True while any value of Hold() names a view the store has let go of.
     bool DroppedHeldView() const;
 
     // The block whose tree the store holds; empty for a new store.
@@ -225,6 +229,7 @@ private:
     // view is the one ReadNode always has; holds keep others.
     struct Views;
     struct Generation;
+    struct HeldView;
     const std::shared_ptr<Views> m_views;
     // Guarded by m_views->mutex.
     std::shared_ptr<Generation> m_generation;
