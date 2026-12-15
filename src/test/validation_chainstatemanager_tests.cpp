@@ -525,6 +525,79 @@ BOOST_FIXTURE_TEST_CASE(chainstatemanager_activate_snapshot,
     this->SetupSnapshot();
 }
 
+//! A snapshot is untrusted input. One whose coin has an output no transaction
+//! can create (a path naming a branch the output does not have) is refused
+//! while it is read, as a truncated one is, and leaves no snapshot chainstate
+//! on disk.
+BOOST_FIXTURE_TEST_CASE(chainstatemanager_snapshot_with_a_malformed_output,
+                        SnapshotTestSetup) {
+    ChainstateManager &chainman = *Assert(m_node.chainman);
+    // The height of the regtest assumeutxo entry.
+    mineBlocks(10);
+    const fs::path source_path = m_path_root / "malformed_source.dat";
+    {
+        AutoFile out{fsbridge::fopen(source_path, "wb")};
+        CreateUTXOSnapshot(m_node, chainman.ActiveChainstate(), out,
+                           source_path, source_path);
+    }
+    // The same snapshot with the output of its first coin malformed.
+    const fs::path bad_path = m_path_root / "malformed.dat";
+    {
+        AutoFile in{fsbridge::fopen(source_path, "rb")};
+        node::SnapshotMetadata metadata{chainman.GetParams().DiskMagic()};
+        in >> metadata;
+        AutoFile out{fsbridge::fopen(bad_path, "wb")};
+        out << metadata;
+        uint64_t left = metadata.m_coins_count;
+        bool malformed = false;
+        while (left > 0) {
+            TxId txid;
+            in >> txid;
+            const uint64_t count = ReadCompactSize(in);
+            BOOST_REQUIRE(count > 0 && count <= left);
+            out << txid;
+            WriteCompactSize(out, count);
+            for (uint64_t i = 0; i < count; ++i, --left) {
+                const uint64_t n = ReadCompactSize(in);
+                Coin coin;
+                in >> coin;
+                if (!malformed) {
+                    CTxOut output;
+                    output.nValue = coin.GetTxOut().nValue;
+                    lotus::v2::Hash32 branch{};
+                    branch[0] = 1;
+                    output.vBranches = {branch};
+                    output.vPaths = {{5}};
+                    coin = Coin(output, coin.GetHeight(), coin.IsCoinBase());
+                    malformed = true;
+                }
+                WriteCompactSize(out, n);
+                out << coin;
+            }
+        }
+        BOOST_REQUIRE(malformed);
+    }
+
+    // The snapshot must be ahead of the active chain to be loaded at all.
+    Chainstate &active = chainman.ActiveChainstate();
+    CBlockIndex *tip = WITH_LOCK(::cs_main, return active.m_chain.Tip());
+    active.m_chain.SetTip(*tip->pprev);
+    AutoFile in{fsbridge::fopen(bad_path, "rb")};
+    node::SnapshotMetadata metadata{chainman.GetParams().DiskMagic()};
+    in >> metadata;
+    std::optional<util::Result<CBlockIndex *>> activated;
+    try {
+        activated.emplace(chainman.ActivateSnapshot(in, metadata, false));
+    } catch (const std::exception &e) {
+        BOOST_ERROR(std::string("loading the snapshot threw: ") + e.what());
+    }
+    active.m_chain.SetTip(*tip);
+
+    BOOST_CHECK(activated && !*activated);
+    BOOST_CHECK(!chainman.IsSnapshotActive());
+    BOOST_CHECK(!node::FindSnapshotChainstateDir(m_args.GetDataDirNet()));
+}
+
 //! Test LoadBlockIndex behavior when multiple chainstates are in use.
 //!
 //! - First, verfiy that setBlockIndexCandidates is as expected when using a
