@@ -347,3 +347,8 @@ Lotus:
   unvalidated source after one look instead of walking the table on the
   QUIC thread for every Initial, about 260 us each, which a few thousand
   spoofed packets a second could keep busy.
+- A seed given as a public address (through `-overridednsseed`) is dialed as
+  an ordinary outbound peer, as a seed name with no seeder records is, so a
+  fresh node syncs from it even when it is the only node. A seed address the
+  address book cannot keep (loopback, a private network) is still only asked
+  for addresses.
