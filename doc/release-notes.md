@@ -401,3 +401,7 @@ Lotus:
   fresh node syncs from it even when it is the only node. A seed address the
   address book cannot keep (loopback, a private network) is still only asked
   for addresses.
+- A job request is answered `code: retry` when the bits of the block
+  template give no proof-of-work target. Before, the pool went on with a
+  network target of zero. The bits come from the tip's header, so this is
+  not expected to happen.
