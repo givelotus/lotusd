@@ -1225,4 +1225,71 @@ BOOST_AUTO_TEST_CASE(webtransport_setup_has_a_deadline) {
     server->Stop();
 }
 
+// After its session closes, bytes on the CONNECT stream are not kept: the
+// stream's credit is still given back, so they would pile up for the whole
+// close linger.
+BOOST_AUTO_TEST_CASE(closed_session_keeps_no_capsule_bytes) {
+    H3Options opts;
+    opts.server = true;
+    H3Session session{opts, nullptr};
+    session.AcceptForTest(0);
+    // A capsule arriving in pieces is kept until it is complete.
+    const std::vector<uint8_t> bye{wt::EncodeCloseSession(0, "bye")};
+    BOOST_CHECK_EQUAL(session.OnRecvData(0, bye.data(), bye.size() - 1), 0);
+    BOOST_CHECK(!session.Closed());
+    BOOST_CHECK_EQUAL(session.CapsuleBytesBuffered(), bye.size() - 1);
+    BOOST_CHECK_EQUAL(session.OnRecvData(0, &bye.back(), 1), 0);
+    BOOST_CHECK(session.Closed());
+    BOOST_CHECK_EQUAL(session.CapsuleBytesBuffered(), 0U);
+    // Then a megabyte more, as an incomplete capsule.
+    std::vector<uint8_t> more;
+    wt::EncodeCapsule(more, 0x1234, std::vector<uint8_t>(60000, 0));
+    more.resize(more.size() - 1);
+    for (int i = 0; i < 16; ++i) {
+        BOOST_CHECK_EQUAL(session.OnRecvData(0, more.data(), more.size()), 0);
+    }
+    BOOST_CHECK_EQUAL(session.CapsuleBytesBuffered(), 0U);
+}
+
+// A long header packet of a version the server does not speak gets a
+// Version Negotiation reply only if its datagram is at least 1200 bytes
+// (RFC 9000 §5.2.2), so a small spoofed datagram is not reflected.
+BOOST_AUTO_TEST_CASE(version_negotiation_needs_a_full_datagram) {
+    auto server{StartEngine(ServerOptions())};
+    const CService addr{server->BoundAddresses().at(0)};
+    sockaddr_in to{};
+    socklen_t to_len{sizeof(to)};
+    BOOST_REQUIRE(addr.GetSockAddr(reinterpret_cast<sockaddr *>(&to), &to_len));
+    const int fd{socket(AF_INET, SOCK_DGRAM, 0)};
+    BOOST_REQUIRE(fd >= 0);
+    const auto send{[&](size_t size) {
+        std::vector<uint8_t> packet(size, 0);
+        packet[0] = 0xc0;
+        WriteBE32(packet.data() + 1, 0x1a2a3a4a);
+        packet[5] = 8; // DCID length, then the DCID
+        packet[14] = 8; // SCID length, then the SCID
+        for (size_t i = 6; i < 14; ++i) packet[i] = uint8_t(i);
+        for (size_t i = 15; i < 23; ++i) packet[i] = uint8_t(i);
+        BOOST_REQUIRE_EQUAL(sendto(fd, packet.data(), packet.size(), 0,
+                                   reinterpret_cast<sockaddr *>(&to), to_len),
+                            ssize_t(size));
+    }};
+    const auto reply{[&] {
+        pollfd p{fd, POLLIN, 0};
+        if (poll(&p, 1, 500) <= 0) return false;
+        uint8_t buf[2048];
+        return recv(fd, buf, sizeof(buf), 0) > 0;
+    }};
+    send(100);
+    BOOST_CHECK(!reply());
+    send(1199);
+    BOOST_CHECK(!reply());
+    BOOST_CHECK_EQUAL(server->Stats().version_negotiation_sent, 0U);
+    send(1200);
+    BOOST_CHECK(reply());
+    BOOST_CHECK_EQUAL(server->Stats().version_negotiation_sent, 1U);
+    close(fd);
+    server->Stop();
+}
+
 BOOST_AUTO_TEST_SUITE_END()
