@@ -31,7 +31,7 @@ the last build's duration has passed, so that the pool's builds hold the chain
 lock for a twentieth of the time at most. With `-snowstorm=0` jobs are
 built from the template the node publishes with each mempool change.
 
-Pool state and configuration are protected by the manager mutex. Share nonce
+Pool state and configuration are protected by the manager mutex. Share
 deduplication, the unpaid shares and the block-submission claim happen under that
 mutex. Block validation runs after releasing it; shutdown waits for validation
 to finish before releasing node dependencies. Statistics return copies rather
@@ -51,6 +51,56 @@ Missing or invalid configuration leaves statistics available with
 job. Unknown native policies for required legacy miner-fund/staking payees fail
 closed. Configuration becomes immutable on first worker/job use. The pool does
 not add a legacy signing bridge or change consensus reward policy.
+
+## Jobs and shares
+
+A job is handed out to one worker, and only that worker's shares for it are
+taken. The pool keeps a job for two minutes after handing it out, and keeps a
+worker's eight newest jobs; a share for a job it no longer keeps, or for a job
+whose parent is no longer the chain's tip, is rejected `job-not-found`. The
+pool takes note of the tip when it hands out a job, when one of its blocks
+joins the chain and every second, so that taking a share never waits for the
+chain lock. Two
+minutes outlasts a long poll (at most 60 seconds) and a block interval, and
+eight jobs is several times what a miner that asks for a job every 5 seconds
+and with every share has in flight. How many workers there are does not
+matter: each keeps its own jobs. Kept jobs and the hashes of their shares
+may take 64 MiB at most; past that the oldest jobs are forgotten first.
+
+A share is judged against the share target the job was handed out with, not
+the worker's target when the share arrives, and weighs what that target
+says. Variable difficulty moves a worker's target with every share, so a
+share already in flight when the reply to the one before it tightened the
+target is still a share. A job's share target is never harder than its
+network target, so a hash that is a block is always a share.
+
+An easier target that was handed out stays good for the two minutes its job
+is kept. That gains a miner nothing: a share's weight is its difficulty,
+and an easier target finds shares as much more often as each weighs less,
+so the work paid per hash is the same at any target. All a miner gets from
+holding an old job is more shares to send, which it gets as well from a new
+worker id, whose target starts at the easiest.
+
+A share may set its time from its job's time to 60 seconds after it, and is
+rejected `time-out-of-range` otherwise. A job's time is at least the
+parent's median time past plus one, and never before the time of the job
+handed out before it.
+
+A hash is credited once, whichever job or worker sends it: jobs built from
+the same template and unpaid shares have the same header, so the same nonce
+and time on two of them are the same work, and the second is rejected
+`duplicate-share`, as is a nonce sent again for the same job. The pool
+remembers the hash until no job it keeps could take that share again: a
+share's time is at least its job's, and a later job's time is never earlier.
+
+The pool forgets a worker two minutes after it last asked for a job or sent
+a share, and remembers 16,384 workers at most, forgetting the one heard from
+least recently to make room. A worker id is at most 128 bytes, and a share
+never makes a worker. `active_workers` and `pool_hashrate` in `getpoolinfo`
+and `/pool/stats` count the workers heard from in the last two minutes. A
+worker that is forgotten keeps its unpaid shares, which are kept by payout
+address ("Who is paid"); its counters, its newsletter credits and its nonce
+prefix are not kept, and it is given a new prefix when it comes back.
 
 ## Fee
 
