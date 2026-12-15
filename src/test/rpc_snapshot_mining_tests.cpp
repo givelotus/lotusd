@@ -21,6 +21,7 @@
 #include <addresstype.h>
 #include <script/solver.h>
 #include <streams.h>
+#include <timedata.h>
 #include <test/util/setup_common.h>
 #include <test/util/native_snapshot_setup.h>
 #include <txmempool.h>
@@ -429,6 +430,32 @@ BOOST_AUTO_TEST_CASE(lazy_mining_template_pins_old_generation_and_warm_rpc_avoid
                           result.find_value("templateid").getInt<uint64_t>());
     }
     pool.join();
+}
+
+BOOST_AUTO_TEST_CASE(template_rtt_reads_the_receive_time_clock) {
+    // Peers ten minutes ahead give the node a time offset. The template's
+    // real time target is for the clock the policy stamps receive times
+    // with, not for the adjusted time.
+    for (int i = 0; i < 4; ++i) {
+        CNetAddr peer;
+        peer.SetInternal(strprintf("rtt-clock-%d", i));
+        AddTimeData(peer, 600);
+    }
+    BOOST_REQUIRE_EQUAL(GetTimeOffset(), 600);
+    GlobalConfig config;
+    boost::asio::thread_pool pool(1);
+    JSONRPCRequest req;
+    req.context = &m_node;
+    req.strMethod = "getblocktemplate";
+    req.params = UniValue(UniValue::VARR);
+    const UniValue result{
+        boost::asio::co_spawn(pool, tableRPC.executeAsync(config, req, pool.get_executor()),
+                              boost::asio::use_future)
+            .get()};
+    pool.join();
+    TestOnlyResetTimeData();
+    BOOST_CHECK_EQUAL(result.find_value("rtt").find_value("nodetime").getInt<int64_t>(),
+                      GetTime());
 }
 
 BOOST_AUTO_TEST_CASE(snapshot_template_rejects_unchecked_invalid_native_script) {
