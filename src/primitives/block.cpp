@@ -1491,6 +1491,7 @@ V2TemplateBaseState BuildV2TemplateBaseState(
         base.history_frontier = *next_frontier;
     }
     base.utxo_root = held_parent;
+    lotus::v2::SmtReadScope read_scope(held_parent);
 
     std::unordered_set<lotus::v2::Outpoint, lotus::v2::OutpointHasher>
         block_spent;
@@ -1814,23 +1815,27 @@ bool ReadBlockStateTree(
         read(nullptr, InitialV2MonetaryState());
         return true;
     }
-    std::unique_lock<std::mutex> lock(g_v2_utxo_mutex);
     std::shared_ptr<const SmtNode> utxo_root;
     lotus::v2::MonetaryState mon_state;
-    auto it = g_v2_state_snapshots.find(blockHash);
-    if (it == g_v2_state_snapshots.end()) {
-        V2BlockStateSnapshot loaded;
-        if (!LoadV2BlockStateFromDiskLocked(lock, blockHash, loaded)) {
-            return false;
+    {
+        std::unique_lock<std::mutex> lock(g_v2_utxo_mutex);
+        auto it = g_v2_state_snapshots.find(blockHash);
+        if (it == g_v2_state_snapshots.end()) {
+            V2BlockStateSnapshot loaded;
+            if (!LoadV2BlockStateFromDiskLocked(lock, blockHash, loaded)) {
+                return false;
+            }
+            utxo_root = loaded.utxo_root;
+            mon_state = loaded.mon_state;
+            CacheV2BlockStateLocked(lock, blockHash, std::move(loaded));
+        } else {
+            utxo_root = it->second.utxo_root;
+            mon_state = it->second.mon_state;
+            TouchV2StateLruLocked(lock, blockHash);
         }
-        utxo_root = loaded.utxo_root;
-        mon_state = loaded.mon_state;
-        CacheV2BlockStateLocked(lock, blockHash, std::move(loaded));
-    } else {
-        utxo_root = it->second.utxo_root;
-        mon_state = it->second.mon_state;
-        TouchV2StateLruLocked(lock, blockHash);
+        utxo_root = lotus::v2::SmtHeld(utxo_root);
     }
+    lotus::v2::SmtReadScope scope(utxo_root);
     read(utxo_root, mon_state);
     return true;
 }
