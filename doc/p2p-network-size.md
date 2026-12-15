@@ -33,6 +33,10 @@ Source: `src/net/netsize.*` (key, id, proof), `src/net/netsize_gossip.*`
   penalty and not checked, once its sender has delivered a claim whose proof
   checked (a source). Until then every claim it sends is checked. Any claim
   checked and found bad is misbehaviour. Nothing changes before the check.
+  A peer has at most 128 claims checked per tip (twice the window); further
+  claims from it are ignored without penalty until the tip changes. An
+  honest peer sends the window's minima when it connects, then a few
+  improvements per block.
 - A node forwards improvements only: a minimum goes to a peer only when it
   is smaller than what that peer is known to hold for the block, never back
   to its sender. Claims for the tip go out with the next block, so peers
