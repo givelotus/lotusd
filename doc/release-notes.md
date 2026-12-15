@@ -235,6 +235,9 @@ Lotus:
   worker, or of a job, of a worker with an accepted share: when there is no
   room the request is answered `code: retry`. `active_workers` and
   `pool_hashrate` count the workers kept. See doc/mining-pool.md.
+- `POST /pool/submit` refuses a body larger than 4 KiB with HTTP 413
+  (`body-too-large`) before parsing it, and with no body takes the share's
+  fields from the query string, as the browser wallet sends them.
 - A WebSocket peer's frames are decoded about one message at a time. Before,
   one read decoded every frame it held, so a peer (even before the version
   handshake) could pack thousands of small compressed frames, each expanding

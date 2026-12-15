@@ -894,8 +894,22 @@ static boost::asio::awaitable<bool> HandlePoolSubmitHTTPAsync(
             co_return false;
         }
 
-        UniValue body;
-        if (!body.read(req->ReadBody()) || !body.isObject()) {
+        // A share is a few short fields: a larger body is not one, and is
+        // not parsed. Without a body they are the query's (as a browser
+        // sends them).
+        const std::string text = req->ReadBody();
+        if (text.size() > lotus::v2::node::POOL_MAX_SUBMIT_BODY) {
+            req->WriteHeader("Content-Type", "application/json");
+            req->WriteReply(413 /* Payload Too Large */,
+                            "{\"accepted\":false,\"reason\":\"body-too-large\"}\n");
+            co_return false;
+        }
+        UniValue body(UniValue::VOBJ);
+        if (text.empty()) {
+            for (const auto &[key, value] : ParseURIQueryParams(req->GetURI())) {
+                body.pushKV(key, value);
+            }
+        } else if (!body.read(text) || !body.isObject()) {
             req->WriteHeader("Content-Type", "application/json");
             req->WriteReply(HTTP_BAD_REQUEST,
                             "{\"accepted\":false,\"reason\":\"invalid-json\"}\n");
