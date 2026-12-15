@@ -2,10 +2,12 @@
 
 #include "field_size.h"
 #include "tagged_hash.h"
+#include "test_script_generator.h"
 
 #include <algorithm>
 #include <cstring>
 #include <iostream>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <tuple>
@@ -2763,6 +2765,228 @@ void BigIntAndZeroPadding() {
     CHECK(c64.accounting_cost < c1024.accounting_cost);
     CHECK(c1024.accounting_cost <= c_unk.accounting_cost);
 }
+
+// STATEVERIFY (ed) is `Hash32 ->`: the static pass pops its operand, charges
+// it at that slot's bound and pushes nothing, so the instructions after it
+// keep exact bounds. It prices exactly like DROP, which has the same stack
+// effect and, in every schedule here, the same price.
+void StateVerifyCost() {
+    const VmProfile launch{10000, 65535, 8192, 1000, 1000, 65536, 64, 1000000};
+    const auto approved = ApprovedVmCostProfile(1000000);
+    const VmBytes root(32, 0x5a);
+    auto push_root = [&](const std::string &tail) {
+        VmBytes script{32};
+        script.insert(script.end(), root.begin(), root.end());
+        const auto rest = Hex(tail);
+        script.insert(script.end(), rest.begin(), rest.end());
+        return script;
+    };
+    auto cat = [](VmBytes a, const VmBytes &b) {
+        a.insert(a.end(), b.begin(), b.end());
+        return a;
+    };
+    auto charge = [&](const VmBytes &script, const std::vector<VmBytes> &args,
+                      const VmCostProfile &cost) {
+        const auto charged =
+            EvaluateVmCharged(script, args, launch, cost, 1, 1);
+        CHECK(charged.charged);
+        return uint64_t(charged.accounting_cost);
+    };
+    // One byte of script, then 1 + ceil(32 / 1024) for the opcode.
+    CHECK(charge(Hex("ed"), {root}, approved) == 3);
+    // 35 bytes of script; the push, STATEVERIFY and the final 1 each cost 2.
+    CHECK(charge(push_root("ed 4e"), {}, approved) == 41);
+    // Straight-line work after it, inside both arms of a conditional, and
+    // inside a loop: each charged as the same script with DROP in its place.
+    VmCostProfile unit;
+    unit.max_invocation_cost = 100000000;
+    unit.structural_byte_cost = 1;
+    for (auto &op : unit.opcode) op = {1, 1, 1};
+    for (const auto &script : {
+             push_root("ed 4e 4e 9e 03616263 b8 7a 88 ba 79 79 4e"),
+             push_root("ed 10" + std::string(32, '1') + "a0 a0 79 4e"),
+             cat(Hex("4e 61"), push_root("ed 63 60 64 4e")),
+             cat(Hex("00 62 4e 63"), push_root("ed 64 4e")),
+             cat(Hex("4f 69 79"), push_root("ed 6a 4e")),
+             cat(Hex("c9 69 79 4e 61"), push_root("ed 64 6a 4e")),
+             cat(Hex("4f 69 4f 69 79"), push_root("ed 6a 79 6a 4e")),
+         }) {
+        auto as_drop = script;
+        // The only ed byte outside the pushed root is STATEVERIFY itself.
+        for (size_t i = 0; i < as_drop.size(); ++i) {
+            if (as_drop[i] == 32) {
+                i += 32;
+            } else if (as_drop[i] == 0xed) {
+                as_drop[i] = 0x79;
+            } else if (as_drop[i] == 0x10) {
+                i += 16;
+            } else if (as_drop[i] == 0x03) {
+                i += 3;
+            }
+        }
+        CHECK(as_drop != script);
+        for (const VmCostProfile *cost : {&approved, static_cast<const VmCostProfile *>(&unit)})
+            CHECK(charge(script, {}, *cost) == charge(as_drop, {}, *cost));
+    }
+    // Run against a coin that holds the root: sizes are exact, so the static
+    // charge equals the metered work.
+    const TxProfile tx_profile{32, 32, 8, 8192, 16, 8192, 64};
+    ChainId chain{};
+    Transaction tx;
+    Input spend;
+    spend.flags = 1;
+    spend.prev_txid.fill(0x51);
+    spend.sequence = UINT32_MAX;
+    spend.witnesses = {BranchWitness{Hex("4e"), {}, {}}};
+    tx.inputs = {spend};
+    Output coin;
+    coin.value = 700;
+    coin.branches = {Hash{}};
+    coin.paths = {{0}};
+    coin.flags = 4;
+    std::copy(root.begin(), root.end(), coin.state_root.begin());
+    ResolvedCoins resolved{coin};
+    Output pay = coin;
+    pay.flags = 0;
+    pay.state_root = Hash{};
+    pay.branches[0].fill(0x46);
+    tx.outputs = {pay};
+    for (const auto &script : {
+             push_root("ed 4e"),
+             push_root("ed 4e 4e 9e 03616263 b8 79 79 4e"),
+             cat(Hex("4e 61"), push_root("ed 63 60 64 4e")),
+             cat(Hex("4f 69 79"), push_root("ed 6a 4e")),
+         }) {
+        tx.inputs[0].witnesses[0].script = script;
+        resolved[0]->branches[0] = BranchLeaf(script);
+        VmExecutionContext ctx{tx, tx_profile, chain, resolved, 0, 0,
+                               std::nullopt};
+        const auto run =
+            EvaluateVmCharged(script, {}, launch, unit, 1, 1, &ctx);
+        CHECK(run.invocation.status == VmStatus::Success && run.charged);
+        if (run.accounting_cost != run.invocation.executed_cost)
+            throw std::runtime_error(
+                "STATEVERIFY script " + std::to_string(script.size()) +
+                " bytes: static " + std::to_string(uint64_t(run.accounting_cost)) +
+                " metered " + std::to_string(uint64_t(run.invocation.executed_cost)));
+    }
+}
+
+#ifdef LOTUS_V2_VM_TEST_INSTRUMENTATION
+// The size pass's soundness obligation, checked step by step over random
+// scripts: on entry to every instruction that execution reaches, failing
+// ones included, the stacks have the heights the pass tracked and every item
+// is no larger than the bound the pass gave its slot, on the main and the
+// alternate stack alike. Where the pass is in its unknown state it claims
+// nothing and charges the maximum.
+void SizeBoundsHoldAtEveryStep() {
+    namespace gen = lotus::v2::test_scripts;
+    std::vector<uint16_t> assigned;
+    for (unsigned op = 0; op < 256; ++op)
+        if (op != VM_EXT2_PREFIX &&
+            ClassifyVmOpcode(uint8_t(op)) == VmOpcodeClass::Assigned)
+            assigned.push_back(uint16_t(op));
+    // The launch limits, and a small element limit at which bounds clamp.
+    const VmProfile launch{10000, 65535, 8192, 1000, 1000, 65536, 64, 1000000};
+    const VmProfile small{4096, 16, 512, 64, 16, 8192, 16, 1000000};
+    const VmCostProfile cost = ApprovedVmCostProfile(~VmCostUnits(0) >> 8);
+    const TxProfile tx_profile{32, 32, 8, 8192, 16, 8192, 64};
+    const ChainId chain{};
+    std::mt19937_64 rng(20261214);
+    const size_t kScripts = 40000;
+    size_t steps = 0, known_steps = 0, completed = 0;
+    std::set<uint8_t> known_ops;
+    for (size_t n = 0; n < kScripts; ++n) {
+        gen::Generator generator{rng, assigned, {}, {}, 0};
+        for (size_t k = 1 + generator.Pick(12); k > 0; --k) generator.Step(0);
+        const gen::Bytes script = gen::Assemble(generator.out);
+        std::vector<VmBytes> arguments;
+        for (size_t k = generator.Pick(3); k > 0; --k)
+            arguments.push_back(VmBytes(generator.Pick(2) ? 16 : 300, 1));
+        const VmProfile &profile = n % 3 == 2 ? small : launch;
+        if (script.size() > profile.max_script_bytes) continue;
+        // Input 0 spends a coin with state; input 1 mints.
+        Transaction tx;
+        tx.inputs.resize(2);
+        for (auto &input : tx.inputs) {
+            input.sequence = UINT32_MAX;
+            input.witnesses = {BranchWitness{script, {}, arguments}};
+        }
+        tx.inputs[0].flags = 1;
+        tx.inputs[0].prev_txid.fill(0x51);
+        tx.inputs[1].flags = 3;
+        tx.inputs[1].prev_txid = BranchLeaf(script);
+        Output coin;
+        coin.value = 100000;
+        coin.branches = {BranchLeaf(script), Hash{}};
+        coin.paths = {{0}, {0, 1}};
+        coin.flags = 4;
+        const auto root = gen::StateRoot();
+        std::copy(root.begin(), root.end(), coin.state_root.begin());
+        Output pay = coin;
+        pay.flags = 0;
+        pay.state_root = Hash{};
+        pay.branches[1].fill(0x46);
+        tx.outputs = {pay, coin};
+        const ResolvedCoins resolved{coin, std::nullopt};
+        for (size_t input = 0; input < 2; ++input) {
+            PositiveDelta delta{};
+            delta[0] = 1;
+            VmExecutionContext ctx{tx, tx_profile, chain, resolved, input, 0,
+                                   input == 1 ? std::optional(delta)
+                                              : std::nullopt};
+            VmSizeProbe probe;
+            SetVmSizeProbe(&probe);
+            const auto run = EvaluateVmCharged(script, arguments, profile,
+                                               cost, 2, 2, &ctx);
+            SetVmSizeProbe(nullptr);
+            completed += run.invocation.status == VmStatus::Success ||
+                         run.invocation.error == "unclean final stack";
+            for (const auto &seen : probe.actual) {
+                ++steps;
+                if (seen.index >= probe.bounds.size() ||
+                    !probe.bounds[seen.index])
+                    throw std::runtime_error("size pass never visited a step");
+                const auto &bound = *probe.bounds[seen.index];
+                if (!bound.known) continue;
+                ++known_steps;
+                known_ops.insert(uint8_t(seen.op));
+                std::string problem;
+                if (bound.main.size() != seen.main.size() ||
+                    bound.alt.size() != seen.alt.size())
+                    problem = "stack height differs";
+                for (size_t i = 0; problem.empty() && i < seen.main.size(); ++i)
+                    if (seen.main[i] > bound.main[i]) problem = "main item larger";
+                for (size_t i = 0; problem.empty() && i < seen.alt.size(); ++i)
+                    if (seen.alt[i] > bound.alt[i]) problem = "alt item larger";
+                if (!problem.empty()) {
+                    std::string hex;
+                    for (uint8_t b : script) {
+                        const char *digits = "0123456789abcdef";
+                        hex += digits[b >> 4];
+                        hex += digits[b & 15];
+                    }
+                    throw std::runtime_error(
+                        "size pass bound does not hold (" + problem + ")" +
+                        " at instruction " + std::to_string(seen.index) +
+                        " input " + std::to_string(input) + ": " + hex);
+                }
+            }
+        }
+    }
+    std::cout << "size bounds held at " << known_steps << " of " << steps
+              << " steps (" << completed << " runs completed)\n";
+    CHECK(known_steps > steps / 2);
+    CHECK(completed > kScripts / 4);
+    // Every assigned opcode was reached with a bound the pass claimed. The
+    // ELSE, ENDIF and ENDENUMERATE markers are not steps of their own.
+    for (uint16_t op : assigned)
+        if (op != 0x63 && op != 0x64 && op != 0x6a &&
+            !known_ops.count(uint8_t(op)))
+            throw std::runtime_error("opcode " + std::to_string(op) +
+                                     " never reached with a known bound");
+}
+#endif
 } // namespace
 int main() {
     FramingAndSuccess();
@@ -2788,10 +3012,12 @@ int main() {
     AuthenticatedPayment();
     ChecksigOperandCases();
     AuthenticatedFieldSizeHints();
+    StateVerifyCost();
     PreparedTransactionOwnership();
     PreparedTransactionMoveOwnership();
 #ifdef LOTUS_V2_VM_TEST_INSTRUMENTATION
     TypedCryptoFailures();
+    SizeBoundsHoldAtEveryStep();
 #endif
     std::cout << "Lotus V2 VM core vectors pass\n";
 }
