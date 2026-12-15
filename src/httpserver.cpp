@@ -629,6 +629,12 @@ static bool IsWebTransportInfoPath(std::string_view target) {
            target.substr(0, target.find('?')) == WT_INFO_PATH;
 }
 
+static bool IsPublicPoolPath(std::string_view target) {
+    const std::string_view path{target.substr(0, target.find('?'))};
+    return path == "/pool/stats" || path == "/pool/jobs" ||
+           path == "/pool/submit";
+}
+
 /** Check if a network address is allowed to access the HTTP server */
 static bool ClientAllowed(const CNetAddr &netaddr) {
     if (!netaddr.IsValid()) {
@@ -848,10 +854,12 @@ DispatchRequest(BeastRequest &&beast_req, const HTTPConnectionInfo &conn,
     };
     auto hreq{std::make_unique<HTTPRequest>(std::move(impl))};
 
-    if (conn.public_only && !IsWebTransportInfoPath(hreq->GetURI())) {
+    if (conn.public_only && !IsWebTransportInfoPath(hreq->GetURI()) &&
+        !(!conn.p2p_port && IsPublicPoolPath(hreq->GetURI()))) {
         // Public listeners serve only explicit public endpoints. WebSocket
-        // and Chronik are handled before dispatch; WT discovery uses a fixed
-        // handler on the bounded worker queue: never RPC, wallet or REST.
+        // and Chronik are handled before dispatch; WT discovery and native
+        // pool routes (/pool/*) use fixed handlers on the bounded worker
+        // queue: never RPC, wallet or REST.
         LogEvent(BCLog::HTTP, "http_public_request_rejected",
                  "Request for {http_path} on a public listener from {addr} rejected")
             .Field(BCLog::LogField::HttpPath,
