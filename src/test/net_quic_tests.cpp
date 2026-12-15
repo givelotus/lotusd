@@ -5,6 +5,7 @@
 // Built only with -DENABLE_WEBTRANSPORT=ON.
 
 #include <crypto/common.h>
+#include <httpserver.h>
 #include <net_quic/quic_certificate.h>
 #include <net_quic/quic_engine.h>
 #include <net_quic/udp_socket.h>
@@ -900,6 +901,39 @@ BOOST_AUTO_TEST_CASE(webtransport_session_establishment) {
     r = client->WebTransportProbeForTest(addr, probe, 10s);
     BOOST_REQUIRE(r);
     BOOST_CHECK_EQUAL(r->status, 400);
+}
+
+BOOST_AUTO_TEST_CASE(response_header_budget_stops_the_decoder) {
+    H3Options opts;
+    opts.server = false;
+    H3Session session{opts, nullptr};
+    BOOST_REQUIRE_EQUAL(session.OnBeginHeaders(0), 0);
+    const std::string value(H3MaxFieldSectionSize() - 33, 'v');
+    BOOST_CHECK_EQUAL(session.OnHeader(0, "x", value), 0);
+    BOOST_CHECK_EQUAL(session.OnHeader(0, "y", ""), NGHTTP3_ERR_CALLBACK_FAILURE);
+}
+
+BOOST_AUTO_TEST_CASE(webtransport_request_header_section_is_bounded) {
+    // HTTP/3 request headers have the bound HTTP/2's have, counted as RFC
+    // 9114 counts them (name + value + 32 bytes per field): past it the
+    // request is refused with 431 and nothing past it is kept.
+    auto options{ServerOptions()};
+    options.application = QuicApplication::WEBTRANSPORT;
+    options.wt_echo = true;
+    auto server{StartEngine(options)};
+    auto client{StartEngine(QuicEngineOptions{})};
+    const CService addr{server->BoundAddresses().at(0)};
+
+    WtProbeOptions probe;
+    probe.origin = "https://" + std::string(4000, 'a') + ".example";
+    auto r{client->WebTransportProbeForTest(addr, probe, 10s)};
+    BOOST_REQUIRE(r);
+    BOOST_CHECK_EQUAL(r->status, 200);
+
+    probe.origin = "https://" + std::string(DEFAULT_HTTP2_MAX_HEADER_LIST_SIZE, 'a') + ".example";
+    r = client->WebTransportProbeForTest(addr, probe, 10s);
+    BOOST_REQUIRE(r);
+    BOOST_CHECK_EQUAL(r->status, 431);
 }
 
 BOOST_AUTO_TEST_CASE(webtransport_token_and_no_acceptor) {
