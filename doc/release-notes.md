@@ -278,6 +278,10 @@ Lotus:
   no peer and no blocks, and `addnode=testnet.lotus.net:11605` was needed.
   A node that reaches itself at such a name (the seed itself) does not dial
   it again.
+- Mainnet names its seed: `mainnet.lotus.net`, a plain host name like
+  `testnet.lotus.net`, dialed as the node it names on mainnet's default
+  port. The genesis block's nonce and id are still unset, so the node
+  still refuses to start on mainnet.
 - The `rtt` object of `getblocktemplate` and `getrawunsolvedblock` is
   computed for the node's own clock (`gettime`'s `local`), the clock the
   real time target policy reads receive times from, instead of the
