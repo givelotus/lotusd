@@ -34,10 +34,12 @@ from test_framework.v7tx import regtest_native_address
 
 OP_TRUE = b"\x4e"
 # What each transaction here pays; the vault's script fixes it, so it is one
-# amount for all. The costliest, a spend of the vault, costs about 10,100
-# cost units (its script runs ENFORCEOUTPUT and the hashes of its state),
-# which at the quiet regtest relay rate of 14.8 atoms per cost unit is about
-# 150,000 atoms; this is twice that.
+# amount for all. A spend of the vault costs under 500 cost units: its script
+# is charged 77 (it runs STATEHASH twice, STATEVERIFY and ENFORCEOUTPUT), the
+# rest is its bytes. That is under 7,400 atoms at the quiet regtest relay
+# rate of 14.8 atoms per cost unit. Before the static charge followed
+# STATEVERIFY the script alone was charged 9,708 and the spend about 10,100;
+# this fee still covers that, so it is not what the test checks.
 FEE = 300_000
 
 # Opcodes (P03 registry).
@@ -390,7 +392,11 @@ class V2VmOpcodesTest(BitcoinTestFramework):
         tx = self.continuation(vault)
         result = self.node.testvmtransaction(tx)
         assert_equal(result["valid"], True)
-        assert result["invocations"][0]["accounting_cost"] > 0
+        # Sizes are exact all the way through STATEVERIFY: the static charge
+        # is the metered work.
+        invocation = result["invocations"][0]
+        assert_equal(invocation["accounting_cost"], 77)
+        assert_equal(invocation["executed_cost"], 77)
         next_txid = self.node.sendrawtransaction(tx)
         self.mine()
         assert_equal(self.node.gettxout(txid, 0), None)
