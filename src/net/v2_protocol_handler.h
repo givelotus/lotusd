@@ -41,6 +41,13 @@ struct TemplateLayer;
 
 namespace lotus::v2::net {
 
+/** Undo uses the parent tree, one step farther back than the block. */
+constexpr bool CanServeUndo(bool active, int tip, int height) {
+    return active && height > 0 && tip >= height &&
+           uint64_t(tip - height) < BLOCK_STATE_RETENTION;
+}
+
+
 /**
  * Scope tag for generalized Merklix set reconciliation.
  */
