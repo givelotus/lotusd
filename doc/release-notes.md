@@ -312,3 +312,9 @@ Lotus:
   group's, and are not returned when it disconnects. Before, each connection
   had its own, so reconnecting, or opening several connections, gave a peer
   128 more each time.
+- The scheme a request was made with (which the wallet web app checks for
+  its origin policy and to allow a login only over HTTPS or loopback)
+  follows `X-Forwarded-Proto` only from a trusted proxy that speaks the HTTP
+  itself, as the P2P WebSocket TLS check does, and honours a trusted
+  proxy's PROXY header TLS flag. Before, a client whose address a trusted
+  L4 proxy forwarded could claim https.
