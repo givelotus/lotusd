@@ -94,16 +94,16 @@ void Ext2Framing() {
           charged.invocation.status == VmStatus::AutomaticSuccess);
     CHECK(VmExt2(0x12) == 0xff12 && IsVmExt2(VmExt2(0)) && !IsVmExt2(0xff));
 }
-// The P03 registry (docs/lotus-v2/tools/opcodes.json) leaves exactly these
-// 29 single-byte OP_SUCCESS_N; check_opcode_coverage.py checks the registry
+// The P03 registry (docs/lotus/tools/opcodes.json) leaves exactly these
+// 27 single-byte OP_SUCCESS_N; check_opcode_coverage.py checks the registry
 // itself against vm_test/opcode_coverage.json. 0x6d is COND_BREAK, not one
 // of them.
 const std::vector<uint8_t> REGISTRY_SUCCESS_BYTES{
     0x5e, 0x5f, 0x67, 0x68, 0x6e, 0x6f, 0x82, 0x83, 0x84, 0x85,
-    0x86, 0x87, 0x95, 0x96, 0x97, 0xb5, 0xb6, 0xb7, 0xc5, 0xc6,
-    0xc7, 0xf7, 0xf8, 0xf9, 0xfa, 0xfb, 0xfc, 0xfd, 0xfe};
+    0x86, 0x87, 0x95, 0x96, 0x97, 0xb5, 0xb6, 0xb7, 0xc7, 0xf7,
+    0xf8, 0xf9, 0xfa, 0xfb, 0xfc, 0xfd, 0xfe};
 void RegistryAllocation() {
-    CHECK(REGISTRY_SUCCESS_BYTES.size() == 29);
+    CHECK(REGISTRY_SUCCESS_BYTES.size() == 27);
     for (unsigned b = 0; b < 255; ++b) { // ff: see Ext2Framing
         const bool success =
             std::find(REGISTRY_SUCCESS_BYTES.begin(),
@@ -1990,8 +1990,8 @@ void AuthenticatedPayment() {
                                 context, &good_batch)
               .status == VmStatus::Success);
     CHECK(good_batch.Size() == 1 && good_batch.VerifyAll());
-    // An empty signature is a script error (P01 has no empty-signature
-    // case), and a correctly sized failing signature pushes false.
+    // An empty signature and a correctly sized failing one both push false
+    // (P01): CHECKSIG NOT succeeds, CHECKSIGVERIFY fails.
     const auto original_script = witness.script;
     witness.script =
         Hex("20f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9bb9c");
@@ -1999,7 +1999,7 @@ void AuthenticatedPayment() {
     resolved[0]->branches[0] = BranchLeaf(witness.script);
     CHECK(EvaluateVmWithContext(witness.script, witness.arguments, PROFILE,
                                 context)
-              .error == "CHECKSIG wire encoding");
+              .status == VmStatus::Success);
     witness.arguments = wrong_args;
     CHECK(EvaluateVmWithContext(witness.script, witness.arguments, PROFILE,
                                 context)
@@ -2010,7 +2010,7 @@ void AuthenticatedPayment() {
     resolved[0]->branches[0] = BranchLeaf(witness.script);
     CHECK(EvaluateVmWithContext(witness.script, witness.arguments, PROFILE,
                                 context)
-              .error == "CHECKSIG wire encoding");
+              .error == "CHECKSIGVERIFY false");
     witness.script = original_script;
     witness.arguments = original_args;
     resolved[0]->branches[0] = BranchLeaf(witness.script);
@@ -2105,11 +2105,12 @@ void AuthenticatedPayment() {
               .status == VmStatus::Invalid);
 }
 // P01 "Exact CHECKSIG message" and validation.md "Signature-operand cases":
-// the signature operand is exactly 64 bytes, or 65 bytes ending in mode 01
-// or 02; every other length (including empty) and every other mode byte is a
-// script error. A correctly framed signature that does not verify pushes
-// false, and CHECKSIGVERIFY rejects that false. A batch collector must not
-// change what a script observes.
+// a signature verifies only if it is exactly 64 bytes, or 65 bytes ending in
+// mode 01 or 02, and passes BIP340. Every other operand (any other length,
+// the empty one included, or another mode byte) and every correctly framed
+// signature that fails is a signature that does not verify: CHECKSIG pushes
+// false and CHECKSIGVERIFY fails. A malformed key is a script error in both.
+// A batch collector must not change what a script observes.
 void ChecksigOperandCases() {
     const auto wire =
         Hex("07000000000000000000000001000100"
@@ -2158,39 +2159,29 @@ void ChecksigOperandCases() {
         if (last) out.back() = *last;
         return out;
     };
-    // Script errors: CHECKSIG NOT cannot turn them into success.
-    const std::vector<VmBytes> malformed{
+    // Signatures that do not verify, malformed or failing: CHECKSIG pushes
+    // false, so NOT makes the script succeed, with or without a batch.
+    std::vector<VmBytes> failing{
         VmBytes{},          sized(1, 0x11),     sized(63, 0x11),
         sized(66, 0x11),    sized(65, 0x11, 0), sized(65, 0x11, 3),
-        sized(65, 0x11, 0xff), sized(128, 0x11)};
-    for (const auto &signature : malformed) {
-        const auto result = run(checksig_not, signature);
-        CHECK(result.status == VmStatus::Invalid);
-        CHECK(result.error == "CHECKSIG wire encoding");
-        const auto verify = run(checksig_verify, signature);
-        CHECK(verify.status == VmStatus::Invalid);
-        CHECK(verify.error == "CHECKSIG wire encoding");
-    }
-    // A correctly sized signature that fails BIP340 (a wrong signature,
-    // r >= p, s >= n, all zero) pushes false; NOT makes the script succeed.
-    std::vector<VmBytes> failing{sized(64, 0x00), sized(64, 0xff),
-                                 sized(64, 0x11), sized(65, 0x11, 1),
-                                 sized(65, 0x11, 2), sized(65, 0xff, 1)};
+        sized(65, 0x11, 0xff), sized(128, 0x11),
+        sized(64, 0x00),    sized(64, 0xff),    sized(64, 0x11),
+        sized(65, 0x11, 1), sized(65, 0x11, 2), sized(65, 0xff, 1)};
     for (const auto &signature : failing) {
         const auto result = run(checksig_not, signature);
         CHECK(result.status == VmStatus::Success);
         BatchSigCollector batch;
         CHECK(run(checksig_not, signature, &batch).status ==
               VmStatus::Success);
-        CHECK(batch.VerifyAll());
+        CHECK(batch.Empty());
         const auto verify = run(checksig_verify, signature);
         CHECK(verify.status == VmStatus::Invalid);
         CHECK(verify.error == "CHECKSIGVERIFY false");
     }
     // An invalid key is a script error even with a well-framed signature.
     for (const auto &script : {bad_key_not, short_key_not}) {
-        CHECK(run(script, sized(64, 0x11)).error == "CHECKSIG wire encoding");
-        CHECK(run(script, VmBytes{}).error == "CHECKSIG wire encoding");
+        CHECK(run(script, sized(64, 0x11)).error == "CHECKSIG key encoding");
+        CHECK(run(script, VmBytes{}).error == "CHECKSIG key encoding");
     }
     // A valid signature on a CHECKSIG that is not the last instruction:
     // with and without a batch collector the script sees true.
@@ -2217,10 +2208,9 @@ void ChecksigOperandCases() {
     CHECK(run(gen_not_not, flipped, &flipped_batch).status ==
           VmStatus::Invalid);
 
-    // A 2-of-3 whose abstaining signer supplies 64 zero bytes: a correctly
-    // sized signature that fails, so its CHECKSIG pushes false (no NULLFAIL)
-    // and the two valid signatures satisfy the threshold. An empty operand
-    // in that slot is a script error.
+    // A 2-of-3 counted with CHECKSIG: a signer who does not sign may supply
+    // any operand, 64 zero bytes or the empty one; its CHECKSIG pushes false
+    // and the two valid signatures satisfy the threshold.
     //   <k1> CHECKSIG SWAP <k2> CHECKSIG ADD SWAP <k3> CHECKSIG ADD 2 NUMEQUAL
     const std::string k1 =
         "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
@@ -2239,7 +2229,7 @@ void ChecksigOperandCases() {
         CHECK(SignBip340Message(sk, message, 0, {}, sig, error));
         return sig;
     };
-    const VmBytes s1 = sign(1), s3 = sign(3), abstain(64, 0x00);
+    const VmBytes s1 = sign(1), s3 = sign(3), zero(64, 0x00);
     auto multisig = [&](const VmBytes &a, const VmBytes &b, const VmBytes &c,
                         BatchSigCollector *batch = nullptr) {
         // The first CHECKSIG takes the top argument: k1's signature.
@@ -2247,17 +2237,16 @@ void ChecksigOperandCases() {
         return EvaluateVmWithContext(witness.script, witness.arguments,
                                      PROFILE, context, batch);
     };
-    CHECK(multisig(s1, abstain, s3).status == VmStatus::Success);
+    CHECK(multisig(s1, zero, s3).status == VmStatus::Success);
     {
         BatchSigCollector multisig_batch;
-        CHECK(multisig(s1, abstain, s3, &multisig_batch).status ==
+        CHECK(multisig(s1, zero, s3, &multisig_batch).status ==
               VmStatus::Success);
         CHECK(multisig_batch.VerifyAll());
     }
-    CHECK(multisig(abstain, abstain, s3).status != VmStatus::Success);
-    const auto empty_slot = multisig(s1, VmBytes{}, s3);
-    CHECK(empty_slot.status == VmStatus::Invalid &&
-          empty_slot.error == "CHECKSIG wire encoding");
+    CHECK(multisig(zero, zero, s3).status != VmStatus::Success);
+    CHECK(multisig(s1, VmBytes{}, s3).status == VmStatus::Success);
+    CHECK(multisig(VmBytes{}, VmBytes{}, s3).status == VmStatus::Invalid);
 }
 void AuthenticatedFieldSizeHints() {
     const TxProfile tx_profile{32, 32, 8, 8192, 16, 8192, 64};
@@ -2597,16 +2586,17 @@ void TypedCryptoFailures() {
                      {signature, VmBytes(32), VmBytes(32), Number(2)}, PROFILE)
               .status == VmStatus::OperationalError);
     SetVmCryptoFault(VmCryptoFault::None);
-    // Under mandatory NULLFAIL, an empty signature pushes deterministic false
-    // (demonstrated by NOT), whereas a non-empty wrong P-256 signature
-    // immediately aborts with CHECKDATASIG NULLFAIL.
-    CHECK(EvaluateVm(Hex("bd9c"), {VmBytes{}, VmBytes(32), p256, Number(1)},
-                     PROFILE)
-              .status == VmStatus::Success);
-    const auto p256_nullfail = EvaluateVm(
-        Hex("bd9c"), {signature, VmBytes(32), p256, Number(1)}, PROFILE);
-    CHECK(p256_nullfail.status == VmStatus::Invalid &&
-          p256_nullfail.error == "CHECKDATASIG NULLFAIL");
+    // An empty signature and a wrong 64-byte one both push false
+    // (demonstrated by NOT); CHECKDATASIGVERIFY fails on either.
+    for (const auto &sig : {VmBytes{}, signature}) {
+        CHECK(EvaluateVm(Hex("bd9c"), {sig, VmBytes(32), p256, Number(1)},
+                         PROFILE)
+                  .status == VmStatus::Success);
+        const auto verify = EvaluateVm(
+            Hex("c64e"), {sig, VmBytes(32), p256, Number(1)}, PROFILE);
+        CHECK(verify.status == VmStatus::Invalid &&
+              verify.error == "CHECKDATASIGVERIFY false");
+    }
 }
 #endif
 // A compressed P-256 key whose x is no point's (x = 1: x^3 - 3x + b is not a
