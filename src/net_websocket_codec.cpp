@@ -181,6 +181,14 @@ void WebSocketCodec::EncodeClose(uint16_t code, std::vector<uint8_t> &out) {
     AppendFrame(OP_CLOSE, payload, out);
 }
 
+void WebSocketCodec::EncodePong(std::vector<uint8_t> &out) {
+    if (!PongOwed()) {
+        return;
+    }
+    m_pong_owed = false;
+    AppendFrame(OP_PONG, m_pong, out);
+}
+
 bool WebSocketCodec::HasCompleteFrame(Span<const uint8_t> in) {
     const auto h{ParseHeader(in)};
     return h && in.size() - h->header_size >= h->length;
@@ -269,7 +277,11 @@ WebSocketCodec::DecodeResult
 WebSocketCodec::Decode(Span<const uint8_t> in, std::vector<uint8_t> &plain,
                        std::vector<uint8_t> &reply) {
     DecodeResult result;
-    while (!m_peer_closed) {
+    const size_t plain_start{plain.size()};
+    // Stop once a message's worth is decoded. Small frames can each expand
+    // to a whole message, and the P2P layer can only push back on what it
+    // has been handed: the rest waits in `in` for the next call.
+    while (!m_peer_closed && plain.size() - plain_start < PlainMessageLimit()) {
         const Span<const uint8_t> rest{in.subspan(result.consumed)};
         const auto h{ParseHeader(rest)};
         if (!h) {
@@ -356,7 +368,8 @@ WebSocketCodec::Decode(Span<const uint8_t> in, std::vector<uint8_t> &plain,
                 result.error = "text frames are not P2P data";
                 return result;
             case OP_PING:
-                AppendFrame(OP_PONG, payload, reply);
+                m_pong = std::move(payload);
+                m_pong_owed = true;
                 break;
             case OP_PONG:
                 break;

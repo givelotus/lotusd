@@ -228,6 +228,35 @@ Lotus:
   worker is forgotten two minutes after it was last heard from, keeping its
   unpaid shares; at most 16,384 workers with ids of at most 128 bytes are
   kept, and a share never makes a worker. See doc/mining-pool.md.
+- A WebSocket peer's frames are decoded about one message at a time. Before,
+  one read decoded every frame it held, so a peer (even before the version
+  handshake) could pack thousands of small compressed frames, each expanding
+  to a whole message, into one packet and make the node allocate gigabytes.
+- A WebSocket peer that sends pings without reading our replies gets one
+  pong waiting to be sent, not one per ping: the answer to its latest ping
+  goes out once the previous pong has (RFC 6455 allows this). Before, each
+  ping queued a pong without limit.
+- A `getshorttx` request that names the same short id more than once is
+  answered with that transaction once. Before, one small request repeating
+  a short id could make the node serialize and queue the same transaction
+  thousands of times.
+- A `getshorttx` request for the live mempool is answered only under a
+  relay epoch, from the relay index, at the cost of the request. A request
+  without one is no longer answered from a copy of the whole mempool, which
+  any peer could make the node build, sort and hash for every message. This
+  node never sends such requests.
+- A peer has at most 128 `netsize` claims checked per tip; more are ignored,
+  without penalty, until the tip changes. Before, a peer could make keys and
+  send its claims for a block largest id first, so that each was checked
+  (four curve multiplications on the message handler) and passed on to
+  every peer.
+- Installing a fast-sync pivot, loading a UTXO snapshot (`loadtxoutset`) and
+  peeling a block back during fast sync took time growing with the square of
+  the number of coins: each coin added was compared with every coin already
+  held, about 77 seconds at 100,000 coins and hours at a million. Coins are
+  now found through an index, so the same work takes about 3 seconds at a
+  million coins, and a peel step about 10 seconds. The roots computed are
+  unchanged.
 - A fresh node syncs from its seed when the seed is the only node it can
   find. A seed name with no seeder records (as `testnet.lotus.net`) is now
   kept as the node's address and dialed as an ordinary outbound peer, which

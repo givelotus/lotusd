@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <cerrno>
 #include <cstring>
+#include <limits>
 #include <utility>
 
 #ifndef MSG_NOSIGNAL
@@ -105,7 +106,7 @@ void WebSocketSock::UpdateFlagsLocked() const {
         m_rx_offset < m_rx_plain.size() || m_layer->HasBuffered() ||
         WebSocketCodec::HasCompleteFrame(m_rx_wire) || m_eof || m_failed;
     const bool pending{CoalescedReadyLocked() || m_tx_offset < m_tx.size() ||
-                       m_layer->HasPendingWrite()};
+                       m_codec.PongOwed() || m_layer->HasPendingWrite()};
     // A read blocked on writability resumes from FlushPending().
     m_pending_events = (pending ? m_layer->WriteWaitsFor() : Event{0}) |
                        (m_read_waits_send ? Sock::SEND : Event{0});
@@ -227,23 +228,36 @@ void WebSocketSock::QueueLocked(Span<const uint8_t> bytes) const {
 
 bool WebSocketSock::FlushLocked() const {
     EncodeCoalescedLocked();
-    while (m_tx_offset < m_tx.size()) {
-        const ssize_t n{m_layer->Write(m_socket, m_tx.data() + m_tx_offset,
-                                       m_tx.size() - m_tx_offset)};
-        if (n <= 0) {
-            if (n < 0 && WouldBlock(errno)) {
-                break;
-            }
-            // After the peer's Close, failing to deliver our reply (it may
-            // already have gone) still ends the connection in an orderly way.
-            if (!m_codec.PeerClosed()) {
-                m_failed = true;
-            }
-            m_tx.clear();
-            m_tx_offset = 0;
-            return false;
+    for (;;) {
+        // One pong waits to be sent at a time: the owed one is queued once
+        // the previous one has been written.
+        if (m_codec.PongOwed() && m_tx_written >= m_pong_end) {
+            m_codec.EncodePong(m_tx);
+            m_pong_end = m_tx_written + (m_tx.size() - m_tx_offset);
         }
-        m_tx_offset += n;
+        while (m_tx_offset < m_tx.size()) {
+            const ssize_t n{m_layer->Write(m_socket, m_tx.data() + m_tx_offset,
+                                           m_tx.size() - m_tx_offset)};
+            if (n <= 0) {
+                if (n < 0 && WouldBlock(errno)) {
+                    break;
+                }
+                // After the peer's Close, failing to deliver our reply (it
+                // may already have gone) still ends the connection in an
+                // orderly way.
+                if (!m_codec.PeerClosed()) {
+                    m_failed = true;
+                }
+                m_tx.clear();
+                m_tx_offset = 0;
+                return false;
+            }
+            m_tx_offset += n;
+            m_tx_written += n;
+        }
+        if (m_tx_offset < m_tx.size() || !m_codec.PongOwed()) {
+            break;
+        }
     }
     if (m_tx_offset == m_tx.size() && m_layer->HasPendingWrite() &&
         !m_layer->FlushBuffered(m_socket)) {
@@ -312,16 +326,19 @@ ssize_t WebSocketSock::Send(const void *data, size_t len, int flags) const {
 }
 
 bool WebSocketSock::FillLocked() const {
-    // Read what the OS socket (or TLS layer) has, then decode.
+    // Read what the OS socket (or TLS layer) has, then decode. Decode()
+    // may leave complete frames behind; while a message's worth of wire
+    // bytes waits, read no more.
     uint8_t buf[64 * 1024];
     m_read_waits_send = false;
-    while (!m_eof) {
+    const uint64_t limit{m_codec.MaxWireMessageSize()};
+    // Room for a frame header past the largest message, unless unbounded
+    const uint64_t wire_limit{
+        limit > std::numeric_limits<uint64_t>::max() - 16 ? limit : limit + 16};
+    while (!m_eof && m_rx_wire.size() <= wire_limit) {
         const ssize_t n{m_layer->Read(m_socket, buf, sizeof(buf))};
         if (n > 0) {
             m_rx_wire.insert(m_rx_wire.end(), buf, buf + n);
-            if (m_rx_wire.size() > m_codec.MaxWireMessageSize() + 16) {
-                break; // Decode before reading more.
-            }
             continue;
         }
         if (n == 0) {
@@ -362,7 +379,7 @@ bool WebSocketSock::FillLocked() const {
     if (m_codec.PeerClosed()) {
         m_eof = true;
     }
-    if (!reply.empty()) {
+    if (!reply.empty() || m_codec.PongOwed()) {
         m_tx.insert(m_tx.end(), reply.begin(), reply.end());
         if (!FlushLocked() && !m_codec.PeerClosed()) {
             return false;
