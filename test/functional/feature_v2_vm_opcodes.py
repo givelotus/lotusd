@@ -202,14 +202,17 @@ def approved_opcode_costs():
             0xBF: (3, 0, 0, 0),  # NODEHASH
             0xC2: (4, 0, 1, 0),  # SIGHASH
             0xC3: (2, 11, 0, 0),  # STATEHASH
-            # One charge per signature check: a BIP340 check is 210.
+            # One charge per signature check: a BIP340 check is 210 in
+            # place and 150 in a batch.
             0xBB: (210, 0, 0, 0),  # CHECKSIG
-            0xBC: (210, 0, 0, 0),  # CHECKSIGVERIFY
-            # CHECKMULTISIG pays the same for each of its m signatures.
+            0xBC: (150, 0, 0, 0),  # CHECKSIGVERIFY
+            # CHECKMULTISIG(VERIFY) pays the same for each of its m signatures.
             0xC4: (210, 0, 0, 0),
-            # CHECKDATASIG is priced by its selector; the entry holds the
-            # costliest (Ed25519, 49,400).
+            0xC5: (150, 0, 0, 0),
+            # CHECKDATASIG(VERIFY) is priced by its selector; the entry holds
+            # the costliest (Ed25519, 49,400 in place, 32,000 in a batch).
             0xBD: (49400, 0, 0, 0),
+            0xC6: (32000, 0, 0, 0),
             # The two Merkle opcodes are priced by selector; the entries
             # hold the base charge of 3.
             0xC0: (3, 0, 0, 0),
