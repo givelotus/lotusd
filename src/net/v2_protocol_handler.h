@@ -404,6 +404,9 @@ public:
     void HandleShortTx(CNode &pfrom, DataStream &vRecv,
                        std::chrono::microseconds time_received)
         EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
+    //! Owe `replies` to the peer and send what its buffer takes now
+    void QueueShortTxReplies(CNode &pfrom, std::vector<ShortTxResponse> replies)
+        EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
 
     void HandleGetUtxoRoots(CNode &pfrom, DataStream &vRecv,
                             std::chrono::microseconds time_received)
@@ -599,6 +602,13 @@ public:
         EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
     bool IsSealedHeaderPeer(NodeId peer_id) const
         EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
+
+    /**
+     * Queue the getshorttx replies still owed to this peer, in order, while
+     * its send buffer has room. True if some are left: the peer's next
+     * message is read only once they are queued, as for getdata.
+     */
+    bool SendPendingShortTx(CNode &pfrom) EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
 
     /**
      * Clean up all per-peer state when a peer disconnects.
@@ -818,6 +828,11 @@ private:
     };
     std::map<PendingShortTxKey, PendingShortTxEntry>
         m_pending_shorttx_requests GUARDED_BY(m_mutex);
+
+    //! getshorttx replies not yet queued for each peer (its send buffer
+    //! filled): at most one request's, as its next message waits for them
+    std::unordered_map<NodeId, std::deque<ShortTxResponse>>
+        m_shorttx_replies GUARDED_BY(m_mutex);
 
     std::unordered_set<NodeId>
         m_high_bandwidth_shorttx_peers GUARDED_BY(m_mutex);
