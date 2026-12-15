@@ -51,7 +51,10 @@ class TaprootKeySpendTest(BitcoinTestFramework):
         self.extra_args = [['-whitelist=noban@127.0.0.1',
                             f'-numbersactivationtime={NUMBERS_ACTIVATION_TIME}',
                             f'-secondsamuelactivationtime={SECOND_SAMUEL_ACTIVATION_TIME}',
-                            f'-replayprotectionactivationtime={REPLAY_ACTIVATION_TIME}']]
+                            f'-replayprotectionactivationtime={REPLAY_ACTIVATION_TIME}',
+                            # The split marker rules (ADR 004, rule 1) ride
+                            # the 2nd Kings gate and are another test's scope.
+                            '-secondkingsactivationtime=9999999999']]
 
     def run_test(self):
         node = self.nodes[0]

@@ -27,6 +27,7 @@
 #include <consensus/amount.h>
 #include <consensus/consensus.h>
 #include <consensus/merkle.h>
+#include <consensus/split_marker.h>
 #include <consensus/tx_check.h>
 #include <consensus/tx_verify.h>
 #include <consensus/validation.h>
@@ -3829,6 +3830,13 @@ DisconnectResult ApplyBlockUndo(CBlockUndo &&blockUndo, const CBlock &block,
                 continue;
             }
 
+            // The split marker was never added by AddCoin (ADR 004, rule 1),
+            // so skip it here like an unspendable output rather than
+            // reporting the disconnect as unclean.
+            if (IsSplitMarkerOutput(tx.vout[o])) {
+                continue;
+            }
+
             COutPoint out(txid, o);
             Coin coin;
             bool is_spent = view.SpendCoin(out, &coin);
@@ -4145,6 +4153,13 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
                     if (tx.vout[o].scriptPubKey.IsUnspendable()) {
                         continue;
                     }
+                    // The split marker was never added by AddCoin
+                    // (ADR 004, rule 1): mirror the skip here so the
+                    // rollback does not try to spend a coin that is not
+                    // there.
+                    if (IsSplitMarkerOutput(tx.vout[o])) {
+                        continue;
+                    }
                     const bool ok = view.SpendCoin(COutPoint(txid, o));
                     Assume(ok);
                 }
@@ -4154,6 +4169,9 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
                 const TxId &txid = tx.GetId();
                 for (size_t o = 0; o < added_partial_out_count; ++o) {
                     if (tx.vout[o].scriptPubKey.IsUnspendable()) {
+                        continue;
+                    }
+                    if (IsSplitMarkerOutput(tx.vout[o])) {
                         continue;
                     }
                     const bool ok = view.SpendCoin(COutPoint(txid, o));

@@ -40,6 +40,12 @@ FIRST_CHRONICLES_ACTIVATION_TIME = 2110000000
 
 REPLAYPROTECTION_ACTIVATION_TIME = FIRST_CHRONICLES_ACTIVATION_TIME
 
+# The split marker (ADR 004, rule 1), appended by the post-2nd-Kings spend
+# at the end of the test.
+MARKER_SCRIPT_HEX = "76a9143cef0aa1e78a891f8aa34e08831605e085fbc67488ac"
+MARKER_SCRIPT = CScript(bytes.fromhex(MARKER_SCRIPT_HEX))
+MARKER_VALUE = -2
+
 # see consensus/addresses.h, use getaddressinfo to get the scriptPubKey
 GENESIS_SCRIPTS = [
     "a914b6c79031b71d86ab0d617e1e1e706ec4ee34b07f87",
@@ -586,11 +592,14 @@ class MinerFundActivationTest(BitcoinTestFramework):
             assert_equal(node.submitblock(ToHex(block)), None)
 
         # Check replay protection is not enabled yet (activates at First
-        # Chronicles)
+        # Chronicles). The 2nd Kings gate has activated, so this non-coinbase
+        # spend must carry the split marker (ADR 004, rule 1) before it is
+        # signed.
         tx = CTransaction()
         tx.vin = [CTxIn(COutPoint(int(cointxid, 16), 1))]
         tx.vout = [CTxOut(int(SUBSIDY * COIN) // 2 - 1000,
                           CScript.fromhex(key_script))]
+        tx.vout.append(CTxOut(MARKER_VALUE, MARKER_SCRIPT))
         raw_tx = node.signrawtransactionwithkey(tx.serialize().hex(), [key.key])
         node.sendrawtransaction(raw_tx['hex'])
 

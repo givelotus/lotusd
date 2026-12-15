@@ -13,6 +13,7 @@
 #include <script/script.h>
 #include <serialize.h>
 #include <span.h>
+#include <util/strencodings.h>
 
 #include <atomic>
 #include <concepts>
@@ -171,6 +172,41 @@ public:
 
     std::string ToString() const;
 };
+
+/**
+ * The shape of the split marker output (ADR 004, rule 1): the marker script
+ * carrying a value of -2 satoshis. The shape is defined here next to CTxOut,
+ * where it is needed by CTransaction::GetValueOut(), so the consensus rules
+ * in consensus/split_marker.h can use it without a dependency cycle; the
+ * rules themselves live there.
+ *
+ * The value is -2 and not -1 because CTxOut::SetNull() uses -1.
+ */
+
+/** The marker output value: -2 satoshis. */
+static constexpr Amount SPLIT_MARKER_VALUE = -2 * SATOSHI;
+
+/**
+ * The marker scriptPubKey: OP_DUP OP_HASH160 <payload> OP_EQUALVERIFY
+ * OP_CHECKSIG. The payload is HASH160 of the chain's split block marker
+ * string (ADR 004).
+ */
+inline const CScript &SplitMarkerScript() {
+    static const CScript marker =
+        CScript() << OP_DUP << OP_HASH160
+                  << ParseHex("3cef0aa1e78a891f8aa34e08831605e085fbc674")
+                  << OP_EQUALVERIFY << OP_CHECKSIG;
+    return marker;
+}
+
+inline bool IsSplitMarkerScript(const CScript &scriptPubKey) {
+    return scriptPubKey == SplitMarkerScript();
+}
+
+inline bool IsSplitMarkerOutput(const CTxOut &txout) {
+    return IsSplitMarkerScript(txout.scriptPubKey) &&
+           txout.nValue == SPLIT_MARKER_VALUE;
+}
 
 class CMutableTransaction;
 

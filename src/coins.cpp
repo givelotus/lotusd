@@ -5,6 +5,7 @@
 #include <coins.h>
 
 #include <consensus/consensus.h>
+#include <consensus/split_marker.h>
 #include <logging.h>
 #include <metrics/metrics.h>
 #include <random.h>
@@ -165,6 +166,12 @@ void CCoinsViewCache::AddCoin(const COutPoint &outpoint, Coin coin,
                               bool possible_overwrite) {
     assert(!coin.IsSpent());
     if (coin.GetTxOut().scriptPubKey.IsUnspendable()) {
+        return;
+    }
+    // The split marker (ADR 004, rule 1) is never a coin: it carries no
+    // value, so it is skipped here and never enters the UTXO set. The
+    // disconnect path mirrors this skip because the coin was never added.
+    if (IsSplitMarkerOutput(coin.GetTxOut())) {
         return;
     }
     CCoinsMap::iterator it;

@@ -232,7 +232,10 @@ class Bip341Sighash(BitcoinTestFramework):
                             '-acceptnonstdtxn=1',
                             '-allownonstdtxnconsensus=1',
                             f'-numbersactivationtime={NUMBERS_ACTIVATION_TIME}',
-                            f'-replayprotectionactivationtime={ACTIVATION_TIME}']]
+                            f'-replayprotectionactivationtime={ACTIVATION_TIME}',
+                            # The split marker rules (ADR 004, rule 1) ride
+                            # the 2nd Kings gate and are another test's scope.
+                            '-secondkingsactivationtime=9999999999']]
 
     BASE_TYPES = {
         SIGHASH_ALL: 'ALL',

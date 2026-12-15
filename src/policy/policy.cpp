@@ -8,6 +8,7 @@
 
 #include <coins.h>
 #include <common/system.h>
+#include <consensus/split_marker.h>
 #include <policy/policy.h>
 #include <script/interpreter.h>
 
@@ -110,7 +111,11 @@ bool IsStandardTx(const CTransaction &tx,
                    (!permit_bare_multisig)) {
             reason = "bare-multisig";
             return false;
-        } else if (IsDust(txout, dust_relay_fee)) {
+        } else if (!IsSplitMarkerOutput(txout) &&
+                   IsDust(txout, dust_relay_fee)) {
+            // The split marker (ADR 004, rule 1) is exempt from the dust
+            // test: its -2 value is dust even at the zero fee rate, and
+            // standardness is enforced on consensus.
             reason = "dust";
             return false;
         }

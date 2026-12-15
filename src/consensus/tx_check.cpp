@@ -5,6 +5,7 @@
 #include <coins.h>
 #include <consensus/amount.h>
 #include <consensus/consensus.h>
+#include <consensus/split_marker.h>
 #include <consensus/validation.h>
 #include <primitives/transaction.h>
 
@@ -30,8 +31,22 @@ static bool CheckTransactionCommon(const CTransaction &tx,
     }
 
     // Check for negative or overflow output values (see CVE-2010-5139)
+    //
+    // The split marker (ADR 004, rule 1) is the only output allowed to carry
+    // a negative value: the marker script with exactly -2 satoshis, excluded
+    // from the value sum. Its shape — the marker script appearing only as
+    // the last output — is enforced from the gate in
+    // ContextualCheckTransaction, so below the gate the template output is
+    // merely skipped here and every sum stays exact. Every other negative
+    // value is rejected at every height.
     Amount nValueOut = Amount::zero();
-    for (const auto &txout : tx.vout) {
+    for (size_t i = 0; i < tx.vout.size(); i++) {
+        const CTxOut &txout = tx.vout[i];
+
+        if (IsSplitMarkerOutput(txout)) {
+            continue;
+        }
+
         if (txout.nValue < Amount::zero()) {
             return state.Invalid(TxValidationResult::TX_CONSENSUS,
                                  "bad-txns-vout-negative");

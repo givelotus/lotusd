@@ -7,6 +7,7 @@
 #include <chainparams.h>
 #include <common/args.h>
 #include <consensus/activation.h>
+#include <consensus/split_marker.h>
 #include <key.h>
 #include <primitives/transaction.h>
 #include <script/interpreter.h>
@@ -211,6 +212,12 @@ struct ReplayProtectionSetup : public TestChain100Setup {
         CMutableTransaction tx;
         tx.vin.emplace_back(COutPoint(coinbase->GetId(), n));
         tx.vout.emplace_back(amount - 10000 * SATOSHI, coinbaseScript);
+        // From the 2nd Kings instant every non-coinbase transaction ends
+        // with the split marker (ADR 004, rule 1): append it so the
+        // post-gate spends below carry the shape real wallets produce.
+        // Below the gate a trailing marker is an ordinary compliant output
+        // and the pre-gate assertions are unchanged.
+        tx.vout.emplace_back(SPLIT_MARKER_VALUE, SplitMarkerScript());
 
         const SigHashType sigHashType = SigHashType().withForkId();
         uint32_t flags = SCRIPT_ENABLE_SIGHASH_FORKID;
