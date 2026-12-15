@@ -227,9 +227,12 @@ void MiningPoolManager::Reset() {
     }
     m_next_job_id = 1;
     m_next_nonce_prefix = 1;
-    for (auto &job : m_jobs) {
-        job = PoolJob{};
-    }
+    m_jobs.clear();
+    m_template_txs.clear();
+    m_share_hashes.clear();
+    m_job_bytes = 0;
+    m_last_job_time = 0;
+    m_tip = BlockHash();
     m_workers.clear();
     m_held.reset();
     m_unpaid = PoolUnpaidState{};
@@ -453,22 +456,98 @@ PoolWorker &MiningPoolManager::GetOrCreateWorkerLocked(
     if (it != m_workers.end()) {
         return it->second;
     }
+    if (key.size() > POOL_MAX_WORKER_ID_SIZE) {
+        throw std::runtime_error(strprintf(
+            "Worker id is longer than %u bytes", POOL_MAX_WORKER_ID_SIZE));
+    }
 
     PoolWorker worker;
     worker.worker_id = key;
+    worker.payout = ResolveWorkerPayoutLocked(
+        key, config, worker.is_newsletter_subscriber);
+    worker.share_target =
+        GetInitialShareTarget(config.GetChainParams().GetConsensus());
+    worker.last_seen_ms =
+        TicksSinceEpoch<std::chrono::milliseconds>(NodeClock::now());
     worker.nonce_prefix = (m_next_nonce_prefix & 0x00FFFFFFU);
     if (worker.nonce_prefix == 0) {
         m_next_nonce_prefix = 1;
         worker.nonce_prefix = 1;
     }
     ++m_next_nonce_prefix;
-    worker.payout = ResolveWorkerPayoutLocked(
-        key, config, worker.is_newsletter_subscriber);
-    worker.share_target =
-        GetInitialShareTarget(config.GetChainParams().GetConsensus());
+
+    // A worker id costs nothing to make up: past the cap, the worker heard
+    // from least recently is forgotten (its unpaid shares are not).
+    if (m_workers.size() >= POOL_MAX_WORKERS) {
+        auto oldest = std::min_element(
+            m_workers.begin(), m_workers.end(), [](const auto &a, const auto &b) {
+                return a.second.last_seen_ms < b.second.last_seen_ms;
+            });
+        for (const uint64_t id : std::exchange(oldest->second.jobs, {})) {
+            if (const auto job = m_jobs.find(id); job != m_jobs.end()) {
+                EraseJobLocked(job);
+            }
+        }
+        m_workers.erase(oldest);
+    }
 
     auto [inserted_it, _] = m_workers.emplace(key, std::move(worker));
     return inserted_it->second;
+}
+
+void MiningPoolManager::EraseJobLocked(
+    std::map<uint64_t, PoolJob>::iterator it) {
+    const PoolJob &job = it->second;
+    if (const auto worker = m_workers.find(job.worker_key);
+        worker != m_workers.end()) {
+        std::erase(worker->second.jobs, job.job_id);
+    }
+    if (const auto tmpl = m_template_txs.find(job.subtree_a_root);
+        tmpl != m_template_txs.end() && --tmpl->second.jobs == 0) {
+        m_job_bytes -= tmpl->second.txs->size() * sizeof(CTransactionRef);
+        m_template_txs.erase(tmpl);
+    }
+    m_job_bytes -= job.bytes;
+    m_jobs.erase(it);
+}
+
+void MiningPoolManager::ForgetLocked(int64_t now_ms) {
+    // Jobs are kept in the order they were handed out.
+    while (!m_jobs.empty() &&
+           now_ms - m_jobs.begin()->second.issued_ms > POOL_RECENT_MS) {
+        EraseJobLocked(m_jobs.begin());
+    }
+    for (auto it = m_workers.begin(); it != m_workers.end();) {
+        if (IsRecent(it->second, now_ms)) {
+            ++it;
+            continue;
+        }
+        for (const uint64_t id : std::exchange(it->second.jobs, {})) {
+            if (const auto job = m_jobs.find(id); job != m_jobs.end()) {
+                EraseJobLocked(job);
+            }
+        }
+        it = m_workers.erase(it);
+    }
+    // A share's time is at least its job's, and jobs' times never go back:
+    // a share older than the oldest kept job's time no job can take again.
+    static constexpr size_t SHARE_HASH_BYTES =
+        sizeof(std::pair<uint64_t, BlockHash>) + 4 * sizeof(void *);
+    while (true) {
+        const uint64_t oldest =
+            m_jobs.empty() ? m_last_job_time
+                           : m_jobs.begin()->second.header_134.GetBlockTime();
+        while (!m_share_hashes.empty() &&
+               m_share_hashes.begin()->first < oldest) {
+            m_share_hashes.erase(m_share_hashes.begin());
+        }
+        if (m_jobs.empty() ||
+            m_job_bytes + m_share_hashes.size() * SHARE_HASH_BYTES <=
+                POOL_MAX_JOB_BYTES) {
+            return;
+        }
+        EraseJobLocked(m_jobs.begin());
+    }
 }
 
 void MiningPoolManager::UpdateVarDiffLocked(PoolWorker &worker, int64_t now_ms,
@@ -712,8 +791,7 @@ UniValue MiningPoolManager::GetMiningJobJSON(const Config &config,
 
     const int64_t adjustedTime =
         TicksSinceEpoch<std::chrono::seconds>(GetAdjustedTime());
-    const int64_t curtime =
-        std::max<int64_t>(tmpl.min_time, adjustedTime);
+    int64_t curtime = std::max<int64_t>(tmpl.min_time, adjustedTime);
     const uint32_t nBits = tmpl.nBits;
 
     // The job's payments are worked out from the unpaid shares as the chain
@@ -725,7 +803,12 @@ UniValue MiningPoolManager::GetMiningJobJSON(const Config &config,
 
     std::lock_guard<std::mutex> lock(m_mutex);
     const CTxOut fallback = GetFallbackPayoutLocked();
+    const int64_t now_ms =
+        TicksSinceEpoch<std::chrono::milliseconds>(NodeClock::now());
+    ForgetLocked(now_ms);
+    m_tip = tmpl.prev_block_hash;
     PoolWorker &worker = GetOrCreateWorkerLocked(worker_id, config);
+    worker.last_seen_ms = now_ms;
 
     const Amount blockReward = tmpl.block_reward;
 
@@ -817,6 +900,11 @@ UniValue MiningPoolManager::GetMiningJobJSON(const Config &config,
     const uint64_t blocksize = lotus::v2::HEADER_SIZE + BLOCK_TX_COUNT_SIZE +
                                BlockFramedTxSize(coinbaseSize) + non_cb_size;
 
+    // A job's time is never before the last job's: share hashes are
+    // forgotten by time (ForgetLocked).
+    curtime = std::max<int64_t>(curtime, m_last_job_time);
+    m_last_job_time = curtime;
+
     CBlockHeader candidate_header;
     candidate_header.hashPrevBlock = tmpl.prev_block_hash;
     candidate_header.nBits = nBits;
@@ -842,13 +930,27 @@ UniValue MiningPoolManager::GetMiningJobJSON(const Config &config,
     std::memcpy(body_hash_u256.begin(), body_hash_bytes.data(), 32);
 
     const uint64_t job_id = m_next_job_id++;
-    PoolJob &job_slot = m_jobs[job_id % POOL_JOB_RING_SIZE];
-    job_slot = PoolJob{};
+    PoolJob &job_slot = m_jobs[job_id];
     job_slot.job_id = job_id;
     job_slot.template_id = tmpl.template_id;
+    job_slot.worker_key = worker.worker_id;
+    // Never harder than the network target: a hash that is a block is
+    // always a share.
+    job_slot.share_target =
+        UintToArith256(worker.share_target) < UintToArith256(network_target)
+            ? network_target
+            : worker.share_target;
+    job_slot.issued_ms = now_ms;
     job_slot.header_134 = candidate_header;
     job_slot.coinbase_tx = coinbaseRef;
-    job_slot.template_txs = tmpl.non_coinbase_txs;
+    auto &template_txs = m_template_txs[tmpl.subtree_a_root];
+    if (!template_txs.txs) {
+        template_txs.txs = std::make_shared<const std::vector<CTransactionRef>>(
+            tmpl.non_coinbase_txs);
+        m_job_bytes += template_txs.txs->size() * sizeof(CTransactionRef);
+    }
+    ++template_txs.jobs;
+    job_slot.template_txs = template_txs.txs;
     job_slot.subtree_a_root = tmpl.subtree_a_root;
     job_slot.body_hash = body_hash_bytes;
     job_slot.parent_id = tmpl.prev_block_hash;
@@ -863,12 +965,27 @@ UniValue MiningPoolManager::GetMiningJobJSON(const Config &config,
     job_slot.worker_reward = workerReward;
     job_slot.work = std::move(work);
     job_slot.block_sealed = false;
+    job_slot.bytes = sizeof(PoolJob) + 4 * sizeof(void *) + coinbaseSize +
+                     job_slot.work.size() * sizeof(PoolWork) +
+                     job_slot.worker_key.size();
+    m_job_bytes += job_slot.bytes;
+    worker.jobs.push_back(job_id);
 
     if (out_job) {
         *out_job = job_slot;
     }
     if (out_worker) {
         *out_worker = worker;
+    }
+    // Only a worker's newest jobs are kept, so that however many workers
+    // there are, each keeps the jobs it was handed moments ago.
+    while (worker.jobs.size() > POOL_WORKER_JOBS) {
+        const auto oldest = m_jobs.find(worker.jobs.front());
+        if (oldest == m_jobs.end()) {
+            worker.jobs.pop_front();
+        } else {
+            EraseJobLocked(oldest);
+        }
     }
 
     DataStream ss_header{};
@@ -900,9 +1017,9 @@ UniValue MiningPoolManager::GetMiningJobJSON(const Config &config,
     result.pushKV("nonce_prefix", static_cast<uint64_t>(worker.nonce_prefix));
     result.pushKV("nonce_prefix_hex",
                   strprintf("%06x", worker.nonce_prefix));
-    result.pushKV("share_target", TargetHex(worker.share_target));
+    result.pushKV("share_target", TargetHex(job_slot.share_target));
     result.pushKV("network_target", TargetHex(network_target));
-    result.pushKV("target", TargetHex(worker.share_target));
+    result.pushKV("target", TargetHex(job_slot.share_target));
     result.pushKV("coinbase_tx_hex", EncodeHexTx(*coinbaseRef));
     result.pushKV("coinbase_outputs", std::move(coinbase_outputs));
     result.pushKV("operator_fee_bps", job_slot.operator_fee_bps);
@@ -924,86 +1041,82 @@ ShareSubmissionResult MiningPoolManager::SubmitShare(
     ShareSubmissionResult result;
     const Consensus::Params &consensusParams =
         config.GetChainParams().GetConsensus();
-
     {
         std::lock_guard<std::mutex> lock(m_mutex);
-        PoolWorker &worker = GetOrCreateWorkerLocked(worker_id, config);
-        result.share_target = worker.share_target;
-
-        if (job_id == 0) {
-            ++worker.rejected_shares;
+        const int64_t now_ms =
+            TicksSinceEpoch<std::chrono::milliseconds>(NodeClock::now());
+        ForgetLocked(now_ms);
+        const std::string key = worker_id.empty() ? "default" : worker_id;
+        const auto worker_it = m_workers.find(key);
+        const auto reject = [&](const char *reason) {
             ++m_total_rejected_shares;
             result.accepted = false;
-            result.reason = "job-not-found";
-            result.accepted_shares = worker.accepted_shares;
-            result.rejected_shares = worker.rejected_shares;
+            result.reason = reason;
+            if (worker_it != m_workers.end()) {
+                PoolWorker &worker = worker_it->second;
+                ++worker.rejected_shares;
+                result.share_target = worker.share_target;
+                result.accepted_shares = worker.accepted_shares;
+                result.rejected_shares = worker.rejected_shares;
+            } else {
+                result.share_target = m_initial_share_target;
+            }
             return result;
-        }
+        };
 
-        PoolJob &job = m_jobs[job_id % POOL_JOB_RING_SIZE];
-        if (job.job_id != job_id) {
-            ++worker.rejected_shares;
-            ++m_total_rejected_shares;
-            result.accepted = false;
-            result.reason = "job-not-found";
-            result.accepted_shares = worker.accepted_shares;
-            result.rejected_shares = worker.rejected_shares;
-            return result;
+        // A share is for a kept job of the worker that sends it, on the tip
+        // the pool last saw. A worker that is not kept has no job: nothing
+        // is made for it here.
+        const auto job_it = m_jobs.find(job_id);
+        if (job_it == m_jobs.end() || worker_it == m_workers.end() ||
+            job_it->second.worker_key != key ||
+            job_it->second.parent_id != m_tip) {
+            return reject("job-not-found");
         }
-
-        // Reject duplicate nonces on the same job
-        if (job.submitted_nonces.count(nNonce) > 0) {
-            ++worker.rejected_shares;
-            ++m_total_rejected_shares;
-            result.accepted = false;
-            result.reason = "duplicate-share";
-            result.accepted_shares = worker.accepted_shares;
-            result.rejected_shares = worker.rejected_shares;
-            return result;
-        }
+        PoolJob &job = job_it->second;
+        PoolWorker &worker = worker_it->second;
+        worker.last_seen_ms = now_ms;
 
         // Validate 24-bit nonce prefix (accept worker's assigned prefix or unprefixed 0)
         const uint32_t upper24 =
             static_cast<uint32_t>((nNonce >> 40) & 0x00FFFFFFULL);
         if (upper24 != 0 && upper24 != worker.nonce_prefix) {
-            ++worker.rejected_shares;
-            ++m_total_rejected_shares;
-            result.accepted = false;
-            result.reason = "nonce-prefix-mismatch";
-            result.accepted_shares = worker.accepted_shares;
-            result.rejected_shares = worker.rejected_shares;
-            return result;
+            return reject("nonce-prefix-mismatch");
         }
 
+        // The time may roll forward from the job's, a little. It is never
+        // before it, which is never before the parent's median time past.
         CBlockHeader header = job.header_134;
-        if (nTime.has_value()) {
-            header.SetBlockTime(*nTime);
+        const uint64_t job_time = header.GetBlockTime();
+        const uint64_t time = nTime.value_or(job_time);
+        if (time < job_time || time > job_time + POOL_TIME_ROLL_SEC) {
+            return reject("time-out-of-range");
         }
+        header.SetBlockTime(time);
         header.nNonce = nNonce;
 
         const BlockHash pow_hash = header.GetHash();
         result.share_hash = pow_hash;
 
+        // Judged against the target of the job it was found on: the
+        // worker's target may have moved since.
         lotus::v2::Hash pow_bytes{};
         std::memcpy(pow_bytes.data(), pow_hash.begin(), 32);
         lotus::v2::Hash share_target_bytes{};
-        std::memcpy(share_target_bytes.data(), worker.share_target.begin(), 32);
-
+        std::memcpy(share_target_bytes.data(), job.share_target.begin(), 32);
         if (!lotus::v2::MeetsTarget(pow_bytes, share_target_bytes)) {
-            ++worker.rejected_shares;
-            ++m_total_rejected_shares;
-            result.accepted = false;
-            result.reason = "high-hash";
-            result.accepted_shares = worker.accepted_shares;
-            result.rejected_shares = worker.rejected_shares;
-            return result;
+            return reject("high-hash");
         }
 
-        // Valid share! Record nonce and update unpaid shares + vardiff + newsletter credits
-        job.submitted_nonces.insert(nNonce);
+        // A hash is credited once, whichever job or worker sends it: jobs
+        // built from the same template and unpaid shares have the same
+        // header, so the same nonce and time are the same work.
+        if (!m_share_hashes.emplace(time, pow_hash).second) {
+            return reject("duplicate-share");
+        }
 
         const uint64_t share_weight =
-            ShareWeight(worker.share_target, consensusParams.powLimit);
+            ShareWeight(job.share_target, consensusParams.powLimit);
         const double share_diff = double(share_weight) / POOL_SHARE_WEIGHT_UNIT;
 
         // The share is unpaid work of its payee until a block pays for it.
@@ -1025,8 +1138,6 @@ ShareSubmissionResult MiningPoolManager::SubmitShare(
             worker.newsletter_credits_usd_cents += 25.0 * share_diff;
         }
 
-        const int64_t now_ms =
-            TicksSinceEpoch<std::chrono::milliseconds>(NodeClock::now());
         UpdateVarDiffLocked(worker, now_ms, consensusParams);
         if (now_ms - m_unpaid_saved_ms >= POOL_UNPAID_SAVE_INTERVAL_MS) {
             SaveUnpaidLocked();
@@ -1050,11 +1161,11 @@ ShareSubmissionResult MiningPoolManager::SubmitShare(
             CheckProofOfWork(pow_hash, header.nBits, consensusParams)) {
             HeldBlock found;
             found.block = std::make_shared<CBlock>(header);
-            found.block->vtx.reserve(1 + job.template_txs.size());
+            found.block->vtx.reserve(1 + job.template_txs->size());
             found.block->vtx.push_back(job.coinbase_tx);
             found.block->vtx.insert(found.block->vtx.end(),
-                                    job.template_txs.begin(),
-                                    job.template_txs.end());
+                                    job.template_txs->begin(),
+                                    job.template_txs->end());
             found.block->m_checked_merkle_root = true;
             found.hash = pow_hash;
             found.work = job.work;
@@ -1092,6 +1203,19 @@ void MiningPoolManager::ReleaseHeldBlock(::node::NodeContext &node) {
     } catch (const std::runtime_error &) {
         // The pool is stopping.
         return;
+    }
+    BlockHash tip;
+    if (node.chainman) {
+        LOCK(cs_main);
+        if (const CBlockIndex *index = node.chainman->ActiveTip()) {
+            tip = index->GetBlockHash();
+        }
+    }
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_tip = tip;
+        ForgetLocked(
+            TicksSinceEpoch<std::chrono::milliseconds>(NodeClock::now()));
     }
     ReleaseHeld(node, /*sync_queue=*/false);
 }
@@ -1154,9 +1278,9 @@ MiningPoolManager::ReleaseHeld(::node::NodeContext &node, bool sync_queue) {
             // Saved before the block is: the pool then knows the block
             // as its own whenever the chain has it.
             std::lock_guard<std::mutex> lock(m_mutex);
-            PoolJob &job = m_jobs[held.job_id % POOL_JOB_RING_SIZE];
-            if (job.job_id == held.job_id) {
-                job.block_sealed = true;
+            if (const auto job = m_jobs.find(held.job_id);
+                job != m_jobs.end()) {
+                job->second.block_sealed = true;
             }
             m_unpaid.pending.push_back({held.hash,
                                         int32_t(held.block->nHeight),
@@ -1199,6 +1323,7 @@ MiningPoolManager::ReleaseHeld(::node::NodeContext &node, bool sync_queue) {
             std::lock_guard<std::mutex> lock(m_mutex);
             m_releasing = false;
             if (joined) {
+                m_tip = held.hash;
                 ++m_blocks_found;
                 auto it = m_workers.find(held.worker_key);
                 if (it != m_workers.end()) {
@@ -1218,13 +1343,23 @@ MiningPoolManager::ReleaseHeld(::node::NodeContext &node, bool sync_queue) {
     }
 }
 
+std::pair<uint64_t, double> MiningPoolManager::RecentWorkersLocked() const {
+    const int64_t now_ms =
+        TicksSinceEpoch<std::chrono::milliseconds>(NodeClock::now());
+    uint64_t workers = 0;
+    double hashrate = 0.0;
+    for (const auto &[_, worker] : m_workers) {
+        if (IsRecent(worker, now_ms)) {
+            ++workers;
+            hashrate += EstimateWorkerHashrateLocked(worker);
+        }
+    }
+    return {workers, hashrate};
+}
+
 UniValue MiningPoolManager::GetPoolInfoJSON() const {
     std::lock_guard<std::mutex> lock(m_mutex);
-
-    double pool_hashrate = 0.0;
-    for (const auto &[_, worker] : m_workers) {
-        pool_hashrate += EstimateWorkerHashrateLocked(worker);
-    }
+    const auto [active_workers, pool_hashrate] = RecentWorkersLocked();
 
     UniValue obj(UniValue::VOBJ);
     obj.pushKV("enabled", m_configured && m_enabled && !m_stopping);
@@ -1234,7 +1369,7 @@ UniValue MiningPoolManager::GetPoolInfoJSON() const {
     obj.pushKV("operator_fee_bps", m_operator_fee_bps);
     obj.pushKV("operator_address", m_operator_fee_bps ? m_fee_address : "");
     obj.pushKV("active_operations", static_cast<uint64_t>(m_active_operations));
-    obj.pushKV("active_workers", static_cast<uint64_t>(m_workers.size()));
+    obj.pushKV("active_workers", active_workers);
     obj.pushKV("pool_hashrate", pool_hashrate);
     obj.pushKV("blocks_found", m_blocks_found);
     // A block found too soon for the real time target, waiting for it.
@@ -1254,11 +1389,7 @@ UniValue MiningPoolManager::GetPoolInfoJSON() const {
 UniValue MiningPoolManager::GetWorkerStatsJSON(
     const std::string &worker_id) const {
     std::lock_guard<std::mutex> lock(m_mutex);
-
-    double pool_hashrate = 0.0;
-    for (const auto &[_, w] : m_workers) {
-        pool_hashrate += EstimateWorkerHashrateLocked(w);
-    }
+    const auto [active_workers, pool_hashrate] = RecentWorkersLocked();
 
     // The payee's unpaid work, whether a block found now would pay it, and
     // how much: the payout rule on the unpaid shares as they are, on the
@@ -1289,7 +1420,7 @@ UniValue MiningPoolManager::GetWorkerStatsJSON(
     };
 
     UniValue obj(UniValue::VOBJ);
-    obj.pushKV("active_workers", static_cast<uint64_t>(m_workers.size()));
+    obj.pushKV("active_workers", active_workers);
     obj.pushKV("pool_hashrate", pool_hashrate);
     obj.pushKV("blocks_found", m_blocks_found);
     obj.pushKV("unpaid_recipients", uint64_t(m_unpaid.unpaid.work.size()));
