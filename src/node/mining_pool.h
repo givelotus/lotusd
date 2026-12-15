@@ -31,6 +31,7 @@
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -224,6 +225,7 @@ public:
 class MiningPoolManager {
 public:
     MiningPoolManager();
+    ~MiningPoolManager();
 
     /** Exact floor commission; rejects negative amounts or bps above 10000. */
     static Amount OperatorCommission(Amount miner_slice, uint16_t bps);
@@ -293,6 +295,14 @@ public:
      */
     void ReleaseHeldBlock(::node::NodeContext &node);
 
+    /**
+     * Run ReleaseHeldBlock once a second, on a thread of the pool's own,
+     * until the pool is interrupted. Submitting a block can wait for the
+     * validation queue, which only the scheduler's thread serves, so that
+     * thread never submits one.
+     */
+    void StartReleasing(::node::NodeContext &node);
+
     /** Return overall pool statistics as a UniValue JSON object. */
     UniValue GetPoolInfoJSON();
 
@@ -354,6 +364,9 @@ private:
     std::mutex m_unpaid_sync_mutex;
     mutable std::mutex m_mutex;
     std::condition_variable m_drained;
+    //! Runs ReleaseHeldBlock each second (StartReleasing); woken to stop.
+    std::thread m_releaser;
+    std::condition_variable m_release_wake;
     size_t m_active_operations{0};
     bool m_stopping{false};
     uint256 m_initial_share_target;
@@ -423,7 +436,7 @@ private:
      * What ReleaseHeldBlock does, for a caller that is already an
      * Operation.
      * @param sync_queue wait for the validation queue after a block is
-     *        submitted; never from the scheduler's thread, which serves it
+     *        submitted, for a caller that answers with the block
      * @param releasing the caller has already set m_releasing, under the
      *        lock in which it held a block, and so releases it itself
      * @return the block submitted that is now on the active chain
