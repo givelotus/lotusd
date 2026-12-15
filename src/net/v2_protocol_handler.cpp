@@ -12,6 +12,7 @@
 #include <logging.h>
 #include <lotus_v2/fast_sync_serve.h>
 #include <lotus_v2/tagged_hash.h>
+#include <lotus_v2/utxo_tree_store.h>
 #include <net_processing.h>
 #include <netmessagemaker.h>
 #include <node/metrics.h>
@@ -2509,6 +2510,17 @@ FastSyncSwarmStatus V2PeerProtocolHandler::GetFastSyncSwarmStatus() const {
     return status;
 }
 
+void StopServingOnTreeStoreFailure(kernel::Notifications &notifications,
+                                   const V2StateCacheError &failure,
+                                   const char *request) {
+    if (dynamic_cast<const lotus::v2::UtxoTreeStaleReadError *>(&failure)) {
+        LogDebug(BCLog::NET, "%s not answered: %s\n", request,
+                 failure.what());
+        return;
+    }
+    StopOnTreeStoreFailure(notifications, failure);
+}
+
 void V2PeerProtocolHandler::HandleGetUtxoRoots(
     CNode &pfrom, DataStream &vRecv,
     std::chrono::microseconds time_received) try {
@@ -2598,9 +2610,8 @@ void V2PeerProtocolHandler::HandleGetUtxoRoots(
     m_connman.PushMessage(&pfrom,
                           NetMsg::Make(NetMsgType::UTXOROOTS, Span{payload}));
 } catch (const V2StateCacheError &failure) {
-    // This node could not read the state it was asked for. The request
-    // goes unanswered; the peer did nothing wrong.
-    LogError("%s: %s\n", __func__, failure.what());
+    StopServingOnTreeStoreFailure(m_chainman.GetNotifications(), failure,
+                                  "getutxoroots");
 }
 
 void V2PeerProtocolHandler::HandleUtxoRoots(
@@ -2772,9 +2783,8 @@ void V2PeerProtocolHandler::HandleGetUtxoShard(
     m_connman.PushMessage(&pfrom,
                           NetMsg::Make(NetMsgType::UTXOSHARD, Span{payload}));
 } catch (const V2StateCacheError &failure) {
-    // This node could not read the state it was asked for. The request
-    // goes unanswered; the peer did nothing wrong.
-    LogError("%s: %s\n", __func__, failure.what());
+    StopServingOnTreeStoreFailure(m_chainman.GetNotifications(), failure,
+                                  "getutxoshard");
 }
 
 void V2PeerProtocolHandler::HandleUtxoShard(
@@ -3041,9 +3051,8 @@ void V2PeerProtocolHandler::HandleGetBlockUndo(
     m_connman.PushMessage(&pfrom,
                           NetMsg::Make(NetMsgType::BLOCKUNDO, Span{payload}));
 } catch (const V2StateCacheError &failure) {
-    // This node could not read the state it was asked for. The request
-    // goes unanswered; the peer did nothing wrong.
-    LogError("%s: %s\n", __func__, failure.what());
+    StopServingOnTreeStoreFailure(m_chainman.GetNotifications(), failure,
+                                  "getblockundo");
 }
 
 void V2PeerProtocolHandler::HandleBlockUndo(
