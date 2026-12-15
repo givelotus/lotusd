@@ -7,6 +7,7 @@
 #include <net_quic/webtransport_wire.h>
 
 #include <crypto/sha256.h>
+#include <httpserver.h>
 #include <logging.h>
 #include <random.h>
 #include <tinyformat.h>
@@ -165,6 +166,9 @@ bool H3Session::InitH3(QuicConnection &conn) {
     cb.recv_settings2 = CbRecvSettings;
     nghttp3_settings settings;
     nghttp3_settings_default(&settings);
+    // Advertised only: nghttp3 enforces no bound on what it receives, so
+    // OnHeader does.
+    settings.max_field_section_size = H3MaxFieldSectionSize();
     settings.qpack_max_dtable_capacity = 4096;
     settings.qpack_blocked_streams = 100;
     settings.enable_connect_protocol = m_opts.server ? 1 : 0;
@@ -716,6 +720,10 @@ void H3Session::SubmitExtraConnectForTest() {
     m_session_id = first;
 }
 
+uint64_t H3MaxFieldSectionSize() {
+    return uint64_t(DEFAULT_HTTP2_MAX_HEADER_LIST_SIZE);
+}
+
 int H3Session::OnBeginHeaders(int64_t stream_id) {
     m_requests[stream_id] = WtRequest{};
     return 0;
@@ -724,6 +732,11 @@ int H3Session::OnBeginHeaders(int64_t stream_id) {
 int H3Session::OnHeader(int64_t stream_id, std::string_view name,
                         std::string_view value) {
     WtRequest &r{m_requests[stream_id]};
+    r.field_section_size += name.size() + value.size() + 32;
+    if (r.field_section_size > H3MaxFieldSectionSize()) {
+        r.field_section_too_large = true;
+    }
+    if (r.field_section_too_large) return 0;
     const std::string v{value};
     if (name == ":method") {
         r.method = v;
@@ -791,6 +804,10 @@ void H3Session::ServerHandleRequest(int64_t stream_id, bool fin) {
                  r.path.substr(0, r.path.find('?')));
         Respond(stream_id, status);
     }};
+    if (r.field_section_too_large) {
+        reject(431, "header section too large");
+        return;
+    }
     if (r.method != "CONNECT" ||
         (r.protocol != "webtransport" && r.protocol != "webtransport-h3") ||
         fin) {
@@ -865,7 +882,10 @@ void H3Session::ClientHandleResponse(int64_t stream_id) {
     const WtRequest r{m_requests[stream_id]};
     int status{0};
     try {
-        status = r.status.empty() ? 0 : std::stoi(r.status);
+        // A response past the bound is no answer.
+        status = r.status.empty() || r.field_section_too_large
+                     ? 0
+                     : std::stoi(r.status);
     } catch (...) {
         status = 0;
     }
