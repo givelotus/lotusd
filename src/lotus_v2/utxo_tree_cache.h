@@ -35,6 +35,8 @@
 // recorded) throws UtxoTreeStoreError. That is a failure of this node's
 // storage, never a property of a block or a peer's data, and never an empty
 // tree.
+// While a store has let go of a view a reader holds (SmtHeld), a missing
+// node is UtxoTreeStaleReadError instead, a kind of UtxoTreeStoreError.
 
 namespace lotus::v2 {
 
@@ -64,6 +66,13 @@ inline const SmtNode *SmtLoad(const SmtNodePtr &node, SmtNodePtr &hold) {
     hold = SmtLoadUnloaded(*node);
     return hold.get();
 }
+
+// `root` for a reader that may keep it across flushes: the same tree, and a
+// pointer to the same node, that also holds (UtxoTreeStore::Hold) every
+// attached store while it or a copy of it lives. Its nodes stay readable for
+// up to UtxoTreeStore::MAX_HELD_VIEWS flushes that delete nodes; after those,
+// loading one of its nodes that is gone throws UtxoTreeStaleReadError.
+SmtNodePtr SmtHeld(const SmtNodePtr &root);
 
 // A node with the digest, key, depth and sums of `node` and nothing below.
 SmtNodePtr SmtUnloaded(const SmtNode &node);
