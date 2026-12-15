@@ -40,10 +40,12 @@ Gossip::Gossip(CKey key, SendFn send, bool claims)
     : m_key{std::move(key)}, m_pubkey{PubKeyOf(m_key)},
       m_send{std::move(send)}, m_claims{claims} {}
 
-void Gossip::AddPeer(NodeId peer, bool inbound) {
+void Gossip::AddPeer(NodeId peer, bool inbound, uint64_t netgroup) {
     std::vector<std::pair<NodeId, Claim>> out;
     {
         LOCK(m_mutex);
+        m_peer_budget[peer] =
+            inbound ? BudgetKey{true, netgroup} : BudgetKey{false, uint64_t(peer)};
         if (m_peer_known.try_emplace(peer).second) {
             if (inbound) {
                 m_peer_inbound.insert(peer);
@@ -67,7 +69,7 @@ void Gossip::RemovePeer(NodeId peer) {
         }
     }
     m_sources.erase(peer);
-    m_peer_checks.erase(peer);
+    m_peer_budget.erase(peer);
 }
 
 void Gossip::OnTip(const CBlockIndex &tip, bool at_front) {
@@ -96,7 +98,7 @@ void Gossip::OnTip(const CBlockIndex &tip, bool at_front) {
         }
         m_window = std::move(window);
         if (m_tip != tip.GetBlockHash()) {
-            m_peer_checks.clear();
+            m_checks.clear();
         }
         m_tip_height = tip.nHeight;
         m_tip = tip.GetBlockHash();
@@ -166,7 +168,7 @@ ClaimResult Gossip::OnClaim(NodeId from, const Claim &claim) {
             ++m_unverified;
             return ClaimResult::NOT_IMPROVED;
         }
-        uint32_t &checks{m_peer_checks[from]};
+        uint32_t &checks{m_checks[m_peer_budget.at(from)]};
         if (checks >= MAX_PEER_CHECKS_PER_TIP) {
             ++m_unverified;
             return ClaimResult::OVER_BUDGET;
