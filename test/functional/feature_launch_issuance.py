@@ -129,13 +129,20 @@ class LaunchIssuanceTest(BitcoinTestFramework):
             shim.blake3 = _Blake3
             sys.modules["blake3"] = shim
         from lotus_v2_reference import approved_cost
+        from lotus_v2_reference.encoding import (
+            MAX_OUTPUT_BRANCHES,
+            MAX_OUTPUT_BYTES,
+            MAX_OUTPUT_PATHS,
+        )
         from lotus_v2_reference.encoding import Profile as OutputProfile
 
         self.m = monetary
         self.approved_cost = approved_cost
         # The node's limits: its transaction profile and VM profile, with the
         # approved opcode charges and the node's per-invocation cap.
-        self.output_profile = OutputProfile(16, 16, 844, 8192)
+        self.output_profile = OutputProfile(
+            MAX_OUTPUT_BRANCHES, MAX_OUTPUT_PATHS, MAX_OUTPUT_BYTES, 8192
+        )
         self.vm = approved_cost.approved_vm_profile(
             max_script_bytes=10000,
             max_arguments=65535,
