@@ -2512,6 +2512,70 @@ BOOST_AUTO_TEST_CASE(a_naming_queued_across_a_change_back_to_its_tip_moves_nothi
     BOOST_CHECK_GE(RoomDiag("room_visits_stale"), 2);
 }
 
+BOOST_AUTO_TEST_CASE(a_drop_queued_across_a_change_back_to_its_tip_drops_nothing) {
+    // A drop is for its tip's freeze, as a naming is for its records. A tip
+    // that changes and comes back has the same hash and no freeze, and the
+    // winner held again on it isn't frozen: the drop is checked by the
+    // owner's count of tips, so its loser stays.
+    StartHost();
+    const auto fan{admission_test::SignedSpend(wallet, {wallet.outputs[next_output++]}, 250,
+                                               true, 300000)};
+    AdmitDirectly(fan);
+    for (uint32_t i{0}; i < 250; ++i) {
+        AdmitDirectly(admission_test::SignedChild(wallet, fan, i, true, 2));
+    }
+    const auto [loser, winner]{Conflict()};
+    BOOST_REQUIRE(FetchAndOutcome(PEER_A, 1, winner).status == ss::BodyStatus::held);
+    std::atomic<bool> entered{false}, release{false};
+    // Released however the case ends, so the jobs thread can stop.
+    struct Release {
+        std::atomic<bool> &release;
+        ~Release() { release = true; }
+    } releasing{release};
+    between_room_steps = [&] {
+        if (entered.exchange(true)) return;
+        while (!release.load()) std::this_thread::sleep_for(std::chrono::milliseconds{1});
+    };
+    // The jobs thread waits inside the fan's visit, so the drop queues.
+    Name(fan);
+    BOOST_REQUIRE(MempoolReaches([&] { return entered.load(); }));
+    const int64_t drops{HostCounter("loser_jobs")};
+    Freeze({winner});
+    BOOST_REQUIRE_EQUAL(HostCounter("loser_jobs"), drops + 1);
+    CBlockIndex *const block{WITH_LOCK(cs_main, return m_node.chainman->ActiveTip())};
+    const auto tips{[&] { return state->Count(Index<ss::TipChanged>()); }};
+    size_t seen{tips()};
+    {
+        BlockValidationState valid;
+        BOOST_REQUIRE(m_node.chainman->ActiveChainstate().InvalidateBlock(valid, block));
+    }
+    BOOST_REQUIRE(MempoolReaches([&] { return tips() > seen; }));
+    Settle();
+    seen = tips();
+    {
+        WITH_LOCK(cs_main, m_node.chainman->ActiveChainstate().ResetBlockFailureFlags(block));
+        BlockValidationState valid;
+        BOOST_REQUIRE(m_node.chainman->ActiveChainstate().ActivateBestChain(valid));
+    }
+    BOOST_REQUIRE(MempoolReaches([&] { return tips() > seen; }));
+    Settle();
+    BOOST_REQUIRE(tip_hash() == block->GetBlockHash());
+    // Held again on the tip it came back to, and frozen on none.
+    BOOST_REQUIRE(FetchAndOutcome(PEER_A, 2, winner).status == ss::BodyStatus::held);
+    BOOST_REQUIRE(InMempool(loser));
+    const int64_t stale{HostCounter("loser_jobs_stale")};
+    release = true;
+    BOOST_CHECK(MempoolReaches([&] {
+        return HostCounter("loser_jobs_stale") > stale || !InMempool(loser);
+    }));
+    Settle();
+    between_room_steps = {};
+    BOOST_CHECK(InMempool(loser));
+    BOOST_CHECK(!InMempool(winner));
+    BOOST_CHECK_EQUAL(HostCounter("winners_moved"), 0);
+    BOOST_CHECK_GT(HostCounter("loser_jobs_stale"), stale);
+}
+
 BOOST_AUTO_TEST_CASE(a_tip_returns_room_a_naming_moved) {
     // §1.5 item 11: every record ends by the tip.
     StartHost();

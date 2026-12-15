@@ -384,3 +384,7 @@ Lotus:
   journal of mempool changes overflowed) keeps the frozen batches it leaves,
   as any other block of the first batches does. Before, the capture's reset
   kept nothing, and those batches were voted again.
+- A Snowstorm drop of a frozen body's mempool conflicts that was still
+  queued when the tip changed and came back now does nothing. Before, it
+  could remove the conflict and move the body into the mempool, though the
+  body was no longer frozen.
