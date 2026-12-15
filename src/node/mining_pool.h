@@ -23,6 +23,7 @@
 #include <condition_variable>
 #include <cstdint>
 #include <deque>
+#include <list>
 #include <memory>
 #include <mutex>
 #include <map>
@@ -53,6 +54,39 @@ static constexpr bool DEFAULT_MINING_POOL_ENABLED = true;
 /** The pool's default fee, as -poolfeepercent takes it. */
 static constexpr const char *DEFAULT_POOL_FEE_PERCENT = "5";
 static constexpr int64_t DEFAULT_POOL_TARGET_SPACING_SEC = 5;
+static constexpr int64_t DEFAULT_POOL_RATE_LIMIT_WINDOW_MS = 60'000;
+static constexpr size_t DEFAULT_POOL_RATE_LIMIT_MAX_REQUESTS = 240;
+static constexpr size_t DEFAULT_POOL_RATE_LIMIT_MAX_BUCKETS = 50'000;
+
+/**
+ * Bounded per-peer sliding-window HTTP rate limiter for the built-in pool.
+ * Returns 0 when admitted, or a positive Retry-After duration in seconds.
+ */
+class PoolRateLimiter {
+public:
+    explicit PoolRateLimiter(
+        int64_t window_ms = DEFAULT_POOL_RATE_LIMIT_WINDOW_MS,
+        size_t max_requests = DEFAULT_POOL_RATE_LIMIT_MAX_REQUESTS,
+        size_t max_buckets = DEFAULT_POOL_RATE_LIMIT_MAX_BUCKETS)
+        : m_window_ms(window_ms), m_max_requests(max_requests),
+          m_max_buckets(max_buckets) {}
+
+    int64_t CheckAndRecord(const std::string &peer_key, int64_t now_ms);
+    void Reset();
+
+private:
+    struct Bucket {
+        std::deque<int64_t> timestamps;
+        std::list<std::string>::iterator lru_it;
+    };
+
+    int64_t m_window_ms;
+    size_t m_max_requests;
+    size_t m_max_buckets;
+    mutable std::mutex m_mutex;
+    std::list<std::string> m_lru;
+    std::unordered_map<std::string, Bucket> m_buckets;
+};
 /**
  * How long the pool keeps a job after handing it out, and a worker after it
  * last asked for a job or sent a share. A worker is counted in the pool's
@@ -273,6 +307,11 @@ public:
     /** A copy of the unpaid shares and the pool's recent blocks. */
     PoolUnpaidState GetUnpaid() const;
 
+    /** Check and record an HTTP pool request from peer_key. Returns 0 if
+     * allowed, or Retry-After seconds (>= 1) if rate-limited. */
+    int64_t CheckHTTPRequestRateLimit(const std::string &peer_key,
+                                      int64_t now_ms = 0);
+
 private:
     // A request retains its NodeContext dependencies until its operation ends.
     // Never wait for operations or acquire cs_main while holding m_mutex.
@@ -439,6 +478,7 @@ private:
     /** The workers heard from in the last POOL_RECENT_MS, and the sum of
      * their hash rates. */
     std::pair<uint64_t, double> RecentWorkersLocked() const;
+    PoolRateLimiter m_http_rate_limiter;
 };
 
 } // namespace lotus::v2::node
