@@ -16,6 +16,7 @@
 #include <consensus/validation.h>
 #include <lotus_v2/fast_sync.h>
 #include <lotus_v2/mempool_overlay.h>
+#include <lotus_v2/node_profile.h>
 #include <lotus_v2/sparse_state.h>
 #include <node/miner.h>
 #include <pow/pow.h>
@@ -884,6 +885,60 @@ BOOST_FIXTURE_TEST_CASE(pivot_block_failing_its_tx_root_is_refused,
     BOOST_CHECK_MESSAGE(Active().ActivateVerifiedFastSyncPivot(
                             index, coins, monetary, error, &pivot),
                         error);
+}
+
+// A block below a pivot is peeled by the rules a node that connects it
+// applies (CheckConnectedBlockLimits): here, that every spendable native
+// output holds at least the dust limit. A block whose coinbase pays one atom
+// to an output is refused, as ConnectBlock refuses it.
+BOOST_FIXTURE_TEST_CASE(reverse_peel_refuses_an_output_below_the_dust_limit,
+                        PipelineSetup) {
+    const CBlock block =
+        MakeBlock({OpTrueOutput(999 * COIN), OpTrueOutput(1 * SATOSHI)});
+    LOCK(cs_main);
+    CBlockIndex *parent = Active().m_chain.Tip();
+    BOOST_REQUIRE_GT(V2DustLimitAfter(parent->GetBlockHash(),
+                                      uint64_t(parent->nHeight)),
+                     1U);
+    {
+        // A node that connects it refuses it.
+        BlockValidationState state;
+        CCoinsViewCache view(&Active().CoinsTip());
+        CBlockIndex index{block};
+        const BlockHash hash = block.GetHash();
+        index.phashBlock = &hash;
+        index.pprev = parent;
+        index.nHeight = parent->nHeight + 1;
+        BOOST_CHECK(!Active().ConnectBlock(block, state, &index, view,
+                                           BlockValidationOptions(GetConfig()),
+                                           nullptr, /*fJustCheck=*/true));
+        BOOST_CHECK_EQUAL(state.GetRejectReason(), "bad-txns-vout-dust");
+    }
+    CBlockIndex *best_header = parent;
+    CBlockIndex *index =
+        m_node.chainman->m_blockman.AddToBlockIndex(block, best_header);
+    BOOST_REQUIRE(index != nullptr);
+    RecordV2BlockState(block, block.GetHash(), block.hashPrevBlock,
+                       block.nHeight, parent->GetMedianTimePast());
+    std::vector<lotus::v2::Coin> coins;
+    lotus::v2::MonetaryState monetary;
+    BOOST_REQUIRE(GetV2BlockStateCoinsAndMonetary(
+        block.GetHash(), uint64_t(index->nHeight), coins, monetary));
+    std::string error;
+    BOOST_REQUIRE_MESSAGE(Active().ActivateVerifiedFastSyncPivot(
+                              index, coins, monetary, error, &block),
+                          error);
+    lotus::v2::BlockUndoMessage undo;
+    std::copy_n(block.GetHash().begin(), 32, undo.block_id.begin());
+    undo.parent_monetary_state =
+        lotus::v2::EncodeMonetaryState(Monetary(parent->GetBlockHash()));
+    Chainstate::FastSyncPeelResult result;
+    BOOST_CHECK(!Active().PeelFastSyncBlock(block.GetHash(), undo, &block,
+                                            result, error));
+    BOOST_CHECK_MESSAGE(error.find("bad-txns-vout-dust") != std::string::npos,
+                        error);
+    BOOST_CHECK_EQUAL(Active().GetEarliestVerifiedHeight(), index->nHeight);
+    BOOST_CHECK(!index->IsValid(BlockValidity::TRANSACTIONS));
 }
 
 BOOST_AUTO_TEST_SUITE_END()
