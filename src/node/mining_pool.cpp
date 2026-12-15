@@ -78,7 +78,7 @@ UniValue ShareSubmissionResult::ToUniValue() const {
     return obj;
 }
 
-MiningPoolManager::MiningPoolManager() = default;
+MiningPoolManager::MiningPoolManager() : m_jobs(POOL_JOB_RING_SIZE) {}
 
 Amount MiningPoolManager::OperatorCommission(Amount miner_slice, uint16_t bps) {
     if (miner_slice < Amount::zero() || bps > 10000)
@@ -167,9 +167,11 @@ void MiningPoolManager::Reset() {
     }
     m_next_job_id = 1;
     m_next_nonce_prefix = 1;
-    for (auto &job : m_jobs) {
-        job = PoolJob{};
-    }
+    m_jobs.assign(POOL_JOB_RING_SIZE, PoolJob{});
+    m_cached_template_id = 0;
+    m_cached_template_parent = BlockHash();
+    m_cached_template_subtree_a = {};
+    m_cached_template_txs.reset();
     m_workers.clear();
     m_pplns_window.clear();
     m_total_accepted_shares = 0;
@@ -630,6 +632,22 @@ UniValue MiningPoolManager::GetMiningJobJSON(const Config &config,
     uint256 body_hash_u256;
     std::memcpy(body_hash_u256.begin(), body_hash_bytes.data(), 32);
 
+    std::shared_ptr<const std::vector<CTransactionRef>> shared_template_txs;
+    if (m_cached_template_txs &&
+        m_cached_template_id == tmpl.template_id &&
+        m_cached_template_parent == tmpl.prev_block_hash &&
+        m_cached_template_subtree_a == tmpl.subtree_a_root &&
+        m_cached_template_txs->size() == tmpl.non_coinbase_txs.size()) {
+        shared_template_txs = m_cached_template_txs;
+    } else {
+        shared_template_txs = std::make_shared<const std::vector<CTransactionRef>>(
+            tmpl.non_coinbase_txs);
+        m_cached_template_id = tmpl.template_id;
+        m_cached_template_parent = tmpl.prev_block_hash;
+        m_cached_template_subtree_a = tmpl.subtree_a_root;
+        m_cached_template_txs = shared_template_txs;
+    }
+
     const uint64_t job_id = m_next_job_id++;
     PoolJob &job_slot = m_jobs[job_id % POOL_JOB_RING_SIZE];
     job_slot = PoolJob{};
@@ -637,7 +655,7 @@ UniValue MiningPoolManager::GetMiningJobJSON(const Config &config,
     job_slot.template_id = tmpl.template_id;
     job_slot.header_134 = candidate_header;
     job_slot.coinbase_tx = coinbaseRef;
-    job_slot.template_txs = tmpl.non_coinbase_txs;
+    job_slot.template_txs = std::move(shared_template_txs);
     job_slot.subtree_a_root = tmpl.subtree_a_root;
     job_slot.body_hash = body_hash_bytes;
     job_slot.parent_id = tmpl.prev_block_hash;
@@ -837,11 +855,15 @@ ShareSubmissionResult MiningPoolManager::SubmitShare(
         if (!job.block_sealed &&
             CheckProofOfWork(pow_hash, header.nBits, consensusParams)) {
             candidate_block = std::make_shared<CBlock>(header);
-            candidate_block->vtx.reserve(1 + job.template_txs.size());
+            const size_t non_cb_count =
+                job.template_txs ? job.template_txs->size() : 0;
+            candidate_block->vtx.reserve(1 + non_cb_count);
             candidate_block->vtx.push_back(job.coinbase_tx);
-            candidate_block->vtx.insert(candidate_block->vtx.end(),
-                                        job.template_txs.begin(),
-                                        job.template_txs.end());
+            if (job.template_txs && !job.template_txs->empty()) {
+                candidate_block->vtx.insert(candidate_block->vtx.end(),
+                                            job.template_txs->begin(),
+                                            job.template_txs->end());
+            }
             candidate_block->m_checked_merkle_root = true;
             candidate_pow_hash = pow_hash;
             job.block_sealed = true;
