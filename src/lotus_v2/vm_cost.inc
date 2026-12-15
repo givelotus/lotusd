@@ -72,23 +72,49 @@ VmCostUnits RawMul(VmCostUnits a, VmCostUnits b) {
     VmCostUnits result;
     return __builtin_mul_overflow(a, b, &result) ? ~VmCostUnits(0) : result;
 }
-// Approved P05 prices that are not per-opcode table entries.
+// Approved P05 prices that are not per-opcode table entries. Each signature
+// profile has two prices. The plain form (CHECKSIG, CHECKDATASIG,
+// CHECKMULTISIG) reports its answer, so it is checked when it runs, one
+// signature at a time; it is priced by that check. The VERIFY form
+// (CHECKSIGVERIFY, CHECKDATASIGVERIFY, CHECKMULTISIGVERIFY) fails the script
+// instead, so its check is left to the batch: BIP340 and Ed25519 are
+// verified together, the two ECDSA profiles one by one, in parallel, after
+// the scripts. A price is 1.5 times the measured time in units of the
+// reference hash (test_vm_cost_work, `batch` group, medians on the M5 Max of
+// 2026-12-15): BIP340 plain 207 with its preimage, VERIFY 148 in batches of
+// 1,024; Ed25519 plain 47,892, VERIFY 31,151 in batches of 8; P-256 plain
+// 664 and VERIFY 652 to 670; secp256k1 ECDSA plain 197 and VERIFY 195 to
+// 216. Deferring an ECDSA check saves no work, so its two prices are equal.
+// A VERIFY check alone in its batch (one transaction in the mempool) does at
+// most 0.93 hash-times of work per unit at these prices, under the 4.0 the
+// schedule allows.
 constexpr VmCostUnits APPROVED_SIG_BIP340 = 210;
+constexpr VmCostUnits APPROVED_SIG_BIP340_VERIFY = 150;
 constexpr VmCostUnits APPROVED_SIG_P256 = 620;
+constexpr VmCostUnits APPROVED_SIG_P256_VERIFY = 620;
 constexpr VmCostUnits APPROVED_SIG_ED25519 = 49'400;
+constexpr VmCostUnits APPROVED_SIG_ED25519_VERIFY = 32'000;
 constexpr VmCostUnits APPROVED_SIG_ECDSA_K1 = 210;
+constexpr VmCostUnits APPROVED_SIG_ECDSA_K1_VERIFY = 210;
 constexpr VmCostUnits APPROVED_MERKLE_BASE = 3;
 constexpr std::array<VmCostUnits, 4> APPROVED_MERKLE_STEP{2, 2, 2, 4};
-VmCostUnits ApprovedCheckDataSigCost(const std::optional<Int> &selector) {
-    if (selector && *selector >= 0 && *selector <= 3) {
-        constexpr std::array<VmCostUnits, 4> table{
-            APPROVED_SIG_BIP340, APPROVED_SIG_P256, APPROVED_SIG_ED25519,
-            APPROVED_SIG_ECDSA_K1};
+// CHECKDATASIG (verify = false) or CHECKDATASIGVERIFY (verify = true).
+VmCostUnits ApprovedCheckDataSigCost(const std::optional<Int> &selector,
+                                     bool verify) {
+    constexpr std::array<VmCostUnits, 4> plain{
+        APPROVED_SIG_BIP340, APPROVED_SIG_P256, APPROVED_SIG_ED25519,
+        APPROVED_SIG_ECDSA_K1};
+    constexpr std::array<VmCostUnits, 4> verifying{
+        APPROVED_SIG_BIP340_VERIFY, APPROVED_SIG_P256_VERIFY,
+        APPROVED_SIG_ED25519_VERIFY, APPROVED_SIG_ECDSA_K1_VERIFY};
+    const auto &table = verify ? verifying : plain;
+    if (selector && *selector >= 0 && *selector <= 3)
         return table[size_t(*selector)];
-    }
     // A nonconstant selector pays the most expensive profile.
-    return APPROVED_SIG_ED25519;
+    return *std::max_element(table.begin(), table.end());
 }
+constexpr bool IsCheckMultisig(VmOpcode op) { return op == 0xc4 || op == 0xc5; }
+constexpr bool IsCheckDataSig(VmOpcode op) { return op == 0xbd || op == 0xc6; }
 VmCostUnits OpCost(VmOpcode op, std::span<const size_t> operands,
                    std::span<const size_t> results,
                    const VmCostProfile &profile, bool enforce = true,
@@ -96,14 +122,15 @@ VmCostUnits OpCost(VmOpcode op, std::span<const size_t> operands,
     const auto &formula = IsVmExt2(op) ? profile.ext_opcode[op & 0xff]
                                        : profile.opcode[op & 0xff];
     if (profile.approved_pricing && !IsVmExt2(op)) {
-        if (op == 0xbd) return ApprovedCheckDataSigCost(selector);
+        if (IsCheckDataSig(op))
+            return ApprovedCheckDataSigCost(selector, op == 0xc6);
         if (op == 0xc0 || op == 0xc1) return APPROVED_MERKLE_BASE;
     }
-    // CHECKMULTISIG pays its base once per signature. `selector` is the
-    // signature count m; without a constant count it pays for the most
-    // signatures one instruction can check.
+    // CHECKMULTISIG and CHECKMULTISIGVERIFY pay their base once per
+    // signature. `selector` is the signature count m; without a constant
+    // count they pay for the most signatures one instruction can check.
     const VmCostUnits repeats =
-        op != 0xc4 ? 1
+        !IsCheckMultisig(op) ? 1
         : selector && *selector >= 1 &&
               *selector <= Int(VM_CHECKMULTISIG_MAX_KEYS)
             ? VmCostUnits(*selector)
@@ -137,7 +164,7 @@ VmCostUnits WorstOpCost(VmOpcode op, size_t limit,
         operands.push_back(CompactSizeBytes(VM_STATEHASH_MAX_ITEMS) +
                            VM_STATEHASH_MAX_ITEMS * CompactSizeBytes(limit));
     }
-    if (op == 0xc4) // CHECKMULTISIG: counts, keys, signatures, bitfield
+    if (IsCheckMultisig(op)) // counts, keys, signatures, bitfield
         operands.assign(2 * VM_CHECKMULTISIG_MAX_KEYS + 3, limit);
     if (op == 0xa0 || op == 0xa1 || op == 0xa2 || op == 0xb2 || op == 0xb3 ||
         op == 0xb4) {
@@ -285,8 +312,8 @@ class SizePass {
     // it: under approved pricing a constant selector pushed there fixes the
     // signature profile or the Merkle hash.
     // CHECKMULTISIG's counts, when they are constants: `<m> <n> c4`, the two
-    // instructions just before it, with 1 <= m <= n <= 64. `previous` is the
-    // instruction before the CHECKMULTISIG. Two adjacent pushes always run
+    // instructions just before it, with 1 <= m <= n <= 64 (CHECKMULTISIGVERIFY,
+    // c5, alike). `previous` is the instruction before the opcode. Two adjacent pushes always run
     // one after the other, so these are the values it pops.
     std::optional<std::pair<Int, Int>>
     MultisigCounts(const Instruction *previous) const {
@@ -297,11 +324,12 @@ class SizePass {
             return std::nullopt;
         return std::pair<Int, Int>{*m, *n};
     }
-    // The constant that sets the price of `op`: CHECKMULTISIG's signature
-    // count, or under approved pricing the selector pushed just before.
+    // The constant that sets the price of `op`: the signature count of
+    // CHECKMULTISIG or CHECKMULTISIGVERIFY, or under approved pricing the
+    // selector pushed just before.
     std::optional<Int> PriceSelector(VmOpcode op,
                                      const Instruction *previous) const {
-        if (op == 0xc4) {
+        if (IsCheckMultisig(op)) {
             const auto counts = MultisigCounts(previous);
             return counts ? std::optional<Int>(counts->first) : std::nullopt;
         }
@@ -582,19 +610,22 @@ class SizePass {
                 pop();
                 pop();
                 if (op == 0xbb) push(16);
-            } else if (op == 0xbd) {
+            } else if (IsCheckDataSig(op)) {
+                // CHECKDATASIG pushes its Boolean; CHECKDATASIGVERIFY
+                // pushes nothing.
                 pop();
                 pop();
                 pop();
                 pop();
-                push(16);
-            } else if (op == 0xc4) { // CHECKMULTISIG
+                if (op == 0xbd) push(16);
+            } else if (IsCheckMultisig(op)) {
                 const auto counts = MultisigCounts(previous);
                 if (!counts) return {UnknownSizes(), Worst(op)};
-                // n, m, n keys, m signatures and the bitfield.
+                // n, m, n keys, m signatures and the bitfield; then the
+                // Boolean of CHECKMULTISIG, nothing for CHECKMULTISIGVERIFY.
                 for (Int k = 0; k < counts->first + counts->second + 3; ++k)
                     pop();
-                push(16);
+                if (op == 0xc4) push(16);
             } else if (op == 0xdd) {
                 pop();
                 pop();
@@ -706,7 +737,8 @@ class SizePass {
         }
         VmCostUnits charged = CostAdd(
             OpCost(op, operands, results, schedule, true,
-                   op == 0xbd || op == 0xc4 ? PriceSelector(op, previous)
+                   IsCheckDataSig(op) || IsCheckMultisig(op)
+                       ? PriceSelector(op, previous)
                                             : std::nullopt),
             ScanCost(op), schedule);
         if (op == 0xc0 || op == 0xc1) {
