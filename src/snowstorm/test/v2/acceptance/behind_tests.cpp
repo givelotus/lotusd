@@ -2,9 +2,10 @@
 // Distributed under the MIT software license; see COPYING.
 //
 // Contract v5.36 §6.11 "Behind and apart", the owner's decision "query the previous epoch": a node behind its peers
-// keeps polling its own epoch, peers that froze it answer from that batch (§6.4 step 3's historical state), and a
-// node apart from its peers stays so until the tip. T27 holds the retired-child row and the B/B0 race, T32 the
-// prefix cases. Every expected root comes from the independent root oracle, never from the core.
+// keeps polling its own epoch, and peers that froze it answer from that batch (§6.4 step 3's historical state). From
+// v5.44 (the owner's decision of 2026-12-13) a node whose root never matches theirs, as one that retired a member of
+// their batch, freezes that batch by adoption; a node apart where adoption's conditions fail, as one that froze a
+// different batch, stays so until the tip. T27 holds the retired-child row and the B/B0 race, T32 the prefix cases. Every expected root comes from the independent root oracle, never from the core.
 #include "fixture_v2.h"
 #include "peer_script.h"
 #include "round_driver.h"
@@ -67,11 +68,21 @@ void connect_to(Host &host, NodeId node, NodeId first, NodeId last) {
 
 BOOST_AUTO_TEST_SUITE(snowstorm_v2_acceptance)
 
-// §6.11's row for a retired child, v5.36: "Stays apart until the tip. FINAL-out is immutable, W={B} keeps an idle cut
-// away, and its root never matches ρ(O ∪ {B,B0})." Peers answer from the batch {B,B0} they froze in this epoch.
-// Mutation: un-retiring B0 on historical YES, fetching it, cutting, or freezing {B} or {B,B0} before the tip fails
-// the first part. A tip reset that keeps B0's FINAL-out, or doesn't start the new epoch fresh, fails the second.
-BOOST_AUTO_TEST_CASE(T27_a_node_that_retired_a_child_peers_froze_stays_apart_until_the_tip) {
+// §6.11's row for a retired child, v5.44, and its "Freeze by adoption" steps 1 to 6 (the owner's decision of 2026-12-13,
+// "majority votes for a different overlay tip root should pull the node forward"): a node with W={B} that retired its
+// child B0, while peers froze {B,B0} as epoch 1, freezes the peers' batch by adoption, which takes the retired member
+// back to active. Peers answer its epoch-1 polls from that batch, so every reply decodes in full, excludes nothing and
+// reports R=ρ({B,B0}). The run on R qualifies by the root thresholds; at that round end the node sends each peer one
+// proof poll at epoch 2, prefix and root R, whose cell encodes A_cap without S, here the empty set; peers that froze R
+// answer from epoch 2, idle, with the empty set's MATCH; at the next round end S={B,B0} freezes as epoch 1. What must
+// still hold: no item's finality changes (§8.4: B0 stays FINAL-out until the freeze ends its item), nothing is cut or
+// fetched, B0 is frozen exactly once and in the same batch as its parent, so a block takes the pair whole or neither,
+// and the node agrees with its peers before the tip: its prefix is theirs and it polls their epoch. At the tip, with
+// neither mined, both survive, the new epoch starts fresh, and they freeze again, together, once.
+// Mutation: with adoption off (`set_batch_adoption(false)`) the node never freezes before the tip, which fails the
+// first part; a node that changes B0's finality, refetches it, cuts, freezes {B} alone, or freezes B0 again in epoch 2
+// fails the checks after the freeze; one that adopts before the run qualifies, or a round later, fails the timing.
+BOOST_AUTO_TEST_CASE(T27_a_node_that_retired_a_child_peers_froze_adopts_their_batch_before_the_tip) {
     const std::uint32_t k = 37;
     const auto parent = make_body(0x27c000), child = make_child(0x27c001, {parent});
     Scripted s(0x27c000, k + 1, 512, {parent, child}, {}, long_first_round());
@@ -88,33 +99,115 @@ BOOST_AUTO_TEST_CASE(T27_a_node_that_retired_a_child_peers_froze_stays_apart_unt
     BOOST_REQUIRE(find_item(after, id0) == nullptr || find_item(after, id0)->finality == Finality::final_out);
     BOOST_REQUIRE(after.working_root == oracle_root({key_of(parent)}));
     BOOST_REQUIRE_EQUAL(after.epoch, 1U);
+    BOOST_REQUIRE_EQUAL(after.counters.batches_adopted, 0U);
     const auto cuts = after.counters.cuts_performed;
     const auto fetches = s.host.ledger(s.node).fetches.size();
+    const auto *parent_item = find_item(after, idb);
+    const auto parent_finality = parent_item ? std::optional<Finality>(parent_item->finality) : std::nullopt;
+    // §8.4: no item's finality changes while epoch 1 lasts; B0 is never anything but FINAL-out.
+    bool finality_changed = false;
+    auto cuts_in_epoch_1 = cuts;
+    s.host.observe([&](const Observation &o) {
+        if (o.node != s.node || o.after.epoch != 1) return;
+        cuts_in_epoch_1 = o.after.counters.cuts_performed;
+        if (const auto *item = find_item(o.after, id0)) finality_changed = finality_changed || item->finality != Finality::final_out;
+        if (const auto *item = find_item(o.after, idb)) finality_changed = finality_changed || (parent_finality && item->finality != *parent_finality);
+    });
+    // Proof polls: the POLLs this node sends at the next epoch, answered by the case in the round after.
+    std::vector<std::pair<PeerId, ow::Poll>> proofs;
+    s.host.observe_actions([&](NodeId node, Time, std::string_view, std::span<const Action> actions) {
+        if (node != s.node) return;
+        for (const auto &action : actions) {
+            const auto *send = std::get_if<Send>(&action);
+            if (send == nullptr) continue;
+            const auto parsed = ow::parse(send->bytes);
+            if (!parsed.message) continue;
+            if (const auto *poll = std::get_if<ow::Poll>(&*parsed.message); poll && poll->header.epoch == 2) proofs.emplace_back(send->peer, *poll);
+        }
+    });
     // Peers froze {B,B0} as epoch 1, so every reply to this node's epoch-1 polls is the historical state.
     const auto peers_batch = historical(s.host, s.node, {parent, child}, {parent, child});
-    for (unsigned round = 0; round < 24; ++round) {
+    const Root r = oracle_root(keys({parent, child}));
+    // When: the run on R qualifies after `q` rounds of k replies reporting R (the independent root law); the proof polls
+    // go out at that round end, are answered in round q+1, and the batch freezes at its end.
+    const auto law = root_law(k);
+    std::uint32_t q = 0;
+    for (std::uint64_t sum = 0; q == 0 || !law.qualifies(q, sum);) sum += law.score(k), ++q;
+    BOOST_REQUIRE_LE(q, law.run_max);
+    unsigned rounds = 0;
+    std::size_t first_proof_round = 0;
+    for (; rounds < 24 && frozen_count(s.host, s.node) == 0; ++rounds) {
         d.await();
+        // Proof polls carry prefix and root R, and the empty set: A_cap={B} without S={B,B0}.
+        for (const auto &[peer, poll] : proofs) {
+            BOOST_CHECK(poll.header.prefix == r);
+            BOOST_CHECK(poll.root == r);
+            BOOST_CHECK_EQUAL(poll.set_size, 0U);
+            s.host.inject(s.node, peer, match_reply(poll, {}));
+        }
+        if (!proofs.empty() && first_proof_round == 0) first_proof_round = rounds;
+        proofs.clear();
         answer_from(d, peers_batch);
     }
+    // What: the peers' batch, B with B0 taken back, as epoch 1; when: one round after the run qualifies.
+    BOOST_REQUIRE_EQUAL(frozen_count(s.host, s.node), 1U);
+    BOOST_CHECK_EQUAL(first_proof_round, q);
+    BOOST_CHECK_EQUAL(rounds, q + 1);
     after = s.host.stats(s.node);
-    BOOST_CHECK_EQUAL(frozen_count(s.host, s.node), 0U);
-    BOOST_CHECK_EQUAL(after.epoch, 1U);
-    BOOST_CHECK_EQUAL(after.counters.cuts_performed, cuts);
+    const auto &adopted = s.host.ledger(s.node).frozen.front();
+    BOOST_CHECK_EQUAL(adopted.epoch, 1U);
+    BOOST_CHECK(batch_keys(adopted) == keys({parent, child}));
+    BOOST_CHECK(adopted.overlay_root == r);
+    BOOST_CHECK(adopted.prefix_root == oracle_root({}));
+    BOOST_CHECK_EQUAL(after.counters.batches_adopted, 1U);
+    BOOST_CHECK_EQUAL(after.counters.adoption_proof_polls, k);
+    BOOST_CHECK_EQUAL(after.counters.adoption_proofs, k);
+    BOOST_CHECK_EQUAL(after.counters.adoption_retries, 0U);
+    // What must still hold: no finality changed, nothing cut in epoch 1 or fetched, B0 frozen (taken back from retired).
+    BOOST_CHECK(!finality_changed);
+    BOOST_CHECK_EQUAL(cuts_in_epoch_1, cuts);
     BOOST_CHECK_EQUAL(s.host.ledger(s.node).fetches.size(), fetches);
-    BOOST_CHECK(observed(after, child).body_class == BodyClass::retired);
-    BOOST_CHECK(after.working_root == oracle_root({key_of(parent)}));
-    BOOST_CHECK(!after.idle);
-    // The tip: both survive it, the new epoch starts fresh, and the node and its peers agree again.
+    BOOST_CHECK(observed(after, child).body_class == BodyClass::frozen);
+    BOOST_CHECK(observed(after, parent).body_class == BodyClass::frozen);
+    // Converged before the tip: its prefix is the peers' and it is at their epoch, so their active state answers it.
+    BOOST_CHECK_EQUAL(after.epoch, 2U);
+    BOOST_CHECK(after.prefix_root == r);
+    // Epoch 2 at peers that froze {B,B0}: nothing more. The node freezes neither body again on this tip.
+    PeerClaim next;
+    next.root = r;
+    for (unsigned round = 0; round < 8; ++round) {
+        try {
+            d.await(4000000);
+        } catch (const std::runtime_error &) {
+            break;  // Idle: W is empty, nothing to poll.
+        }
+        for (const auto &poll : d.polls()) {
+            BOOST_CHECK_EQUAL(poll.poll.header.epoch, 2U);
+            BOOST_CHECK(poll.poll.header.prefix == r);
+        }
+        answer_from(d, next);
+    }
+    std::map<TxKey, unsigned> times_frozen;
+    for (const auto &batch : s.host.ledger(s.node).frozen) {
+        for (const auto &entry : batch.batch) ++times_frozen[entry.key];
+    }
+    BOOST_CHECK_EQUAL(times_frozen[key_of(parent)], 1U);
+    BOOST_CHECK_EQUAL(times_frozen[key_of(child)], 1U);
+    // The tip, mining neither: both survive it, the new epoch starts fresh, and they freeze again together, once.
     s.host.change_tip(s.node, tip_with({parent, child}, 1));
     const auto idb1 = s.host.id_of(s.node, parent), id01 = s.host.id_of(s.node, child);
     const IdSet both{idb1, id01};
-    for (unsigned round = 0; round < 64 && frozen_count(s.host, s.node) == 0; ++round) {
+    const auto generation = s.host.stats(s.node).tip_generation;
+    for (unsigned round = 0; round < 64 && frozen_count(s.host, s.node) == 1; ++round) {
         d.await();
         d.answer_match(both);
     }
-    BOOST_REQUIRE_EQUAL(frozen_count(s.host, s.node), 1U);
-    BOOST_CHECK(batch_keys(s.host.ledger(s.node).frozen.front()) == keys({parent, child}));
-    BOOST_CHECK(s.host.ledger(s.node).frozen.front().overlay_root == oracle_root(keys({parent, child})));
+    BOOST_REQUIRE_EQUAL(frozen_count(s.host, s.node), 2U);
+    const auto &refrozen = s.host.ledger(s.node).frozen.back();
+    BOOST_CHECK(refrozen.tip_generation == generation);
+    BOOST_CHECK_EQUAL(refrozen.epoch, 1U);
+    BOOST_CHECK(batch_keys(refrozen) == keys({parent, child}));
+    BOOST_CHECK(refrozen.overlay_root == r);
 }
 
 // §6.11's row for a retired child, its last sentence, and the V2 map's B/B0 race: peers froze {B,B0} as epoch 1 while

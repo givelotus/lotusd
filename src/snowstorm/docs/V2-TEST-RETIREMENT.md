@@ -862,3 +862,13 @@ Where this section differs from an earlier one, this section wins.
 | Group | Change |
 |---|---|
 | Row 2 twin (changed) | Remove any case of a waiting FINAL-in record with a row 2 twin; it's unreachable. A twin joins an `awaiting_admission` record, whose veto it doesn't lift until that record ends, or a refused ID's item, and keeps the item when that record ends. A capacity refusal that ends a FINAL-in record emits `final_in_wait_abandoned` |
+
+## Changes for contract v5.44
+
+Where this section differs from an earlier one, this section wins.
+
+| Group | Change |
+|---|---|
+| Retired child (revised again) | `T27_a_node_that_retired_a_child_peers_froze_adopts_their_batch_before_the_tip` replaces v5.36's `T27_a_node_that_retired_a_child_peers_froze_stays_apart_until_the_tip`. A node that retired `B0` while peers froze `{B,B0}` freezes `{B,B0}` by adoption one round after the adoption run qualifies: proof polls at epoch 2, prefix and root `ρ({B,B0})`, the empty set's cell; `a` confirmations; `B0` taken back from retired; no finality changed, nothing cut in epoch 1 or fetched; each body frozen once and with its parent; prefix and epoch the peers' before the tip; at a tip that mines neither, both freeze again together once. Fails with adoption off |
+| H1, disagreeing node (revised) | With `a` polled peers that froze the retired body, the node freezes their batch by adoption |
+| Harness (changed) | A POLL at epoch k+1 is audited as a proof poll (counted, prefix and root R, not this node's own, one cell encoding a subset of A_cap); a freeze that adopts is audited as S in place of W (the node's own active or retired bodies, no shared outpoint, tracked parents frozen or in S, root equal to the proof polls' R) |
