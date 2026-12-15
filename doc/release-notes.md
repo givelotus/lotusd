@@ -380,3 +380,7 @@ Lotus:
 - A wallet backup (`backupwallet`) that fails no longer leaves an empty or
   partial file at its destination. A file that was there before is left
   as it was.
+- A block that connects while a Snowstorm mempool capture is due (after the
+  journal of mempool changes overflowed) keeps the frozen batches it leaves,
+  as any other block of the first batches does. Before, the capture's reset
+  kept nothing, and those batches were voted again.
