@@ -12,13 +12,20 @@
 // It exits nonzero when a case does more than MAX_RATIO hash-times of work
 // per unit charged. The `static` group, which times the static cost pass,
 // is in the default test run (vm_cost_work_static_test); the rest is a
-// review tool run by hand.
+// review tool run by hand. The `batch` group times every signature opcode
+// verified in place and, for the VERIFY forms, left to the batch, and prints
+// the price the calibration method asks: ceil(1.5 t / 100 ns), and the same
+// in units of the hash timed just before the row.
 // Every case below is a script a transaction can reveal within the node's
 // limits (10,000 script bytes, 1,000 stack items, 8,192-byte elements,
 // 1,000,000 units per invocation) unless its name says otherwise.
 #include "commitment.h"
+#include "output.h"
+#include "signing.h"
 #include "transaction.h"
 #include "vm.h"
+
+#include <util/strencodings.h>
 
 #include <openssl/bn.h>
 #include <openssl/core_names.h>
@@ -26,8 +33,12 @@
 #include <openssl/ecdsa.h>
 #include <openssl/evp.h>
 
+#include <secp256k1.h>
+#include <secp256k1_extrakeys.h>
+
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -36,7 +47,8 @@
 #include <span.h>
 
 // The signature batch draws its randomizers from the node's generator, which
-// this standalone tool does not link. No case here verifies a batch.
+// this standalone tool does not link. The `batch` group times batches with
+// these fixed weights: the work is the same as with random ones.
 void GetStrongRandBytes(Span<uint8_t> bytes) noexcept {
     std::fill(bytes.begin(), bytes.end(), uint8_t{0x5c});
 }
@@ -279,6 +291,292 @@ bool P256Sign(const VmBytes &message, VmBytes &key, VmBytes &signature) {
     EVP_PKEY_CTX_free(ctx);
     EVP_PKEY_free(pkey);
     return ok;
+}
+// A secp256k1 key and a compact low-S ECDSA signature of `message`, as
+// CHECKDATASIG profile 3 takes them, or a BIP340 key and signature
+// (profile 0).
+bool Secp256k1Sign(const VmBytes &message, bool schnorr, VmBytes &key,
+                   VmBytes &signature) {
+    std::array<uint8_t, 32> secret{};
+    secret.fill(0x24);
+    if (schnorr) {
+        Hash digest;
+        std::copy(message.begin(), message.end(), digest.begin());
+        std::string error;
+        std::vector<uint8_t> sig;
+        if (!SignBip340Message(secret, digest, 0, {}, sig, error)) return false;
+        signature = sig;
+        secp256k1_context *ctx = secp256k1_context_create(SECP256K1_CONTEXT_NONE);
+        secp256k1_keypair pair;
+        secp256k1_xonly_pubkey xonly;
+        key.assign(32, 0);
+        const bool ok =
+            secp256k1_keypair_create(ctx, &pair, secret.data()) &&
+            secp256k1_keypair_xonly_pub(ctx, &xonly, nullptr, &pair) &&
+            secp256k1_xonly_pubkey_serialize(ctx, key.data(), &xonly);
+        secp256k1_context_destroy(ctx);
+        return ok;
+    }
+    secp256k1_context *ctx = secp256k1_context_create(SECP256K1_CONTEXT_NONE);
+    secp256k1_pubkey pub;
+    secp256k1_ecdsa_signature sig;
+    key.assign(33, 0);
+    signature.assign(64, 0);
+    size_t key_len = 33;
+    const bool ok =
+        secp256k1_ec_pubkey_create(ctx, &pub, secret.data()) &&
+        secp256k1_ec_pubkey_serialize(ctx, key.data(), &key_len, &pub,
+                                      SECP256K1_EC_COMPRESSED) &&
+        secp256k1_ecdsa_sign(ctx, &sig, message.data(), secret.data(),
+                             nullptr, nullptr) &&
+        secp256k1_ecdsa_signature_serialize_compact(ctx, signature.data(),
+                                                    &sig);
+    secp256k1_context_destroy(ctx);
+    return ok;
+}
+
+// `count` data-signature checks of one profile in one script: a loop of
+// `sig message key N(algorithm) op`, the plain form dropping its result.
+Script DataSigLoop(size_t outer, size_t inner, const VmBytes &signature,
+                   const VmBytes &message, const VmBytes &key, int algorithm,
+                   uint8_t op) {
+    Script body;
+    body.Push(signature).Push(message).Push(key).Num(algorithm).Op(op);
+    if (op == 0xbd) body.Op(0x79);
+    return Loop2(outer, inner, body);
+}
+
+// Time per signature of a plain form: `scripts` runs of `script`, each
+// checking `per_script` signatures at once. The batch is not used.
+// `charged` is the script's charge for each signature it checks, the loop
+// and the pushes included.
+double PlainSeconds(const Script &script, size_t per_script, size_t scripts,
+                    double &charged) {
+    const VmCostProfile cost = ApprovedVmCostProfile(NODE_INVOCATION_CAP);
+    double best = 1e9;
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        const auto start = Clock::now();
+        for (size_t r = 0; r < scripts; ++r) {
+            const auto result =
+                EvaluateVmCharged(script.bytes, {}, NODE_PROFILE, cost);
+            if (result.invocation.status != VmStatus::Success) return -1;
+            charged = double(result.accounting_cost) / double(per_script);
+        }
+        best = std::min(best, Seconds(start, Clock::now()));
+    }
+    return best / double(per_script * scripts);
+}
+// Time per signature of a VERIFY form: `scripts` runs of `script` into one
+// collector, then the collector checked on one thread, as one worker of
+// block validation checks its share. Both parts are counted.
+// With `each`, every run's collector is checked on its own (batches of
+// `per_script`).
+double BatchedSeconds(const Script &script, size_t per_script, size_t scripts,
+                      double &charged, bool each = false) {
+    const VmCostProfile cost = ApprovedVmCostProfile(NODE_INVOCATION_CAP);
+    double best = 1e9;
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        BatchSigCollector batch;
+        const auto start = Clock::now();
+        for (size_t r = 0; r < scripts; ++r) {
+            const auto result = EvaluateVmCharged(
+                script.bytes, {}, NODE_PROFILE, cost, 0, 0, nullptr, &batch);
+            if (result.invocation.status != VmStatus::Success) return -1;
+            charged = double(result.accounting_cost) / double(per_script);
+            if (each) {
+                if (batch.Size() != per_script || !batch.VerifyAll(1))
+                    return -1;
+                batch.Clear();
+            }
+        }
+        if (!each &&
+            (batch.Size() != per_script * scripts || !batch.VerifyAll(1)))
+            return -1;
+        best = std::min(best, Seconds(start, Clock::now()));
+    }
+    return best / double(per_script * scripts);
+}
+// Time per signature of a VERIFY form in batches of `size`: `groups` times,
+// `size` runs of a one-signature `script` into one collector, which is then
+// checked on one thread and cleared. A block or a mempool acceptance that
+// holds `size` deferred signatures does this work once.
+double GroupedSeconds(const Script &script, size_t size, size_t groups,
+                      double &charged) {
+    const VmCostProfile cost = ApprovedVmCostProfile(NODE_INVOCATION_CAP);
+    double best = 1e9;
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        BatchSigCollector batch;
+        const auto start = Clock::now();
+        for (size_t g = 0; g < groups; ++g) {
+            for (size_t r = 0; r < size; ++r) {
+                const auto result = EvaluateVmCharged(
+                    script.bytes, {}, NODE_PROFILE, cost, 0, 0, nullptr,
+                    &batch);
+                if (result.invocation.status != VmStatus::Success) return -1;
+                charged = double(result.accounting_cost);
+            }
+            if (batch.Size() != size || !batch.VerifyAll(1)) return -1;
+            batch.Clear();
+        }
+        best = std::min(best, Seconds(start, Clock::now()));
+        // Batches of thousands of Ed25519 checks take seconds: once is enough.
+        if (best > 5.0) break;
+    }
+    return best / double(size * groups);
+}
+// How many batches of `size` to time so that a row checks about `target`
+// signatures.
+size_t GroupsFor(size_t size, size_t target) {
+    return std::max<size_t>(1, target / size);
+}
+// `hash` is the reference hash timed just before the row, so that a change
+// of load or of core between rows cancels out of the ratio.
+// A one-input spend whose witness runs `script` on the argument `sig`, a
+// BIP340 signature by secret key 0x24.. of the input's FULL message: the
+// transaction signature opcodes timed where they run, with their preimage.
+struct SpendCase {
+    Transaction tx;
+    ResolvedCoins resolved;
+    ChainId chain{};
+    VmBytes sig;
+    TxProfile profile{32, 32, 8, 8192, 16, 8192, 64};
+    bool Build(const Script &script) {
+        const auto wire = ParseHex(
+            "07000000000000000000000001000100"
+            "1111111111111111111111111111111111111111111111111111111111111111"
+            "00000000ffffffff0100012220f9308a019258c31049344f85f89d5229b531c845"
+            "836f99b08601f113bce036f9bb000140"
+            "09e6e53f26ae3e88e7285ccd2b575765701337b6768ba6d3101ccd313160d97850"
+            "36a837fcf9870de0bf5f32bdd94a016518ada0623ccfd164ef9a0f85f63ae0"
+            "00e803000000000000015a4ea0e3643f8db37b6c44cf8b43426a4b54cabaa6e460"
+            "bd25f2dc9e454facd3010100");
+        const auto coin_wire = ParseHex(
+            "00d007000000000000015a4ea0e3643f8db37b6c44cf8b4"
+            "3426a4b54cabaa6e460bd25f2dc9e454facd3010100");
+        std::string error;
+        Output coin;
+        if (!DecodeTransaction(wire, profile, tx, error) ||
+            !DecodeOutput(coin_wire, coin, error))
+            return false;
+        resolved = {coin};
+        tx.inputs[0].witnesses[0].script = script.bytes;
+        resolved[0]->branches[0] = BranchLeaf(script.bytes);
+        Hash message;
+        std::array<uint8_t, 32> secret{};
+        secret.fill(0x24);
+        std::vector<uint8_t> signature;
+        if (!SigningMessage(tx, profile, chain, resolved, 0, 0, 0, std::nullopt,
+                            message, error) ||
+            !SignBip340Message(secret, message, 0, {}, signature, error))
+            return false;
+        sig = signature;
+        tx.inputs[0].witnesses[0].arguments = {sig};
+        return true;
+    }
+    // Seconds per signature over `runs` runs of `checks` signatures each;
+    // with `batch`, every run's checks go to one collector, checked on one
+    // thread at the end (or after each run when `each`).
+    double Time(size_t checks, size_t runs, bool batch, bool each,
+                   double &charged) {
+        const VmCostProfile cost = ApprovedVmCostProfile(NODE_INVOCATION_CAP);
+        const VmExecutionContext context{tx, profile, chain, resolved,
+                                         0,  0,       std::nullopt};
+        const auto &witness = tx.inputs[0].witnesses[0];
+        double best = 1e9;
+        for (int attempt = 0; attempt < 3; ++attempt) {
+            BatchSigCollector collector;
+            const auto start = Clock::now();
+            for (size_t r = 0; r < runs; ++r) {
+                const auto result = EvaluateVmCharged(
+                    witness.script, witness.arguments, NODE_PROFILE, cost, 1,
+                    1, &context, batch ? &collector : nullptr);
+                if (result.invocation.status != VmStatus::Success) return -1;
+                charged = double(result.accounting_cost) / double(checks);
+                if (batch && each) {
+                    if (collector.Size() != checks || !collector.VerifyAll(1))
+                        return -1;
+                    collector.Clear();
+                }
+            }
+            if (batch && !each &&
+                (collector.Size() != checks * runs || !collector.VerifyAll(1)))
+                return -1;
+            best = std::min(best, ::Seconds(start, Clock::now()));
+        }
+        return best / double(checks * runs);
+    }
+    // Seconds per signature of a one-signature witness: `groups` times,
+    // `size` runs, then (with `batch`) their collector checked and cleared.
+    double TimeGroups(size_t size, size_t groups, bool batch, double &charged) {
+        const VmCostProfile cost = ApprovedVmCostProfile(NODE_INVOCATION_CAP);
+        const VmExecutionContext context{tx, profile, chain, resolved,
+                                         0,  0,       std::nullopt};
+        const auto &witness = tx.inputs[0].witnesses[0];
+        double best = 1e9;
+        for (int attempt = 0; attempt < 3; ++attempt) {
+            BatchSigCollector collector;
+            const auto start = Clock::now();
+            for (size_t g = 0; g < groups; ++g) {
+                for (size_t r = 0; r < size; ++r) {
+                    const auto result = EvaluateVmCharged(
+                        witness.script, witness.arguments, NODE_PROFILE, cost,
+                        1, 1, &context, batch ? &collector : nullptr);
+                    if (result.invocation.status != VmStatus::Success)
+                        return -1;
+                    charged = double(result.accounting_cost);
+                }
+                if (batch) {
+                    if (collector.Size() != size || !collector.VerifyAll(1))
+                        return -1;
+                    collector.Clear();
+                }
+            }
+            best = std::min(best, ::Seconds(start, Clock::now()));
+        }
+        return best / double(size * groups);
+    }
+};
+// `outer` x `inner` loop over the argument signature (stack: sig, then the
+// two loop indices): `2 PICK <key> op`, the plain forms dropping their
+// Boolean; CHECKMULTISIG(VERIFY) as a 1-of-`keys` selecting the first key
+// (the others are named and not checked).
+Script SpendLoop(size_t outer, size_t inner, const VmBytes &key, uint8_t op,
+                 size_t keys = 1) {
+    const bool multisig = op == 0xc4 || op == 0xc5;
+    Script s;
+    s.Num(int64_t(outer)).Op(0x69).Num(int64_t(inner)).Op(0x69);
+    if (multisig) {
+        VmBytes bitfield((keys + 7) / 8, 0);
+        bitfield[0] = 1;
+        s.Push(bitfield);
+    }
+    s.Num(multisig ? 3 : 2).Op(0x7d).Push(key);
+    if (multisig) {
+        for (size_t k = 1; k < keys; ++k) s.Push(Filled(32, uint8_t(k)));
+        s.Num(1).Num(int64_t(keys));
+    }
+    s.Op(op);
+    if (op == 0xbb || op == 0xc4) s.Op(0x79);
+    s.Op(0x79).Op(0x6a).Op(0x79).Op(0x6a).Op(0x79).Op(0x4e);
+    return s;
+}
+void PriceRow(const std::string &name, double seconds, double charged,
+              double hash) {
+    if (seconds < 0) {
+        std::printf("%-52s NOT RUN\n", name.c_str());
+        ++g_failures;
+        return;
+    }
+    // The price the calibration method asks for, 1.5 times the time, in
+    // units of 100 ns and in units of the hash timed above.
+    const double ratio = seconds / (charged * hash);
+    std::printf("%-52s %8.2f us  hash %5.1f ns  1.5t/100ns %6.0f  1.5t/hash "
+                "%6.0f  charged %8.1f  %4.2f hash-times/cu %s\n",
+                name.c_str(), seconds * 1e6, hash * 1e9,
+                std::ceil(1.5 * seconds / 1e-7),
+                std::ceil(1.5 * seconds / hash), charged, ratio,
+                ratio > MAX_RATIO ? "OVER" : "ok");
+    if (ratio > MAX_RATIO) ++g_failures;
 }
 } // namespace
 
@@ -530,6 +828,180 @@ int main(int argc, char **argv) {
             RunCase("CHECKDATASIG P-256, empty signature", empty);
         } else {
             std::printf("P-256 signing unavailable\n");
+        }
+    }
+
+    if (want("batch")) {
+        // The transaction signature opcodes, with their preimage.
+        for (const uint8_t op : {0xbb, 0xbc, 0xc4, 0xc5}) {
+            const char *name = op == 0xbb   ? "CHECKSIG"
+                               : op == 0xbc ? "CHECKSIGVERIFY"
+                               : op == 0xc4 ? "CHECKMULTISIG 1-of-1"
+                                            : "CHECKMULTISIGVERIFY 1-of-1";
+            const bool verify = op == 0xbc || op == 0xc5;
+            SpendCase spend;
+            VmBytes key, unused;
+            if (!Secp256k1Sign(VmBytes(32, 1), true, key, unused) ||
+                !spend.Build(SpendLoop(8, 8, key, op))) {
+                std::printf("%s spend unavailable\n", name);
+                ++g_failures;
+                continue;
+            }
+            double charged = 0;
+            double hash = TimeHash();
+            if (!verify) {
+                PriceRow(std::string(name) + ", checked at once",
+                         spend.Time(64, 8, false, false, charged), charged,
+                         hash);
+                continue;
+            }
+            for (const size_t batch : {64, 1024, 8192}) {
+                hash = TimeHash();
+                PriceRow(std::string(name) + ", batch of " +
+                             std::to_string(batch),
+                         spend.Time(64, batch / 64, true, false, charged),
+                         charged, hash);
+            }
+        }
+        // A 1-of-64: one signature paid for, 64 keys named. Only the
+        // selected key is parsed; the others are width-checked and moved.
+        {
+            SpendCase spend;
+            VmBytes key, unused;
+            if (!Secp256k1Sign(VmBytes(32, 1), true, key, unused) ||
+                !spend.Build(SpendLoop(8, 8, key, 0xc4, 64))) {
+                std::printf("CHECKMULTISIG 1-of-64 spend unavailable\n");
+                ++g_failures;
+            } else {
+                double charged = 0;
+                const double hash = TimeHash();
+                PriceRow("CHECKMULTISIG 1-of-64, checked at once",
+                         spend.Time(64, 8, false, false, charged), charged,
+                         hash);
+            }
+        }
+
+        // Each profile's plain form, checked at once, against its VERIFY
+        // form, left to the batch: BIP340 and Ed25519 verified together,
+        // the ECDSA profiles one by one after the scripts. The charge
+        // column is the price of one check; the loop around it adds a few
+        // units, which are left out.
+        const VmBytes message = Filled(32, 0x33);
+        struct Profile {
+            const char *name;
+            int algorithm;
+            VmBytes key, signature;
+            bool ok;
+        };
+        std::vector<Profile> profiles(4);
+        profiles[0] = {"BIP340", 0, {}, {}, false};
+        profiles[0].ok = Secp256k1Sign(message, true, profiles[0].key,
+                                       profiles[0].signature);
+        profiles[1] = {"P-256", 1, {}, {}, false};
+        profiles[1].ok =
+            P256Sign(message, profiles[1].key, profiles[1].signature);
+        profiles[2] = {"Ed25519", 2, {}, {}, false};
+        profiles[2].ok =
+            Ed25519Sign(message, profiles[2].key, profiles[2].signature);
+        profiles[3] = {"secp256k1 ECDSA", 3, {}, {}, false};
+        profiles[3].ok = Secp256k1Sign(message, false, profiles[3].key,
+                                       profiles[3].signature);
+        for (const auto &p : profiles) {
+            if (!p.ok) {
+                std::printf("%s signing unavailable\n", p.name);
+                ++g_failures;
+                continue;
+            }
+            // Ed25519 checks take milliseconds: fewer of them.
+            const bool slow = p.algorithm == 2;
+            const size_t outer = slow ? 2 : 8, inner = slow ? 4 : 8;
+            const size_t per_script = outer * inner;
+            const Script plain = DataSigLoop(outer, inner, p.signature,
+                                             message, p.key, p.algorithm, 0xbd);
+            const Script verify = DataSigLoop(outer, inner, p.signature,
+                                              message, p.key, p.algorithm,
+                                              0xc6);
+            double charged = 0;
+            double hash = TimeHash();
+            const double plain_seconds =
+                PlainSeconds(plain, per_script, slow ? 1 : 8, charged);
+            PriceRow(std::string(p.name) + " plain, checked at once",
+                     plain_seconds, charged, hash);
+            // A batch of one: a transaction alone in the mempool.
+            {
+                const Script one = DataSigLoop(1, 1, p.signature, message,
+                                               p.key, p.algorithm, 0xc6);
+                hash = TimeHash();
+                const double seconds =
+                    BatchedSeconds(one, 1, slow ? 1 : 64, charged, true);
+                PriceRow(std::string(p.name) + " VERIFY, batches of 1",
+                         seconds, charged, hash);
+            }
+            for (const size_t batch : slow ? std::vector<size_t>{8, 64}
+                                           : std::vector<size_t>{64, 1024,
+                                                                 8192}) {
+                hash = TimeHash();
+                const double seconds = BatchedSeconds(
+                    verify, per_script, batch / per_script, charged);
+                PriceRow(std::string(p.name) + " VERIFY, batch of " +
+                             std::to_string(batch),
+                         seconds, charged, hash);
+            }
+        }
+
+        // One signature per script, the shape of a payment's witness, so
+        // that the plain and the VERIFY rows carry the same invocation
+        // around the check: their difference is the deferral's own cost.
+        // `charged` here is the whole script's charge.
+        const std::vector<size_t> sizes{1, 2, 4, 8, 64, 1024, 8192};
+        for (const uint8_t op : {0xbb, 0xbc}) {
+            SpendCase spend;
+            VmBytes key, unused;
+            if (!Secp256k1Sign(VmBytes(32, 1), true, key, unused) ||
+                !spend.Build(SpendLoop(1, 1, key, op))) {
+                std::printf("one-signature spend unavailable\n");
+                ++g_failures;
+                continue;
+            }
+            double charged = 0;
+            double hash = TimeHash();
+            if (op == 0xbb) {
+                PriceRow("CHECKSIG, one per script, checked at once",
+                         spend.TimeGroups(1, 512, false, charged), charged,
+                         hash);
+                continue;
+            }
+            for (const size_t size : sizes) {
+                hash = TimeHash();
+                PriceRow("CHECKSIGVERIFY, one per script, batch of " +
+                             std::to_string(size),
+                         spend.TimeGroups(size, GroupsFor(size, 8192), true,
+                                          charged),
+                         charged, hash);
+            }
+        }
+        for (const auto &p : profiles) {
+            if (!p.ok) continue;
+            const bool slow = p.algorithm == 2;
+            const Script plain = DataSigLoop(1, 1, p.signature, message, p.key,
+                                             p.algorithm, 0xbd);
+            const Script verify = DataSigLoop(1, 1, p.signature, message,
+                                              p.key, p.algorithm, 0xc6);
+            double charged = 0;
+            double hash = TimeHash();
+            PriceRow(std::string(p.name) + " plain, one per script",
+                     PlainSeconds(plain, 1, slow ? 16 : 512, charged), charged,
+                     hash);
+            for (const size_t size : sizes) {
+                hash = TimeHash();
+                PriceRow(std::string(p.name) +
+                             " VERIFY, one per script, batch of " +
+                             std::to_string(size),
+                         GroupedSeconds(verify, size,
+                                        GroupsFor(size, slow ? 16 : 8192),
+                                        charged),
+                         charged, hash);
+            }
         }
     }
 
