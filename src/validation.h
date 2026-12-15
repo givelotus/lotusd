@@ -1521,6 +1521,16 @@ public:
     void SetReverseSyncEnabled(std::optional<bool> enabled) EXCLUSIVE_LOCKS_REQUIRED(::cs_main) {
         m_reversesync_enabled_override = enabled;
     }
+    /**
+     * Whether a block may be the pivot this chainstate fast-syncs to: one
+     * not marked invalid, with at least the work of the chain's tip.
+     * Activating a pivot replaces the coin set with the pivot's, so a pivot
+     * the chain would not move to is refused. Starting a fast sync and
+     * activating its pivot both ask this.
+     */
+    bool CheckFastSyncPivotChoice(const CBlockIndex *pivot,
+                                  std::string &error) const
+        EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
     bool ActivateVerifiedFastSyncPivot(
         CBlockIndex *pindex_pivot,
         const std::vector<lotus::v2::Coin> &coins,
