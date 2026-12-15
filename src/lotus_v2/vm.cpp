@@ -3337,6 +3337,14 @@ bool TransactionStaticInvocationCost(const Transaction &tx,
                     if (witness.script.size() > profile.max_script_bytes ||
                         witness.arguments.size() > profile.max_arguments)
                         throw VmFailure("invocation framing limit");
+                    // More arguments than the stack holds (counting a
+                    // mint's delta) never run: the VM refuses them before
+                    // it prices the script. Refuse them before pricing
+                    // here too, so that they cannot make the size pass
+                    // track a stack no execution can have.
+                    if (witness.arguments.size() + (input.flags == 3) >
+                        profile.max_stack_items)
+                        throw VmFailure("argument count exceeds stack cap");
                     std::vector<Instruction> code;
                     if (!Scan(witness.script, profile, code, false, false)) {
                         Structure(code, profile);
