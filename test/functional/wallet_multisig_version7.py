@@ -17,9 +17,11 @@ the change back at the address. The fee is fixed before anyone signs and is
 exactly what the node asks of the signed transaction.
 
 One signature, a signature under another key's slot, and a wallet outside the
-set never yield a transaction.
+set never yield a transaction. A wallet's dump, imported into a new wallet,
+gives it the address again: it sees the coins and signs for them.
 """
 
+import os
 from base64 import b64decode, b64encode
 from decimal import Decimal
 
@@ -361,6 +363,34 @@ class WalletMultisigVersion7Test(BitcoinTestFramework):
         signed = alice.walletprocesspsbt(
             carol.walletprocesspsbt(prepared["psbt"])["psbt"]
         )
+        check_and_mine(
+            prepared, node.finalizepsbt(signed["psbt"])["hex"], payee, Decimal("10")
+        )
+
+        self.log.info("A dump imported into a new wallet keeps the address")
+        dump = os.path.join(self.options.tmpdir, "alice.dump")
+        alice.dumpwallet(dump)
+        node.createwallet("alice_restored")
+        restored = node.get_wallet_rpc("alice_restored")
+        restored.importwallet(dump)
+        info = restored.getaddressinfo(multisig)
+        assert_equal(info["iswatchonly"], True)
+        assert_equal(info["script"], "multisig")
+        assert_equal(info["hex"], script)
+        assert_equal(sorted(c["amount"] for c in restored.listunspent()), coins_of_multisig())
+        assert_equal(
+            restored.getbalances()["watchonly"]["trusted"],
+            alice.getbalances()["watchonly"]["trusted"],
+        )
+        self.log.info("The restored wallet prepares and signs a payment with Bob")
+        payee = funder.getnewaddress("after the restore", "native")
+        prepared = restored.walletcreatefundednativepsbt(
+            [{payee: Decimal("10")}], [], multisig
+        )
+        once = restored.walletprocesspsbt(prepared["psbt"])
+        assert_equal(once["signed_slots"], 1)
+        signed = bob.walletprocesspsbt(once["psbt"])
+        assert_equal(signed["complete"], True)
         check_and_mine(
             prepared, node.finalizepsbt(signed["psbt"])["hex"], payee, Decimal("10")
         )
