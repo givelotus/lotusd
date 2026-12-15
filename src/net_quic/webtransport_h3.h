@@ -36,7 +36,17 @@ struct WtRequest {
     bool draft02_header{false};
     std::string status;
     std::string wt_protocol;
+    //! RFC 9114 §4.2.2: name + value + 32 bytes per field, so far
+    uint64_t field_section_size{0};
+    //! Past H3MaxFieldSectionSize(): refused, and nothing more kept
+    bool field_section_too_large{false};
 };
+
+/**
+ * Largest header section accepted, and advertised in SETTINGS: HTTP/2's
+ * default header list bound, which counts fields the same way.
+ */
+uint64_t H3MaxFieldSectionSize();
 
 /**
  * Receives what happens to the WebTransport session of one connection (the
