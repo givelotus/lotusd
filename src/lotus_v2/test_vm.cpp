@@ -2609,6 +2609,37 @@ void TypedCryptoFailures() {
           p256_nullfail.error == "CHECKDATASIG NULLFAIL");
 }
 #endif
+// A compressed P-256 key whose x is no point's (x = 1: x^3 - 3x + b is not a
+// square mod p), or is not below p, is a malformed key: the script is invalid,
+// as for any other bad key encoding, whatever the crypto provider says of it.
+// It fails before the signature is looked at, so an empty signature does not
+// turn it into false. An x that is a point's (x = 5) passes, either parity.
+void P256KeyOffTheCurve() {
+    const auto off_curve = Hex(
+        "020000000000000000000000000000000000000000000000000000000000000001");
+    const auto at_p = Hex(
+        "03ffffffff00000001000000000000000000000000ffffffffffffffffffffffff");
+    const auto on_curve_even = Hex(
+        "020000000000000000000000000000000000000000000000000000000000000005");
+    const auto on_curve_odd = Hex(
+        "030000000000000000000000000000000000000000000000000000000000000005");
+    auto signature = VmBytes(64);
+    signature[31] = 1;
+    signature[63] = 1;
+    for (const auto &key : {off_curve, at_p}) {
+        for (const auto &sig : {signature, VmBytes{}}) {
+            const auto result = EvaluateVm(
+                Hex("bd9c"), {sig, VmBytes(32), key, Number(1)}, PROFILE);
+            CHECK(result.status == VmStatus::Invalid &&
+                  result.error == "CHECKDATASIG P-256 key encoding");
+        }
+    }
+    for (const auto &key : {on_curve_even, on_curve_odd}) {
+        CHECK(EvaluateVm(Hex("bd9c"), {VmBytes{}, VmBytes(32), key, Number(1)},
+                         PROFILE)
+                  .status == VmStatus::Success);
+    }
+}
 void BigIntAndZeroPadding() {
     VmProfile wide = PROFILE;
     wide.max_script_bytes = 8192;
@@ -3014,6 +3045,7 @@ int main() {
     StateVerifyCost();
     PreparedTransactionOwnership();
     PreparedTransactionMoveOwnership();
+    P256KeyOffTheCurve();
 #ifdef LOTUS_V2_VM_TEST_INSTRUMENTATION
     TypedCryptoFailures();
     SizeBoundsHoldAtEveryStep();
