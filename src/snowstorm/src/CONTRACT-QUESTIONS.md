@@ -130,6 +130,11 @@ It does make peers agree at once, but it may not be what §5.4 meant by selectin
 
 §6.12 keys failure marks by hash and §12's quota lists only the four ID tables. Reading used: a hash mark is
 kept up to `max_failure_marks`, not_found and invalid charge the donor a fault mark, and refusals charge nothing.
+Which outcomes mark the hash follows §7.3's rows for an ID: only one that holds for the tip, `invalid` with the body
+bound, or `refused` for a reason other than `hold_limit` and `hold_budget`. `not_found` and `invalid`/unbound are the
+donor's fault, as §7.3 marks them per (peer, ID), and hold room is transient, so the record ends with no hash mark and a
+later repair can fetch the body from another donor. Marking the hash on every failure let one donor's `not_found`
+block a real colliding body for the rest of the tip (`T50_only_an_outcome_that_holds_for_the_tip_marks_a_repair_hash`).
 A repair-bound record also needs a limit, since `admitted` waits for a `TxAdmitted` that may not come. It uses
 `awaiting_admission_limit` from the start of the fetch.
 
