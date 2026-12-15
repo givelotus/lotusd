@@ -331,3 +331,15 @@ Lotus:
   itself, as the P2P WebSocket TLS check does, and honours a trusted
   proxy's PROXY header TLS flag. Before, a client whose address a trusted
   L4 proxy forwarded could claim https.
+- Consensus change; the chain must be reset. The static cost of a script
+  now follows STATEVERIFY (`0xed`, `Hash32 ->`): its root is charged at the
+  size the cost pass tracked for it (32 bytes when it comes from STATEHASH
+  or a 32-byte push) and nothing is pushed, so the instructions after it
+  keep their tracked sizes. Before, the pass lost track of the stack at
+  STATEVERIFY and charged it and every instruction after it as if every
+  item were 8,192 bytes: 81 cost units each under the approved schedule
+  instead of about 2. Every script with a STATEVERIFY, which is every state
+  contract the compiler writes, now costs less, so its transaction's cost,
+  fee floor and block cost change. A node of this version and one of an
+  earlier version price such transactions differently and can disagree on
+  whether a block is valid. Scripts without STATEVERIFY cost what they did.
