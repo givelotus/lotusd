@@ -6,6 +6,21 @@
   valid once such a script is mined. The public testnet is not reset: no
   script on it has ever used STATEVERIFY, so its chain, genesis and
   balances stay as they are.
+- This preview also changes the signature rule, a second consensus change
+  for which every node must upgrade. Every signature opcode now comes in two
+  forms. CHECKSIG, CHECKDATASIG and CHECKMULTISIG push true or false: a
+  signature that does not verify, of any size, the empty one included,
+  pushes false and the script goes on. CHECKSIGVERIFY and the two new
+  opcodes CHECKMULTISIGVERIFY (c5) and CHECKDATASIGVERIFY (c6) push nothing
+  and fail the script on such a signature; their checks are left to the
+  block's batch (BIP340, Ed25519) or verified in parallel (ECDSA), and they
+  cost less: 150 a BIP340 signature instead of 210, 32,000 an Ed25519
+  signature instead of 49,400. A malformed key, algorithm, message width,
+  count or bitfield is still a script error under both forms. CHECKMULTISIG
+  no longer treats 64 zero bytes as an abstaining signer: it is a signature
+  that does not verify. The public testnet is not reset: every script on it
+  is a key-hash payment ending in CHECKSIG, whose result and price are
+  unchanged, and a node of this version syncs it from genesis.
 - Pool miners: a job request can be answered `code: retry`, which means
   wait and ask again, not an error. `POST /pool/submit` refuses a body
   larger than 4 KiB with HTTP 413 (`body-too-large`); a share's fields may
@@ -396,10 +411,9 @@ Lotus:
   now fails the script as a malformed key, decided by the node itself,
   instead of as an operational error from the crypto library. Which scripts
   and blocks are valid does not change: the script failed either way.
-- `CHECKDATASIG`'s rule is the node's (owner decision of 2026-12-15, now
-  stated in P03): a malformed key is a script error, an empty signature
-  pushes false, and any other signature must be 64 bytes and verify, or the
-  script fails (NULLFAIL). Validity does not change.
+- `CHECKDATASIG` follows the signature rule described at the top of these
+  notes: a malformed key is a script error, and a signature that does not
+  verify pushes false; CHECKDATASIGVERIFY (c6) fails on it instead.
 - `dumpwallet` fails, and removes the file, when the dump could not be
   written whole (for example on a full disk); it used to report success
   with a truncated dump. `importwallet` imports what it can read and then
