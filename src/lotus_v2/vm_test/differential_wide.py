@@ -5,8 +5,8 @@ and c6 CHECKDATASIGVERIFY.
 Usage: python3 differential_wide.py NATIVE_RUNNER [PYTHON_REFERENCE_ROOT]
 
 PYTHON_REFERENCE_ROOT is tools/lotus-v2-reference of givelotus/lotus; the
-vectors agree with it from the main commit that adds CHECKDATASIGVERIFY.
-An older reference diverges on the data signature rule.
+vectors agree with it from main commit a2ed86637b, which adds
+CHECKDATASIGVERIFY. An older reference diverges on the data signature rule.
 
 The oracle here uses only Python big integers, `decimal`, `math.isqrt`, the
 published BIP340 CSV (bip340_test_vectors.csv, SHA-256 pinned below), the
