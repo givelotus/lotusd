@@ -226,18 +226,22 @@ private:
 
 /**
  * Non-blocking Boost.Asio coroutine dispatcher pool for HTTP requests.
- * Suspended long-polls yield workers, but still count toward the bounded
- * request capacity: configured workqueue depth plus worker count, matching
- * the maximum queued/running request count of the upstream dispatcher.
+ * General suspended RPC long-polls yield workers while still counting toward
+ * the bounded active capacity (workqueue depth plus worker count). Pool
+ * /pool/jobs long-polls are decoupled into a separate bounded waiter pool
+ * (-poolmaxlongpoll) so thousands of waiting miners never starve /pool/submit,
+ * /pool/stats, or RPC calls.
  */
 class HTTPCoroutinePool {
 private:
-    Mutex m_mutex;
+    mutable Mutex m_mutex;
     std::condition_variable m_cv GUARDED_BY(m_mutex);
     bool m_running GUARDED_BY(m_mutex){true};
     size_t m_queued_requests GUARDED_BY(m_mutex){0};
     size_t m_total_in_flight GUARDED_BY(m_mutex){0};
+    size_t m_pool_longpoll_waiters GUARDED_BY(m_mutex){0};
     const size_t m_max_depth;
+    const size_t m_max_pool_longpoll;
     size_t m_max_in_flight{0};
     std::unique_ptr<boost::asio::thread_pool> m_pool;
     std::atomic<size_t> m_suspended_coroutines{0};
@@ -245,9 +249,13 @@ private:
         uint64_t,
         std::weak_ptr<boost::asio::strand<boost::asio::any_io_executor>>>
         m_conn_strands GUARDED_BY(m_mutex);
+    size_t m_conn_strands_prune_threshold GUARDED_BY(m_mutex){256};
 
 public:
-    explicit HTTPCoroutinePool(size_t max_depth) : m_max_depth(max_depth) {}
+    explicit HTTPCoroutinePool(
+        size_t max_depth,
+        size_t max_pool_longpoll = DEFAULT_POOL_MAX_LONGPOLL)
+        : m_max_depth(max_depth), m_max_pool_longpoll(max_pool_longpoll) {}
     ~HTTPCoroutinePool() { WaitExit(); }
 
     void Start(int num_threads) {
@@ -278,8 +286,12 @@ public:
             strand;
         {
             LOCK(m_mutex);
+            const size_t active_in_flight =
+                m_total_in_flight > m_pool_longpoll_waiters
+                    ? m_total_in_flight - m_pool_longpoll_waiters
+                    : 0;
             if (!m_running || !m_pool || m_queued_requests >= m_max_depth ||
-                m_total_in_flight >= m_max_in_flight) {
+                active_in_flight >= m_max_in_flight) {
                 return false;
             }
             ++m_queued_requests;
@@ -295,7 +307,7 @@ public:
                         m_pool->get_executor());
                     weak_strand = strand;
                 }
-                if (m_conn_strands.size() > 256) {
+                if (m_conn_strands.size() > m_conn_strands_prune_threshold) {
                     for (auto it = m_conn_strands.begin();
                          it != m_conn_strands.end();) {
                         if (it->second.expired()) {
@@ -304,6 +316,8 @@ public:
                             ++it;
                         }
                     }
+                    m_conn_strands_prune_threshold =
+                        std::max<size_t>(256, m_conn_strands.size() * 2);
                 }
             } else {
                 strand = std::make_shared<
@@ -358,6 +372,28 @@ public:
         }
     }
 
+    bool TryAcquirePoolLongPollSlot() noexcept EXCLUSIVE_LOCKS_REQUIRED(!m_mutex) {
+        LOCK(m_mutex);
+        if (!m_running || m_pool_longpoll_waiters >= m_max_pool_longpoll) {
+            return false;
+        }
+        ++m_pool_longpoll_waiters;
+        return true;
+    }
+
+    void ReleasePoolLongPollSlot() noexcept EXCLUSIVE_LOCKS_REQUIRED(!m_mutex) {
+        LOCK(m_mutex);
+        if (m_pool_longpoll_waiters > 0) {
+            --m_pool_longpoll_waiters;
+        }
+    }
+
+    size_t ActivePoolLongPollCount() const noexcept
+        EXCLUSIVE_LOCKS_REQUIRED(!m_mutex) {
+        LOCK(m_mutex);
+        return m_pool_longpoll_waiters;
+    }
+
     /** Mirror the queue's counts in the metrics (with m_mutex held) */
     void SetWorkMetrics() EXCLUSIVE_LOCKS_REQUIRED(m_mutex) {
         if (auto *metrics{node::GetNodeMetrics()}) {
@@ -407,7 +443,7 @@ struct HTTPPathHandler {
 static std::unique_ptr<asio::io_context> g_io;
 //! Listening sockets, each bound to its own strand
 struct HTTPListener {
-    std::unique_ptr<tcp::acceptor> acceptor;
+    std::shared_ptr<tcp::acceptor> acceptor;
     //! A -publicbind listener: serves only public paths, to anyone
     bool public_only{false};
 };
@@ -3621,7 +3657,7 @@ static bool BindEndpoint(const std::string &host, uint16_t port,
     }
     for (const auto &endpoint : candidates) {
         auto acceptor{
-            std::make_unique<tcp::acceptor>(asio::make_strand(*g_io))};
+            std::make_shared<tcp::acceptor>(asio::make_strand(*g_io))};
         acceptor->open(endpoint.protocol(), ec);
         if (ec) {
             continue;
@@ -4111,11 +4147,14 @@ bool InitHTTPServer(Config &config, bool serve_rpc) {
     LogEvent(BCLog::HTTP, "http_server_initialized", "Initialized HTTP server");
     int workQueueDepth = std::max(
         (long)gArgs.GetIntArg("-rpcworkqueue", DEFAULT_HTTP_WORKQUEUE), 1L);
+    const size_t maxPoolLongPoll = static_cast<size_t>(std::max<int64_t>(
+        gArgs.GetIntArg("-poolmaxlongpoll", DEFAULT_POOL_MAX_LONGPOLL), 0));
     LogEvent(BCLog::HTTP, "http_work_queue_created",
              "creating work queue of depth {work_queue_depth}")
         .Field(BCLog::LogField::WorkQueueDepth, workQueueDepth);
 
-    g_work_queue = std::make_unique<HTTPCoroutinePool>(workQueueDepth);
+    g_work_queue =
+        std::make_unique<HTTPCoroutinePool>(workQueueDepth, maxPoolLongPoll);
     return true;
 }
 
@@ -4191,10 +4230,11 @@ void StopHTTPServer() {
     }
     // Stop accepting connections.
     for (auto &listener : g_acceptors) {
-        asio::post(listener.acceptor->get_executor(), [&listener] {
-            boost::system::error_code ec;
-            listener.acceptor->close(ec);
-        });
+        asio::post(listener.acceptor->get_executor(),
+                   [acceptor = listener.acceptor] {
+                       boost::system::error_code ec;
+                       acceptor->close(ec);
+                   });
     }
     if (!g_thread_http_io.empty()) {
         // Let the I/O threads flush replies of requests already handled.
@@ -4730,6 +4770,30 @@ void HTTPAcquireWorkQueueSlot() noexcept {
     if (g_work_queue) {
         g_work_queue->OnResume();
     }
+}
+
+bool HTTPTryAcquirePoolLongPollSlot() noexcept {
+    if (g_work_queue) {
+        return g_work_queue->TryAcquirePoolLongPollSlot();
+    }
+    return !g_reject_requests.load(std::memory_order_acquire);
+}
+
+void HTTPReleasePoolLongPollSlot() noexcept {
+    if (g_work_queue) {
+        g_work_queue->ReleasePoolLongPollSlot();
+    }
+}
+
+size_t HTTPActivePoolLongPollCount() noexcept {
+    if (g_work_queue) {
+        return g_work_queue->ActivePoolLongPollCount();
+    }
+    return 0;
+}
+
+bool IsHTTPServerInterrupted() noexcept {
+    return g_reject_requests.load(std::memory_order_acquire);
 }
 
 boost::asio::any_io_executor GetHTTPThreadPoolExecutor() {
