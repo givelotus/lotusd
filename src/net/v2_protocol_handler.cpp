@@ -12,7 +12,6 @@
 #include <logging.h>
 #include <lotus_v2/fast_sync_serve.h>
 #include <lotus_v2/tagged_hash.h>
-#include <lotus_v2/utxo_tree_store.h>
 #include <net_processing.h>
 #include <netmessagemaker.h>
 #include <node/metrics.h>
@@ -2515,11 +2514,12 @@ FastSyncSwarmStatus V2PeerProtocolHandler::GetFastSyncSwarmStatus() const {
 void StopServingOnTreeStoreFailure(kernel::Notifications &notifications,
                                    const V2StateCacheError &failure,
                                    const char *request) {
-    if (dynamic_cast<const lotus::v2::UtxoTreeStaleReadError *>(&failure)) {
-        LogDebug(BCLog::NET, "%s not answered: %s\n", request,
-                 failure.what());
-        return;
-    }
+    // A stale read (UtxoTreeStaleReadError) is no exception here: the
+    // request read its tree under g_v2_utxo_mutex, so no flush ran while
+    // it read, and it read no held tree. A node missing from that tree is a
+    // damaged store, named stale only because some other reader's held view
+    // has been let go of.
+    LogError("%s not answered: %s\n", request, failure.what());
     StopOnTreeStoreFailure(notifications, failure);
 }
 
