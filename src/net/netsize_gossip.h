@@ -32,6 +32,13 @@ static constexpr int SETTLED_DEPTH{3};
 /** Fewer settled blocks seen at the tip, with a minimum, than this: no
  * estimate */
 static constexpr size_t MIN_ESTIMATE_BLOCKS{16};
+/**
+ * Claims of one peer whose proofs are checked, per tip. A peer passes on
+ * each improvement it learns: the window's minima when it connects, then a
+ * few per block (about ln T). A peer that makes keys and sends its claims
+ * largest id first could have every one checked and passed on to all peers.
+ */
+static constexpr uint32_t MAX_PEER_CHECKS_PER_TIP{2 * WINDOW_BLOCKS};
 
 struct Estimate {
     //! Estimated number of claiming nodes, from the settled blocks seen at
@@ -62,6 +69,9 @@ enum class ClaimResult {
     NOT_IMPROVED,
     //! For a block not in the window: dropped silently, not checked
     UNKNOWN_BLOCK,
+    //! Its sender had MAX_PEER_CHECKS_PER_TIP claims checked since the tip
+    //! changed: ignored, not checked, no penalty
+    OVER_BUDGET,
     //! From a peer that was never added (AddPeer): ignored, not checked
     UNKNOWN_PEER,
     //! Its proof is bad: the sender misbehaves
@@ -163,7 +173,8 @@ public:
     //! Received claims by what checking them took; they add up to m_received.
     //! Dropped before the proof check: they name a block outside the window,
     //! or improve nothing and come from a peer that has delivered a checked
-    //! claim (m_sources).
+    //! claim (m_sources), or their sender is over its budget
+    //! (MAX_PEER_CHECKS_PER_TIP).
     std::atomic<uint64_t> m_unverified{0};
     //! Proof checked and good: an improvement (unless a better claim or a
     //! window move came meanwhile), or a claim from a peer not yet a source,
@@ -219,6 +230,8 @@ private:
     std::set<NodeId> m_sources GUARDED_BY(m_mutex);
     //! The peers of m_peer_known that connected to us
     std::set<NodeId> m_peer_inbound GUARDED_BY(m_mutex);
+    //! Claims checked per peer since the tip changed
+    std::map<NodeId, uint32_t> m_peer_checks GUARDED_BY(m_mutex);
 };
 
 namespace detail {
