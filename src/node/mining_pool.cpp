@@ -869,6 +869,17 @@ UniValue MiningPoolManager::GetMiningJobJSON(const Config &config,
         TicksSinceEpoch<std::chrono::seconds>(GetAdjustedTime());
     int64_t curtime = std::max<int64_t>(tmpl.min_time, adjustedTime);
     const uint32_t nBits = tmpl.nBits;
+    // The target the job's blocks must meet. Bits the strict rule does not
+    // decode would leave it zero: the request is answered as one to try
+    // again, and no job is made.
+    lotus::v2::Hash pow_limit_bytes{};
+    std::memcpy(pow_limit_bytes.data(), consensusParams.powLimit.begin(), 32);
+    lotus::v2::Hash v2_target_bytes{};
+    if (!lotus::v2::DecodeTarget(nBits, pow_limit_bytes, v2_target_bytes)) {
+        throw MiningJobRetry("The template's bits give no target");
+    }
+    uint256 network_target;
+    std::memcpy(network_target.begin(), v2_target_bytes.data(), 32);
 
     // The job's payments are worked out from the unpaid shares as the chain
     // has them at the block the job builds on. A block that arrived since
@@ -995,13 +1006,6 @@ UniValue MiningPoolManager::GetMiningJobJSON(const Config &config,
     candidate_header.nHeight = static_cast<uint64_t>(tmpl.next_height);
     candidate_header.hashMerkleRoot = hashMerkleRoot;
     candidate_header.hashStateRoot = hashStateRoot;
-
-    lotus::v2::Hash pow_limit_bytes{};
-    std::memcpy(pow_limit_bytes.data(), consensusParams.powLimit.begin(), 32);
-    lotus::v2::Hash v2_target_bytes{};
-    lotus::v2::DecodeTarget(nBits, pow_limit_bytes, v2_target_bytes);
-    uint256 network_target;
-    std::memcpy(network_target.begin(), v2_target_bytes.data(), 32);
 
     const lotus::v2::Hash body_hash_bytes = lotus::v2::BodyHash(
         GetActiveV2ChainId(), candidate_header.ToV2Header());
