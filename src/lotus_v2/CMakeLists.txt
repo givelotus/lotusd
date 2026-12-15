@@ -230,6 +230,14 @@ target_link_libraries(test_lotus_v2_vm PRIVATE lotus_v2_validation)
 add_executable(test_lotus_v2_vm_simulation test_vm_simulation.cpp)
 target_link_libraries(test_lotus_v2_vm_simulation PRIVATE lotus_v2_validation)
 
+# Review tool: work done per unit of cost charged. Not in the default test
+# run; it exits nonzero while a script can do far more work than it pays for.
+add_executable(test_vm_cost_work test_vm_cost_work.cpp)
+target_link_libraries(test_vm_cost_work PRIVATE lotus_v2_validation)
+# Review tool: the VM's wide arithmetic against OpenSSL's big numbers.
+add_executable(test_vm_numeric_oracle test_vm_numeric_oracle.cpp)
+target_link_libraries(test_vm_numeric_oracle PRIVATE lotus_v2_validation)
+
 add_executable(test_lotus_v2_deferred_checks test_deferred_checks.cpp)
 target_link_libraries(test_lotus_v2_deferred_checks PRIVATE lotus_v2_header)
 
