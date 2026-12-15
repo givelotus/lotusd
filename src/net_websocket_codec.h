@@ -82,6 +82,16 @@ public:
     /** Append a Close frame (once) */
     void EncodeClose(uint16_t code, std::vector<uint8_t> &out);
 
+    /**
+     * Whether a pong is owed. Decode() does not answer each ping: the answer
+     * to the latest one stands for the earlier ones (RFC 6455 section
+     * 5.5.3), so a peer that pings without reading costs one pong. None is
+     * owed once Close is sent.
+     */
+    bool PongOwed() const { return m_pong_owed && !m_close_sent; }
+    /** Append the owed pong, if any */
+    void EncodePong(std::vector<uint8_t> &out);
+
     struct DecodeResult {
         //! Wire bytes consumed from the input
         size_t consumed{0};
@@ -91,11 +101,11 @@ public:
 
     /**
      * Decode complete frames from `in`. P2P bytes are appended to `plain`,
-     * frames to send back (pong, close reply) to `reply`. In P2P_V2 mode each
-     * message is appended as its 8-byte little-endian length and the message,
-     * so the P2P layer sees its boundaries. Decoding stops once a message's
-     * worth (PlainMessageLimit()) has been appended; complete frames may be
-     * left unconsumed.
+     * a close reply to `reply`; a ping makes a pong owed (PongOwed()). In
+     * P2P_V2 mode each message is appended as its 8-byte little-endian
+     * length and the message, so the P2P layer sees its boundaries.
+     * Decoding stops once a message's worth (PlainMessageLimit()) has been
+     * appended; complete frames may be left unconsumed.
      */
     DecodeResult Decode(Span<const uint8_t> in, std::vector<uint8_t> &plain,
                         std::vector<uint8_t> &reply);
@@ -134,6 +144,9 @@ private:
     bool m_message_compressed{false};
     bool m_peer_closed{false};
     bool m_close_sent{false};
+    //! The latest ping's payload, while its pong is owed
+    std::vector<uint8_t> m_pong;
+    bool m_pong_owed{false};
     uint64_t m_wire_sent{0};
     uint64_t m_wire_recv{0};
     uint64_t m_independent_recv{0};
