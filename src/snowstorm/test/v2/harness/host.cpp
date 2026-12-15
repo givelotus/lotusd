@@ -142,6 +142,8 @@ public:
         std::map<FetchId, FetchExpectation> fetches;
         std::optional<FetchId> largest_fetch_token;
         std::optional<PollId> largest_poll_id;
+        /** §6.11 step 3 [v5.44]: the root R of this node's latest adoption proof polls, on this tip. */
+        std::optional<Root> proof_root;
         std::deque<PollRecord> polls;
         std::unique_ptr<o::journal::LiveSet> model;
         std::vector<Root> overlay_roots;
@@ -814,7 +816,32 @@ public:
             require(f.batch[i].tx->txid() == f.batch[i].key.txid && f.batch[i].tx->tx_hash() == f.batch[i].key.tx_hash, "Frozen handle differs");
         }
         require(!batch.empty(), "an empty batch was emitted");
-        {
+        if (after.counters.batches_adopted > before.counters.batches_adopted) {
+            // §6.11 steps 2 and 5 [v5.44]: a freeze by adoption freezes S in place of W: its root is the R its proof
+            // polls named, its members are the node's own active or retired bodies, no two spend one outpoint, and every
+            // tracked parent is frozen or a member. Its other guards and the root are checked below as at any freeze.
+            require(after.counters.batches_adopted == before.counters.batches_adopted + 1, "two adoptions in one call");
+            require(owner.proof_root.has_value(), "a freeze by adoption with no proof poll sent on this tip");
+            require(!before.idle, "a freeze by adoption while idle");
+            const auto own = [&](BodyClass cls) { return keys_of_class(before, cls); };
+            const auto active = own(BodyClass::active), retired = own(BodyClass::retired), frozen = own(BodyClass::frozen);
+            std::set<TxId> txids, tracked;
+            for (const auto &key : batch) txids.insert(key.txid);
+            for (const auto &b : before.bodies) tracked.insert(b.key.txid);
+            std::set<TxId> frozen_txids;
+            for (const auto &key : frozen) frozen_txids.insert(key.txid);
+            std::set<OutPointKey> spent;
+            for (const auto &entry : f.batch) {
+                require(active.contains(entry.key) || retired.contains(entry.key), "an adopted member that wasn't this node's active or retired body");
+                require(entry.tx != nullptr, "an adopted member with no body");
+                for (const auto &input : entry.tx->spent_inputs()) {
+                    require(spent.insert(input).second, "two adopted members spend one outpoint");
+                    if (!txids.contains(input.txid) && tracked.contains(input.txid)) {
+                        require(frozen_txids.contains(input.txid), "an adopted member's tracked parent is neither frozen nor adopted");
+                    }
+                }
+            }
+        } else {
             auto bodies_frozen = batch;
             for (const auto &key : owner.absent) bodies_frozen.erase(key);
             require(bodies_frozen == working_of(before), "a batch differs from W before the freezing call");
@@ -826,9 +853,54 @@ public:
         const auto expected = oracle_root(overlay);
         require(f.overlay_root == expected, "Frozen overlay root differs from an independent recomputation");
         require(f.overlay_view && f.overlay_view->root() == expected && f.overlay_view->size() == overlay.size(), "overlay view differs");
+        if (after.counters.batches_adopted > before.counters.batches_adopted) {
+            require(expected == *owner.proof_root, "an adopted batch's root isn't the R its proof polls named");
+        }
         owner.overlay_roots.push_back(expected);
         for (const auto &key : batch) owner.model->note_frozen(to_oracle(key));
         (void)after;
+    }
+    /** §6.11 steps 3 and 6 [v5.44]: a freeze by adoption's proof poll. The node's S isn't reported, so B is found as
+     * the subset of the ending round's A_cap of the poll's set_size whose one cell is the poll's, where that is few
+     * enough sets to try; otherwise only the cell's count is checked. The adopted batch itself is audited as any freeze. */
+    void check_proof_poll(NodeId n, const Send &send, const oracle_wire::Poll &poll, const Stats &after, const Stats &before) {
+        auto &owner = node(n);
+        require(after.counters.adoption_proof_polls > before.counters.adoption_proof_polls, "a POLL at the next epoch that isn't a counted proof poll");
+        require(poll.header.prefix == poll.root, "a proof poll's root isn't its prefix root R");
+        require(poll.header.prefix != oracle_root(frozen_keys(owner, after)), "a proof poll at this node's own prefix");
+        require(poll.root != after.working_root, "a proof poll for this node's own working root");
+        require(!owner.largest_poll_id || poll.header.poll_id > *owner.largest_poll_id, "poll_id not strictly increasing");
+        owner.largest_poll_id = poll.header.poll_id;
+        require(poll.n == 1 && poll.cells.size() == 1, "a proof poll without exactly one cell");
+        owner.proof_root = poll.root;
+        const std::vector<ShortId> a_cap(before.advertised_ids.begin(), before.advertised_ids.end());
+        require(poll.set_size <= a_cap.size(), "a proof poll's set is larger than A_cap");
+        require(poll.cells[0].count == static_cast<std::int32_t>(poll.set_size), "a proof poll's cell doesn't count set_size IDs");
+        // C(|A_cap|, set_size), stopping once past the enumeration bound.
+        constexpr std::uint64_t ENUMERATED = 4096;
+        std::uint64_t subsets = 1;
+        for (std::uint64_t i = 0; i < poll.set_size && subsets <= ENUMERATED; ++i) subsets = subsets * (a_cap.size() - i) / (i + 1);
+        std::optional<std::set<ShortId>> b;
+        if (subsets <= ENUMERATED) {
+            std::vector<bool> chosen(a_cap.size(), false);
+            std::fill(chosen.begin(), chosen.begin() + static_cast<std::ptrdiff_t>(poll.set_size), true);
+            do {
+                snowstorm_oracle::IdSet ids;
+                for (std::size_t i = 0; i < a_cap.size(); ++i) {
+                    if (chosen[i]) ids.insert(a_cap[i]);
+                }
+                if (poll.cells[0] == encoded_cell(ids, 0)) b = std::set<ShortId>(ids.begin(), ids.end());
+            } while (!b && std::prev_permutation(chosen.begin(), chosen.end()));
+            require(b.has_value(), "a proof poll's cell encodes no subset of A_cap of its set_size");
+        }
+        PollRecord record;
+        record.node = n;
+        record.peer = send.peer;
+        record.poll = poll;
+        if (b) record.a_cap = *b;
+        record.sent = now();
+        owner.polls.push_back(std::move(record));
+        while (owner.polls.size() > 4096) owner.polls.pop_front();
     }
     /** §§6.1,6.3,6.4: every frame a node emits, against the independent encoder's rules. */
     void check_send(NodeId n, const Send &send, const Stats &after, const Stats &before, const oracle_wire::Parsed *inbound_poll) {
@@ -860,6 +932,13 @@ public:
         if (std::holds_alternative<oracle_wire::RepairReq>(*parsed.message) || std::holds_alternative<oracle_wire::RepairReply>(*parsed.message)) return;
         if (const auto *poll = std::get_if<oracle_wire::Poll>(&*parsed.message)) {
             require(poll->header.tip == owner.tip.context, "POLL for a stale tip");
+            // §6.11 step 3 [v5.44]: a freeze by adoption's proof poll is the one POLL at another epoch than the node's:
+            // epoch k+1, prefix root and root both R, not this node's prefix or working root, one cell encoding B, the
+            // round's A_cap without S. It goes out at a round end that froze nothing, so k is still the node's epoch.
+            if (poll->header.epoch == after.epoch + 1) {
+                check_proof_poll(n, send, *poll, after, before);
+                return;
+            }
             require(poll->header.epoch == after.epoch, "POLL epoch differs");
             require(poll->header.prefix == oracle_root(frozen_keys(owner, after)), "POLL prefix differs");
             require(!owner.largest_poll_id || poll->header.poll_id > *owner.largest_poll_id, "poll_id not strictly increasing");
@@ -1787,6 +1866,7 @@ void Host::change_tip(NodeId n, TipSpec tip) {
     owner.fetches.clear();
     owner.polls.clear();
     owner.overlay_roots.clear();
+    owner.proof_root.reset();
     owner.known.clear();
     owner.has_tip = true;
     owner.absent.clear(); // §11.3: a tip clears O.
