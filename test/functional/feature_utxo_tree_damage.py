@@ -19,7 +19,8 @@ Each time exactly one of these may happen:
   peer's, the peer accepts a block it mines and it accepts the peer's.
 
 When the node meets the damage while it answers a peer's request for the
-coin set, the request goes unanswered and the peer is not blamed.
+coin set, it stops as anywhere else, and the peer is not blamed; a request
+for a state the node does not hold is no failure and goes unanswered.
 
 It may never run with another tree than the peer's (it would mine a block the
 peer rejects for its state root), and never call a block of the peer invalid
@@ -518,23 +519,22 @@ class UtxoTreeDamageTest(BitcoinTestFramework):
         offset = os.path.getsize(self.victim.debug_log_path)
         self.start_node(0)
         asker = self.victim.add_p2p_connection(FastSyncPeer())
-        # The whole coin set of the tip: the node reads every coin's record.
-        asker.send_and_ping(
+        # A state the node does not hold is not a failure: a request for a
+        # block it does not know goes unanswered and the node runs on.
+        asker.send_and_ping(msg_getutxoroots(bytes(32)))
+        assert asker.last_utxoroots is None
+        assert_equal(self.victim.getbestblockhash(), self.peer.getbestblockhash())
+        # The whole coin set of the tip: the node reads every coin's record,
+        # meets the damage and stops, naming the store, as it does wherever
+        # it meets it. The peer is not blamed.
+        asker.send_message(
             msg_getutxoroots(block_hash_to_v2_id(self.victim.getbestblockhash()))
         )
-        self.wait_until(
-            lambda: "HandleGetUtxoRoots: utxo tree" in self.log_since(offset)
-        )
-        # No answer, and nothing held against the peer that asked.
-        asker.sync_with_ping()
+        outcome, said = self.stopped(offset)
         assert asker.last_utxoroots is None
-        assert asker.is_connected
-        assert_equal(len(self.victim.getpeerinfo()), 1)
-        assert_equal(self.victim.getbestblockhash(), self.peer.getbestblockhash())
-        assert not REJECTED.search(self.log_since(offset))
-        self.victim.disconnect_p2ps()
-        self.stop_node(0)
-        self.log.info("  the request went unanswered, the peer was kept, the node ran on")
+        assert not REJECTED.search(said)
+        assert "Misbehaving" not in said and "Discouraging" not in said, said
+        self.log.info(f"  answering a peer: {outcome}")
         self.heal()
 
         self.log.info("The file cut short")

@@ -356,3 +356,7 @@ Lotus:
   tip one after the other, each lower than the last, made work and memory
   grow with the square of how far down it went: 0.6 seconds and 11 MB
   for 250 blocks of 200 outputs each, held until the tree was next written.
+- A failure of the UTXO tree store while the node answers `getutxoroots`,
+  `getutxoshard` or `getblockundo` stops the node, as such a failure does
+  elsewhere, instead of being logged while the node runs on. A request for
+  a block whose state the node does not hold is still answered as before.

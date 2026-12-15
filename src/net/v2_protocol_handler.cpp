@@ -2598,9 +2598,10 @@ void V2PeerProtocolHandler::HandleGetUtxoRoots(
     m_connman.PushMessage(&pfrom,
                           NetMsg::Make(NetMsgType::UTXOROOTS, Span{payload}));
 } catch (const V2StateCacheError &failure) {
-    // This node could not read the state it was asked for. The request
-    // goes unanswered; the peer did nothing wrong.
-    LogError("%s: %s\n", __func__, failure.what());
+    // The node's own tree store failed: a state that is not held is no
+    // failure, it is answered by not answering. The peer did nothing wrong,
+    // and the node cannot go on with a store it cannot read.
+    StopOnTreeStoreFailure(m_chainman.GetNotifications(), failure);
 }
 
 void V2PeerProtocolHandler::HandleUtxoRoots(
@@ -2772,9 +2773,10 @@ void V2PeerProtocolHandler::HandleGetUtxoShard(
     m_connman.PushMessage(&pfrom,
                           NetMsg::Make(NetMsgType::UTXOSHARD, Span{payload}));
 } catch (const V2StateCacheError &failure) {
-    // This node could not read the state it was asked for. The request
-    // goes unanswered; the peer did nothing wrong.
-    LogError("%s: %s\n", __func__, failure.what());
+    // The node's own tree store failed: a state that is not held is no
+    // failure, it is answered by not answering. The peer did nothing wrong,
+    // and the node cannot go on with a store it cannot read.
+    StopOnTreeStoreFailure(m_chainman.GetNotifications(), failure);
 }
 
 void V2PeerProtocolHandler::HandleUtxoShard(
@@ -3041,9 +3043,10 @@ void V2PeerProtocolHandler::HandleGetBlockUndo(
     m_connman.PushMessage(&pfrom,
                           NetMsg::Make(NetMsgType::BLOCKUNDO, Span{payload}));
 } catch (const V2StateCacheError &failure) {
-    // This node could not read the state it was asked for. The request
-    // goes unanswered; the peer did nothing wrong.
-    LogError("%s: %s\n", __func__, failure.what());
+    // The node's own tree store failed: a state that is not held is no
+    // failure, it is answered by not answering. The peer did nothing wrong,
+    // and the node cannot go on with a store it cannot read.
+    StopOnTreeStoreFailure(m_chainman.GetNotifications(), failure);
 }
 
 void V2PeerProtocolHandler::HandleBlockUndo(
