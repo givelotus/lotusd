@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cassert>
 #include <chrono>
 #include <cstring>
 #include <functional>
@@ -793,6 +794,19 @@ bool BatchSigCollector::Add(std::span<const uint8_t> pubkey,
     return true;
 }
 
+void BatchSigCollector::AddParsed(std::span<const uint8_t, 32> pubkey,
+                                  std::span<const uint8_t, 64> parsed,
+                                  std::span<const uint8_t> sig,
+                                  const Hash &msg) {
+    assert(sig.size() >= 64);
+    BatchSigItem item;
+    std::memcpy(item.pubkey.data(), pubkey.data(), 32);
+    std::memcpy(item.parsed_pubkey.data(), parsed.data(), 64);
+    std::memcpy(item.sig.data(), sig.data(), 64);
+    item.msg = msg;
+    items_.push_back(item);
+}
+
 bool BatchSigCollector::AddLegacySchnorr(std::span<const uint8_t> pubkey,
                                          std::span<const uint8_t> sig64,
                                          const uint8_t *msg32,
@@ -819,7 +833,33 @@ bool BatchSigCollector::AddLegacySchnorr(std::span<const uint8_t> pubkey,
     return true;
 }
 
+void BatchSigCollector::AddDeferred(const DeferredSigItem &item,
+                                    DeferredSigVerifier verifier) {
+    assert(verifier != nullptr);
+    assert(deferred_verifier_ == nullptr || deferred_verifier_ == verifier);
+    deferred_verifier_ = verifier;
+    deferred_items_.push_back(item);
+}
+
+namespace {
+// Deferred data signatures are dear (a strict Ed25519 check takes
+// milliseconds), so every worker gets a share even of a short list.
+size_t DeferredThreads(size_t total_items, size_t requested_threads) {
+    if (total_items < 2) return 1;
+    size_t hw = requested_threads;
+    if (hw == 0) {
+        hw = std::min<size_t>(
+            std::max<size_t>(std::thread::hardware_concurrency(), 1), 16);
+    }
+    return std::min(hw, total_items);
+}
+} // namespace
+
 void BatchSigCollector::Merge(const BatchSigCollector &other) {
+    if (!other.deferred_items_.empty()) {
+        for (const auto &item : other.deferred_items_)
+            AddDeferred(item, other.deferred_verifier_);
+    }
     if (!other.items_.empty()) {
         items_.insert(items_.end(), other.items_.begin(), other.items_.end());
     }
@@ -830,6 +870,11 @@ void BatchSigCollector::Merge(const BatchSigCollector &other) {
 }
 
 void BatchSigCollector::Merge(BatchSigCollector &&other) {
+    if (!other.deferred_items_.empty()) {
+        for (const auto &item : other.deferred_items_)
+            AddDeferred(item, other.deferred_verifier_);
+        other.deferred_items_.clear();
+    }
     if (!other.items_.empty()) {
         if (items_.empty()) {
             items_ = std::move(other.items_);
@@ -891,6 +936,32 @@ bool BatchSigCollector::VerifyAll(size_t num_threads) const {
                 if (begin >= end || !all_valid.load(std::memory_order_relaxed))
                     return;
                 if (!VerifyLegacyBatchSlice(all.subspan(begin, end - begin))) {
+                    all_valid.store(false, std::memory_order_relaxed);
+                }
+            };
+            util::GetParallelRangeExecutor().Run(
+                threads, 1, [&](size_t first, size_t last) {
+                    for (size_t t = first; t < last; ++t) run_chunk(t);
+                });
+            if (!all_valid.load(std::memory_order_relaxed)) return false;
+        }
+    }
+
+    if (!deferred_items_.empty()) {
+        const size_t threads =
+            DeferredThreads(deferred_items_.size(), num_threads);
+        const std::span<const DeferredSigItem> all(deferred_items_.data(),
+                                                   deferred_items_.size());
+        if (threads <= 1) {
+            if (!deferred_verifier_(all)) return false;
+        } else {
+            std::atomic<bool> all_valid{true};
+            auto run_chunk = [&](size_t t) {
+                const size_t begin = (all.size() * t) / threads;
+                const size_t end = (all.size() * (t + 1)) / threads;
+                if (begin >= end || !all_valid.load(std::memory_order_relaxed))
+                    return;
+                if (!deferred_verifier_(all.subspan(begin, end - begin))) {
                     all_valid.store(false, std::memory_order_relaxed);
                 }
             };
@@ -975,6 +1046,13 @@ BatchSigCollector::FirstFailingIndex(size_t num_threads) const {
                     }
                 }
             }
+        }
+    }
+
+    // Deferred data signatures one at a time, in order.
+    for (size_t k = 0; k < deferred_items_.size(); ++k) {
+        if (!deferred_verifier_(std::span(&deferred_items_[k], 1))) {
+            return items_.size() + legacy_items_.size() + k;
         }
     }
 

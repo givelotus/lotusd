@@ -20916,8 +20916,8 @@
       "description": "Token mint: the issuer (key 3) spends a 100 XPI coin and mints 1,000,000 units of the token whose ID is the `Issued` mint root to key 1 (bare-key coins and outputs).",
       "scenario_description": "Mainnet block 1, the calibration point: full bootstrap reserve R_0 = 42 trillion XPI, tip work W_g equal to the reference work, so S = 10,013,580.322265 + 2,400,000 XPI = S_ref and I = 1; recent blocks empty. The rate is 14,800.",
       "size_bytes": 431,
-      "transaction_hex": "07000000000000000000000002000200c07fb03adcfd134755d9ec41fa62947e39cf46860a75fc94c3ad2e4e70cad53400000000ffffffff0100012220f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9bb000140a47bbcd585bbb0c3a40a5f80c25fb06409cc01ed9812a6e3eb195a4c65ba9ff3245b01ff2511eec62d6d5c914a2a223ac6333e316f5a253cec47b818ca686dfd71f1fe58b157e5c7000b46b8e3f793615814617fb596d7f803feed0b2e66061d00000000ffffffff03274e7d20f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9bc79794e000140f9e74b9b1bd77429750402fddf428437b8a5d4f7110950287bfd69f4aa41c182e522160b80ae90e069eafc009c0a440584da26f427a83af2e1bfc02c1f6470e60140420f000000000071f1fe58b157e5c7000b46b8e3f793615814617fb596d7f803feed0b2e66061d01658e1b85137c19de4f404013bdbf889b58d03c1c5b6fd964fd20870098a21cba01010000ba43f50500000000015a4ea0e3643f8db37b6c44cf8b43426a4b54cabaa6e460bd25f2dc9e454facd3010100",
-      "txid": "dcf6e46675a780e46a80df1211cd35e9ddf78012e005a91549be966269760841",
+      "transaction_hex": "07000000000000000000000002000200c07fb03adcfd134755d9ec41fa62947e39cf46860a75fc94c3ad2e4e70cad53400000000ffffffff0100012220f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9bb00014049b0f2f225fffce482ad8ff8da60c41ecfe25cc63bfd223a11dfcd668c3c293dba2156b5a5e5455642b612864cad5d8dd5ef6e87fb07cec662cfeb1572854da571f1fe58b157e5c7000b46b8e3f793615814617fb596d7f803feed0b2e66061d00000000ffffffff03274e7d20f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9bc79794e000140944f2e4bed12d4ba34b93af966abdcd82a3227c13e2252e4e302a85eec4c2516eedc8a08f38c5aa9de0a53e38907efea586d3600eafc99abec6a72336a8f0db00140420f000000000071f1fe58b157e5c7000b46b8e3f793615814617fb596d7f803feed0b2e66061d01658e1b85137c19de4f404013bdbf889b58d03c1c5b6fd964fd20870098a21cba010100003247f50500000000015a4ea0e3643f8db37b6c44cf8b43426a4b54cabaa6e460bd25f2dc9e454facd3010100",
+      "txid": "2ca6fc72c69c5cb483f33fb0d470a50623167a01349dabdc6fe8ef7ef572f00b",
       "spent_coins": [
         {
           "input": 0,
@@ -20937,11 +20937,11 @@
       "cost": {
         "invocation_charges_cu": [
           246,
-          261
+          201
         ],
         "invocation_charges_derived": true,
-        "linear_cost_cu": 1369,
-        "transaction_cost_cu": 1369
+        "linear_cost_cu": 1309,
+        "transaction_cost_cu": 1309
       },
       "network": "mainnet",
       "inputs": {
@@ -20962,28 +20962,28 @@
       },
       "rate_per_kcu": "14800",
       "floor_rate_per_kcu": "3700",
-      "cost_fee_atoms": "20262",
+      "cost_fee_atoms": "19374",
       "token_outputs": 1,
       "token_burn_atoms": "20000",
       "coins_spent": 1,
       "coins_created": 2,
       "coins_removed": 0,
-      "floor_fee_atoms": "5066",
+      "floor_fee_atoms": "4844",
       "removal_discount_atoms": "0",
-      "relay_fee_atoms": "40262",
-      "fee_paid_atoms": "40262",
+      "relay_fee_atoms": "39374",
+      "fee_paid_atoms": "39374",
       "consensus_block_alone": {
-        "coinbase_hex": "07000000000000000000000001000100db43e45329947d47b3d2f8b71ebef2aa3cd231abc87901fc43e474bbfd92fb8bd0070000ffffffff0200006ccd0b434a0b000001798b79d43ffab8f84abd80d86c36000c4992c16fa4967a77e7ca2b78c0f9989a010100",
+        "coinbase_hex": "07000000000000000000000001000100db43e45329947d47b3d2f8b71ebef2aa3cd231abc87901fc43e474bbfd92fb8bd0070000ffffffff020000b0cb0b434a0b000001798b79d43ffab8f84abd80d86c36000c4992c16fa4967a77e7ca2b78c0f9989a010100",
         "coinbase_size_bytes": 103,
         "coinbase_linear_cost_cu": 206,
         "coinbase_transaction_cost_cu": 206,
         "frame_prefix_bytes": 4,
-        "block_cost_cu": 1575,
+        "block_cost_cu": 1515,
         "block_size_limit": "32000000",
-        "fee_floor_atoms": "5066",
-        "burned_fees_atoms": "10131",
+        "fee_floor_atoms": "4844",
+        "burned_fees_atoms": "9687",
         "required_underclaim_atoms": "0",
-        "coinbase_payout_atoms": "12413580332396"
+        "coinbase_payout_atoms": "12413580331952"
       }
     },
     {
@@ -20994,8 +20994,8 @@
       "description": "HTLC claim: the recipient (key 1) reveals the preimage and signs; a 5 XPI HTLC coin paid to key 1's bare-key script.",
       "scenario_description": "Mainnet block 1, the calibration point: full bootstrap reserve R_0 = 42 trillion XPI, tip work W_g equal to the reference work, so S = 10,013,580.322265 + 2,400,000 XPI = S_ref and I = 1; recent blocks empty. The rate is 14,800.",
       "size_bytes": 312,
-      "transaction_hex": "07000000000000000000000001000100f59fd6d40f207acaafd13c258873706fb98177f28c05e6fe9ccf33171edbd63800000000ffffffff0100014b7ab820425ed4e4a36b30ea21b90e21c712c649e8214c29b7eaf68089d1039c6e55384c924e7d2079be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798bc79794e012ac1c0a06b32302afa7583864a5fc874521e29fc7e5ffc5c6b54cbb30f2d9ba70240f908d337e1ff77bd0b6cbb4771afa84a8c51f1aca08752ad317e60be9aafa7bebc662a9d34d01c64e4439404978d2452d518e629bbe48080432f7db5588f7721204242424242424242424242424242424242424242424242424242424242424242006d154c000000000001658e1b85137c19de4f404013bdbf889b58d03c1c5b6fd964fd20870098a21cba010100",
-      "txid": "dcb54d8fbd2c8d63ea5e5e527c3538e1641af9218ad0bf79758d8f77117dbba6",
+      "transaction_hex": "07000000000000000000000001000100f59fd6d40f207acaafd13c258873706fb98177f28c05e6fe9ccf33171edbd63800000000ffffffff0100014b7ab820425ed4e4a36b30ea21b90e21c712c649e8214c29b7eaf68089d1039c6e55384c924e7d2079be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798bc79794e012ac1c0a06b32302afa7583864a5fc874521e29fc7e5ffc5c6b54cbb30f2d9ba70240265c2ca9170f61cf73f66cd3e41f4b13c33c8ef448ee0cdb8111e8ace5edd158b37bb09f0b3f7a3e5ddb97ea5eb86934a5871a7e774d71ac587eb608b7ffdfff20424242424242424242424242424242424242424242424242424242424242424200e5184c000000000001658e1b85137c19de4f404013bdbf889b58d03c1c5b6fd964fd20870098a21cba010100",
+      "txid": "b84812d2068fb2084dc9dfe9950d73bd0635288e0a54e0ddf772cb60847c35d4",
       "spent_coins": [
         {
           "input": 0,
@@ -21009,11 +21009,11 @@
       ],
       "cost": {
         "invocation_charges_cu": [
-          307
+          247
         ],
         "invocation_charges_derived": true,
-        "linear_cost_cu": 931,
-        "transaction_cost_cu": 931
+        "linear_cost_cu": 871,
+        "transaction_cost_cu": 871
       },
       "network": "mainnet",
       "inputs": {
@@ -21034,28 +21034,28 @@
       },
       "rate_per_kcu": "14800",
       "floor_rate_per_kcu": "3700",
-      "cost_fee_atoms": "13779",
+      "cost_fee_atoms": "12891",
       "token_outputs": 0,
       "token_burn_atoms": "0",
       "coins_spent": 1,
       "coins_created": 1,
       "coins_removed": 0,
-      "floor_fee_atoms": "3445",
+      "floor_fee_atoms": "3223",
       "removal_discount_atoms": "0",
-      "relay_fee_atoms": "13779",
-      "fee_paid_atoms": "13779",
+      "relay_fee_atoms": "12891",
+      "fee_paid_atoms": "12891",
       "consensus_block_alone": {
-        "coinbase_hex": "07000000000000000000000001000100db43e45329947d47b3d2f8b71ebef2aa3cd231abc87901fc43e474bbfd92fb8bd0070000ffffffff020000c2c00b434a0b000001798b79d43ffab8f84abd80d86c36000c4992c16fa4967a77e7ca2b78c0f9989a010100",
+        "coinbase_hex": "07000000000000000000000001000100db43e45329947d47b3d2f8b71ebef2aa3cd231abc87901fc43e474bbfd92fb8bd0070000ffffffff02000006bf0b434a0b000001798b79d43ffab8f84abd80d86c36000c4992c16fa4967a77e7ca2b78c0f9989a010100",
         "coinbase_size_bytes": 103,
         "coinbase_linear_cost_cu": 206,
         "coinbase_transaction_cost_cu": 206,
         "frame_prefix_bytes": 4,
-        "block_cost_cu": 1137,
+        "block_cost_cu": 1077,
         "block_size_limit": "32000000",
-        "fee_floor_atoms": "3445",
-        "burned_fees_atoms": "6890",
+        "fee_floor_atoms": "3223",
+        "burned_fees_atoms": "6446",
         "required_underclaim_atoms": "0",
-        "coinbase_payout_atoms": "12413580329154"
+        "coinbase_payout_atoms": "12413580328710"
       }
     },
     {
@@ -21066,8 +21066,8 @@
       "description": "HTLC refund: after height 1,000 the sender (key 2) signs; the transaction lock is (1000 << 8) | 1; the 5 XPI HTLC coin returns to key 2.",
       "scenario_description": "Mainnet block 1, the calibration point: full bootstrap reserve R_0 = 42 trillion XPI, tip work W_g equal to the reference work, so S = 10,013,580.322265 + 2,400,000 XPI = S_ref and I = 1; recent blocks empty. The rate is 14,800.",
       "size_bytes": 260,
-      "transaction_hex": "0700000001e803000000000001000100f59fd6d40f207acaafd13c258873706fb98177f28c05e6fe9ccf33171edbd63800000000ffffffff010001384e10e8030000000000000000000000000000f37a20c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5bc794e0119f85c5da34dfa3440c856856ca881cd27d86a437e07ec77ff8528dbba8994f9014036df004a35dd8592564d019a78e3146f5e403def7292c72bf45ba15313f2faf92ea15a2013ec9dc99b4d71377faed71e82c235c644fb5952d34e3a47e39f0bc500001d4c0000000000010f2e291bd65f382bca830596ace15a231a0cf4c6c70316ed61fe9c5c84832051010100",
-      "txid": "524625e3378b3314f1bd03b1272cc4b699274e6da63247c1e848c9d7eccc646f",
+      "transaction_hex": "0700000001e803000000000001000100f59fd6d40f207acaafd13c258873706fb98177f28c05e6fe9ccf33171edbd63800000000ffffffff010001384e10e8030000000000000000000000000000f37a20c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5bc794e0119f85c5da34dfa3440c856856ca881cd27d86a437e07ec77ff8528dbba8994f90140a4cb30c0fb661679c20d5e3574c8f9975bd826b7be671de2d482282a53fed15111836e972846618f5f41857362f4ce79a3eca9664ab7605301e4100e33a4edf50078204c0000000000010f2e291bd65f382bca830596ace15a231a0cf4c6c70316ed61fe9c5c84832051010100",
+      "txid": "5d92ff1fcc0023371a2caae0953f7d712d07ed2825baf0b0e1157550c3a17a68",
       "spent_coins": [
         {
           "input": 0,
@@ -21081,11 +21081,11 @@
       ],
       "cost": {
         "invocation_charges_cu": [
-          280
+          220
         ],
         "invocation_charges_derived": true,
-        "linear_cost_cu": 800,
-        "transaction_cost_cu": 800
+        "linear_cost_cu": 740,
+        "transaction_cost_cu": 740
       },
       "network": "mainnet",
       "inputs": {
@@ -21106,28 +21106,28 @@
       },
       "rate_per_kcu": "14800",
       "floor_rate_per_kcu": "3700",
-      "cost_fee_atoms": "11840",
+      "cost_fee_atoms": "10952",
       "token_outputs": 0,
       "token_burn_atoms": "0",
       "coins_spent": 1,
       "coins_created": 1,
       "coins_removed": 0,
-      "floor_fee_atoms": "2960",
+      "floor_fee_atoms": "2738",
       "removal_discount_atoms": "0",
-      "relay_fee_atoms": "11840",
-      "fee_paid_atoms": "11840",
+      "relay_fee_atoms": "10952",
+      "fee_paid_atoms": "10952",
       "consensus_block_alone": {
-        "coinbase_hex": "07000000000000000000000001000100db43e45329947d47b3d2f8b71ebef2aa3cd231abc87901fc43e474bbfd92fb8bd0070000ffffffff020000f9bc0b434a0b000001798b79d43ffab8f84abd80d86c36000c4992c16fa4967a77e7ca2b78c0f9989a010100",
+        "coinbase_hex": "07000000000000000000000001000100db43e45329947d47b3d2f8b71ebef2aa3cd231abc87901fc43e474bbfd92fb8bd0070000ffffffff0200003dbb0b434a0b000001798b79d43ffab8f84abd80d86c36000c4992c16fa4967a77e7ca2b78c0f9989a010100",
         "coinbase_size_bytes": 103,
         "coinbase_linear_cost_cu": 206,
         "coinbase_transaction_cost_cu": 206,
         "frame_prefix_bytes": 4,
-        "block_cost_cu": 1006,
+        "block_cost_cu": 946,
         "block_size_limit": "32000000",
-        "fee_floor_atoms": "2961",
-        "burned_fees_atoms": "5920",
+        "fee_floor_atoms": "2739",
+        "burned_fees_atoms": "5476",
         "required_underclaim_atoms": "0",
-        "coinbase_payout_atoms": "12413580328185"
+        "coinbase_payout_atoms": "12413580327741"
       }
     },
     {
@@ -24490,8 +24490,8 @@
       "description": "Token mint: the issuer (key 3) spends a 100 XPI coin and mints 1,000,000 units of the token whose ID is the `Issued` mint root to key 1 (bare-key coins and outputs).",
       "scenario_description": "Subsidy S_ref at tip work a quarter of the reference work: I = 4, sqrt(I) = 2.",
       "size_bytes": 431,
-      "transaction_hex": "07000000000000000000000002000200c07fb03adcfd134755d9ec41fa62947e39cf46860a75fc94c3ad2e4e70cad53400000000ffffffff0100012220f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9bb000140d1b1a69f9d4330c54071918e45dc0d4e368f94c623b9f62405a773c89ac5a9a212002cb91444a9e0195249fa8e7452e26e1377b8765a9b5a9e639a48f585123471f1fe58b157e5c7000b46b8e3f793615814617fb596d7f803feed0b2e66061d00000000ffffffff03274e7d20f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9bc79794e00014097f9ac87508aaad7212d8bbc2a9d03d53a76884c149ab46a2a6a55078d491a302d0919bbdc85ee0ed088506a359f091e95ddb542ad874f0da09e0319ddfa6fb10140420f000000000071f1fe58b157e5c7000b46b8e3f793615814617fb596d7f803feed0b2e66061d01658e1b85137c19de4f404013bdbf889b58d03c1c5b6fd964fd20870098a21cba0101000075a6f40500000000015a4ea0e3643f8db37b6c44cf8b43426a4b54cabaa6e460bd25f2dc9e454facd3010100",
-      "txid": "02b00969613d735c59fb775cd6cb9c03ae79c0b805af503df704a3104fe26d83",
+      "transaction_hex": "07000000000000000000000002000200c07fb03adcfd134755d9ec41fa62947e39cf46860a75fc94c3ad2e4e70cad53400000000ffffffff0100012220f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9bb000140c3a954f9a2b54a3299d9e77f1f96cd7ef7e1f8eb8abf9496a5328c14fd510093b10b0e48eab66b04d9d4a0468edad258233c8621ea78ab52b98fe8d6827ed09471f1fe58b157e5c7000b46b8e3f793615814617fb596d7f803feed0b2e66061d00000000ffffffff03274e7d20f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9bc79794e0001406ed0f8df756d358661c8a2491a25d654cdf9af76e5473c10d3d87014bda401a4471fbbe7954b657d9a80a419b5a549dea5d83b626e3ce97a5245a54aa81e0a430140420f000000000071f1fe58b157e5c7000b46b8e3f793615814617fb596d7f803feed0b2e66061d01658e1b85137c19de4f404013bdbf889b58d03c1c5b6fd964fd20870098a21cba0101000065adf40500000000015a4ea0e3643f8db37b6c44cf8b43426a4b54cabaa6e460bd25f2dc9e454facd3010100",
+      "txid": "6ee55080e6ba2212cb151830c0958e1ba6ba0a4e4916a1323958e2124c5f2060",
       "spent_coins": [
         {
           "input": 0,
@@ -24511,11 +24511,11 @@
       "cost": {
         "invocation_charges_cu": [
           246,
-          261
+          201
         ],
         "invocation_charges_derived": true,
-        "linear_cost_cu": 1369,
-        "transaction_cost_cu": 1369
+        "linear_cost_cu": 1309,
+        "transaction_cost_cu": 1309
       },
       "network": "mainnet",
       "inputs": {
@@ -24536,28 +24536,28 @@
       },
       "rate_per_kcu": "29600",
       "floor_rate_per_kcu": "7400",
-      "cost_fee_atoms": "40523",
+      "cost_fee_atoms": "38747",
       "token_outputs": 1,
       "token_burn_atoms": "40000",
       "coins_spent": 1,
       "coins_created": 2,
       "coins_removed": 0,
-      "floor_fee_atoms": "10131",
+      "floor_fee_atoms": "9687",
       "removal_discount_atoms": "0",
-      "relay_fee_atoms": "80523",
-      "fee_paid_atoms": "80523",
+      "relay_fee_atoms": "78747",
+      "fee_paid_atoms": "78747",
       "consensus_block_alone": {
-        "coinbase_hex": "07000000000000000000000001000100db43e45329947d47b3d2f8b71ebef2aa3cd231abc87901fc43e474bbfd92fb8bd0070000ffffffff020000fef40b434a0b000001798b79d43ffab8f84abd80d86c36000c4992c16fa4967a77e7ca2b78c0f9989a010100",
+        "coinbase_hex": "07000000000000000000000001000100db43e45329947d47b3d2f8b71ebef2aa3cd231abc87901fc43e474bbfd92fb8bd0070000ffffffff02000086f10b434a0b000001798b79d43ffab8f84abd80d86c36000c4992c16fa4967a77e7ca2b78c0f9989a010100",
         "coinbase_size_bytes": 103,
         "coinbase_linear_cost_cu": 206,
         "coinbase_transaction_cost_cu": 206,
         "frame_prefix_bytes": 4,
-        "block_cost_cu": 1575,
+        "block_cost_cu": 1515,
         "block_size_limit": "32000000",
-        "fee_floor_atoms": "10131",
-        "burned_fees_atoms": "20262",
+        "fee_floor_atoms": "9687",
+        "burned_fees_atoms": "19374",
         "required_underclaim_atoms": "0",
-        "coinbase_payout_atoms": "12413580342526"
+        "coinbase_payout_atoms": "12413580341638"
       }
     },
     {
@@ -25630,8 +25630,8 @@
       "description": "HTLC claim: the recipient (key 1) reveals the preimage and signs; a 5 XPI HTLC coin paid to key 1's bare-key script.",
       "scenario_description": "Subsidy S_ref at tip work half the reference work: I = 2, sqrt(I) irrational.",
       "size_bytes": 312,
-      "transaction_hex": "07000000000000000000000001000100f59fd6d40f207acaafd13c258873706fb98177f28c05e6fe9ccf33171edbd63800000000ffffffff0100014b7ab820425ed4e4a36b30ea21b90e21c712c649e8214c29b7eaf68089d1039c6e55384c924e7d2079be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798bc79794e012ac1c0a06b32302afa7583864a5fc874521e29fc7e5ffc5c6b54cbb30f2d9ba702403524d2f9106b26c2b52cf5f53b3b24ff57d34c97136f366e91a8a87ded6a19b48c9848b1b31cd9a3c2d3692dbe47e65902afa1908ee52763afa7ae10861d0fa12042424242424242424242424242424242424242424242424242424242424242420020ff4b000000000001658e1b85137c19de4f404013bdbf889b58d03c1c5b6fd964fd20870098a21cba010100",
-      "txid": "7f3f9b8b321cd76de0c7e1f09f27c498fe30bc4f0243550cc2e11de74bbbfc3c",
+      "transaction_hex": "07000000000000000000000001000100f59fd6d40f207acaafd13c258873706fb98177f28c05e6fe9ccf33171edbd63800000000ffffffff0100014b7ab820425ed4e4a36b30ea21b90e21c712c649e8214c29b7eaf68089d1039c6e55384c924e7d2079be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798bc79794e012ac1c0a06b32302afa7583864a5fc874521e29fc7e5ffc5c6b54cbb30f2d9ba7024043125b236c2134e0e978faafa79f33bb9044a9f99c9c2ce25b8ae24fed82eafe211669fdcc46a79107678910347bfa9ffcd5829a3865b8349ca90e3612dc743d2042424242424242424242424242424242424242424242424242424242424242420008044c000000000001658e1b85137c19de4f404013bdbf889b58d03c1c5b6fd964fd20870098a21cba010100",
+      "txid": "88fe7d809e9adedba8df82eb41d93080d56e792491eb11b4daa9b360aaf9262f",
       "spent_coins": [
         {
           "input": 0,
@@ -25645,11 +25645,11 @@
       ],
       "cost": {
         "invocation_charges_cu": [
-          307
+          247
         ],
         "invocation_charges_derived": true,
-        "linear_cost_cu": 931,
-        "transaction_cost_cu": 931
+        "linear_cost_cu": 871,
+        "transaction_cost_cu": 871
       },
       "network": "mainnet",
       "inputs": {
@@ -25670,28 +25670,28 @@
       },
       "rate_per_kcu": "20932",
       "floor_rate_per_kcu": "5233",
-      "cost_fee_atoms": "19488",
+      "cost_fee_atoms": "18232",
       "token_outputs": 0,
       "token_burn_atoms": "0",
       "coins_spent": 1,
       "coins_created": 1,
       "coins_removed": 0,
-      "floor_fee_atoms": "4872",
+      "floor_fee_atoms": "4558",
       "removal_discount_atoms": "0",
-      "relay_fee_atoms": "19488",
-      "fee_paid_atoms": "19488",
+      "relay_fee_atoms": "18232",
+      "fee_paid_atoms": "18232",
       "consensus_block_alone": {
-        "coinbase_hex": "07000000000000000000000001000100db43e45329947d47b3d2f8b71ebef2aa3cd231abc87901fc43e474bbfd92fb8bd0070000ffffffff020000e9cb0b434a0b000001798b79d43ffab8f84abd80d86c36000c4992c16fa4967a77e7ca2b78c0f9989a010100",
+        "coinbase_hex": "07000000000000000000000001000100db43e45329947d47b3d2f8b71ebef2aa3cd231abc87901fc43e474bbfd92fb8bd0070000ffffffff02000075c90b434a0b000001798b79d43ffab8f84abd80d86c36000c4992c16fa4967a77e7ca2b78c0f9989a010100",
         "coinbase_size_bytes": 103,
         "coinbase_linear_cost_cu": 206,
         "coinbase_transaction_cost_cu": 206,
         "frame_prefix_bytes": 4,
-        "block_cost_cu": 1137,
+        "block_cost_cu": 1077,
         "block_size_limit": "32000000",
-        "fee_floor_atoms": "4872",
-        "burned_fees_atoms": "9744",
+        "fee_floor_atoms": "4558",
+        "burned_fees_atoms": "9116",
         "required_underclaim_atoms": "0",
-        "coinbase_payout_atoms": "12413580332009"
+        "coinbase_payout_atoms": "12413580331381"
       }
     },
     {
@@ -25702,8 +25702,8 @@
       "description": "Token mint: the issuer (key 3) spends a 100 XPI coin and mints 1,000,000 units of the token whose ID is the `Issued` mint root to key 1 (bare-key coins and outputs).",
       "scenario_description": "I = 1, recent blocks half full: the fullness term is about 200 times the base rate.",
       "size_bytes": 431,
-      "transaction_hex": "07000000000000000000000002000200c07fb03adcfd134755d9ec41fa62947e39cf46860a75fc94c3ad2e4e70cad53400000000ffffffff0100012220f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9bb0001406512f58b82bbeef4613b91dae7328140e0f9db78e472d8e1f332161a0e3d2fa65bf0f990ce042a35fe1df6cc244a6655d07071a8fb068ba00012e1e68c52ac1f71f1fe58b157e5c7000b46b8e3f793615814617fb596d7f803feed0b2e66061d00000000ffffffff03274e7d20f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9bc79794e000140dfe4b0b49fe9b78534fd7a69b838738a97135c482620b3a35f3db7f6b137cb096eb96f9d1b0b59c05162e76469ec6585c2a7338b46c127c6185733383bf27d980140420f000000000071f1fe58b157e5c7000b46b8e3f793615814617fb596d7f803feed0b2e66061d01658e1b85137c19de4f404013bdbf889b58d03c1c5b6fd964fd20870098a21cba01010000cef4b50500000000015a4ea0e3643f8db37b6c44cf8b43426a4b54cabaa6e460bd25f2dc9e454facd3010100",
-      "txid": "28bd68edafe9d318d7e47b7d97209c89c5272ba21dab7ad9240397d16355814a",
+      "transaction_hex": "07000000000000000000000002000200c07fb03adcfd134755d9ec41fa62947e39cf46860a75fc94c3ad2e4e70cad53400000000ffffffff0100012220f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9bb00014002af69404c490154b4d68e2d79f7ff8e08507c1db8bbff03fbe66b520dbdc4771124d52e3df1108534fe87c55902007f2550464fcc94519bb4d48a27e2a1d7af71f1fe58b157e5c7000b46b8e3f793615814617fb596d7f803feed0b2e66061d00000000ffffffff03274e7d20f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9bc79794e000140f5ba8e1b27e065a19b434f5b55f4c99de8a3a25ac6a13d0eba06ba39f508697b131a71bb99e4402ab54f3b0ce2116e0cbd23e2a25635af73443bf742bc5af0840140420f000000000071f1fe58b157e5c7000b46b8e3f793615814617fb596d7f803feed0b2e66061d01658e1b85137c19de4f404013bdbf889b58d03c1c5b6fd964fd20870098a21cba0101000096beb80500000000015a4ea0e3643f8db37b6c44cf8b43426a4b54cabaa6e460bd25f2dc9e454facd3010100",
+      "txid": "7c2c86b9dbfc05b6a322d79782f3f72c334508433a2f7dfb6ce86a42e860b999",
       "spent_coins": [
         {
           "input": 0,
@@ -25723,11 +25723,11 @@
       "cost": {
         "invocation_charges_cu": [
           246,
-          261
+          201
         ],
         "invocation_charges_derived": true,
-        "linear_cost_cu": 1369,
-        "transaction_cost_cu": 1369
+        "linear_cost_cu": 1309,
+        "transaction_cost_cu": 1309
       },
       "network": "mainnet",
       "inputs": {
@@ -25748,28 +25748,28 @@
       },
       "rate_per_kcu": "3045459",
       "floor_rate_per_kcu": "761365",
-      "cost_fee_atoms": "4169234",
+      "cost_fee_atoms": "3986506",
       "token_outputs": 1,
       "token_burn_atoms": "20000",
       "coins_spent": 1,
       "coins_created": 2,
       "coins_removed": 0,
-      "floor_fee_atoms": "1042309",
+      "floor_fee_atoms": "996627",
       "removal_discount_atoms": "0",
-      "relay_fee_atoms": "4189234",
-      "fee_paid_atoms": "4189234",
+      "relay_fee_atoms": "4006506",
+      "fee_paid_atoms": "4006506",
       "consensus_block_alone": {
-        "coinbase_hex": "07000000000000000000000001000100db43e45329947d47b3d2f8b71ebef2aa3cd231abc87901fc43e474bbfd92fb8bd0070000ffffffff020000e2742b434a0b000001798b79d43ffab8f84abd80d86c36000c4992c16fa4967a77e7ca2b78c0f9989a010100",
+        "coinbase_hex": "07000000000000000000000001000100db43e45329947d47b3d2f8b71ebef2aa3cd231abc87901fc43e474bbfd92fb8bd0070000ffffffff020000fe0f2a434a0b000001798b79d43ffab8f84abd80d86c36000c4992c16fa4967a77e7ca2b78c0f9989a010100",
         "coinbase_size_bytes": 103,
         "coinbase_linear_cost_cu": 206,
         "coinbase_transaction_cost_cu": 206,
         "frame_prefix_bytes": 4,
-        "block_cost_cu": 1575,
+        "block_cost_cu": 1515,
         "block_size_limit": "32000000",
-        "fee_floor_atoms": "5066",
-        "burned_fees_atoms": "2084617",
+        "fee_floor_atoms": "4844",
+        "burned_fees_atoms": "1993253",
         "required_underclaim_atoms": "0",
-        "coinbase_payout_atoms": "12413582406882"
+        "coinbase_payout_atoms": "12413582315518"
       }
     },
     {
