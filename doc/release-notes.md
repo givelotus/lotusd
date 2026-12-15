@@ -308,3 +308,7 @@ Lotus:
   naming 4,096 large mempool transactions queued all of them (hundreds of
   megabytes) at once. Every transaction is still sent, once and in request
   order.
+- An inbound peer's 128 `netsize` claim checks per tip are its network
+  group's, and are not returned when it disconnects. Before, each connection
+  had its own, so reconnecting, or opening several connections, gave a peer
+  128 more each time.
