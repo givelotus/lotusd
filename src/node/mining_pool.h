@@ -25,7 +25,9 @@
 #include <deque>
 #include <memory>
 #include <mutex>
+#include <map>
 #include <optional>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
@@ -51,21 +53,44 @@ static constexpr bool DEFAULT_MINING_POOL_ENABLED = true;
 /** The pool's default fee, as -poolfeepercent takes it. */
 static constexpr const char *DEFAULT_POOL_FEE_PERCENT = "5";
 static constexpr int64_t DEFAULT_POOL_TARGET_SPACING_SEC = 5;
-static constexpr size_t POOL_JOB_RING_SIZE = 64;
+/**
+ * How long the pool keeps a job after handing it out, and a worker after it
+ * last asked for a job or sent a share. A worker is counted in the pool's
+ * statistics for as long. Two minutes outlasts a long poll (at most 60
+ * seconds) and a block interval.
+ */
+static constexpr int64_t POOL_RECENT_MS = 120'000;
+/** The jobs kept for one worker: its newest, at most this many. */
+static constexpr size_t POOL_WORKER_JOBS = 8;
+/** A share's time may be at most this many seconds after its job's time. */
+static constexpr uint64_t POOL_TIME_ROLL_SEC = 60;
+/** The memory the pool's jobs and share hashes may hold, in bytes. */
+static constexpr size_t POOL_MAX_JOB_BYTES = size_t{64} << 20;
+/** At most this many workers are remembered at once, by ids this long. */
+static constexpr size_t POOL_MAX_WORKERS = 16384;
+static constexpr size_t POOL_MAX_WORKER_ID_SIZE = 128;
 /** A share's weight is its difficulty in units of 1/65536. */
 static constexpr uint64_t POOL_SHARE_WEIGHT_UNIT = 65536;
 /** Unpaid shares are written to disk no more often than this. */
 static constexpr int64_t POOL_UNPAID_SAVE_INTERVAL_MS = 30'000;
 
 /**
- * Active mining job cached in the pool's bounded ring buffer.
+ * A job the pool has handed out to one worker, kept as POOL_RECENT_MS and
+ * POOL_WORKER_JOBS allow.
  */
 struct PoolJob {
     uint64_t job_id{0};
     uint64_t template_id{0};
+    //! The worker it was handed out to, and the share target it was
+    //! handed out with: the worker's then, or the network target if that
+    //! is easier. Its shares are judged against it and weigh what it says.
+    std::string worker_key;
+    uint256 share_target;
+    int64_t issued_ms{0};
     CBlockHeader header_134;
     CTransactionRef coinbase_tx;
-    std::vector<CTransactionRef> template_txs;
+    //! Shared by the jobs built from one template.
+    std::shared_ptr<const std::vector<CTransactionRef>> template_txs;
     lotus::v2::Hash subtree_a_root{};
     lotus::v2::Hash body_hash{};
     BlockHash parent_id{BlockHash()};
@@ -82,7 +107,8 @@ struct PoolJob {
     //! The unpaid work a block of this job pays for, and what it drops.
     std::vector<PoolWork> work;
     bool block_sealed{false};
-    std::unordered_set<uint64_t> submitted_nonces;
+    //! What the job counts towards POOL_MAX_JOB_BYTES, besides its template.
+    size_t bytes{0};
 };
 
 /**
@@ -101,6 +127,10 @@ struct PoolWorker {
     double newsletter_credits_usd_cents{0.0};
     int64_t last_share_time_ms{0};
     std::deque<int64_t> recent_share_intervals_ms;
+    //! When it last asked for a job or sent a share for one.
+    int64_t last_seen_ms{0};
+    //! Its kept jobs, oldest first.
+    std::deque<uint64_t> jobs;
 };
 
 /**
@@ -213,6 +243,8 @@ public:
      * Submit the held block once the real time target has grown to its
      * hash, and drop it if the chain's tip is no longer its parent. The
      * node calls this once a second; a held block waits for nothing else.
+     * It also takes note of the tip and forgets what the pool no longer
+     * keeps (ForgetLocked).
      */
     void ReleaseHeldBlock(::node::NodeContext &node);
 
@@ -349,8 +381,40 @@ private:
 
     uint64_t m_next_job_id{1};
     uint32_t m_next_nonce_prefix{1};
-    std::array<PoolJob, POOL_JOB_RING_SIZE> m_jobs;
+    //! Kept jobs by id, which is the order they were handed out in.
+    std::map<uint64_t, PoolJob> m_jobs;
     std::unordered_map<std::string, PoolWorker> m_workers;
+    //! The transactions of the templates kept jobs were built from, by the
+    //! root that commits to them, and how many kept jobs use each.
+    struct TemplateTxs {
+        std::shared_ptr<const std::vector<CTransactionRef>> txs;
+        size_t jobs{0};
+    };
+    std::map<lotus::v2::Hash, TemplateTxs> m_template_txs;
+    //! The hashes of accepted shares, by the share's time, while a kept job
+    //! could still take the same share again.
+    std::set<std::pair<uint64_t, BlockHash>> m_share_hashes;
+    //! The memory of the kept jobs and their templates.
+    size_t m_job_bytes{0};
+    //! The chain's tip as the pool last saw it: when it built a job, and
+    //! each second (ReleaseHeldBlock). A share is taken only for a job on
+    //! it, and taking a share never waits for cs_main.
+    BlockHash m_tip;
+    //! The time of the last job handed out. Jobs' times never go back.
+    uint64_t m_last_job_time{0};
+    /** Forget a job, and its template once no kept job uses it. */
+    void EraseJobLocked(std::map<uint64_t, PoolJob>::iterator it);
+    /**
+     * Forget what the pool no longer needs to keep, the one place it is
+     * done, before every job and share: jobs handed out more than
+     * POOL_RECENT_MS ago, workers not heard from for as long, the oldest
+     * jobs while their memory passes POOL_MAX_JOB_BYTES, and the share
+     * hashes no kept job could take again.
+     */
+    void ForgetLocked(int64_t now_ms);
+    static bool IsRecent(const PoolWorker &worker, int64_t now_ms) {
+        return now_ms - worker.last_seen_ms <= POOL_RECENT_MS;
+    }
 
     uint64_t m_total_accepted_shares{0};
     uint64_t m_total_rejected_shares{0};
@@ -369,6 +433,9 @@ private:
     void UpdateVarDiffLocked(PoolWorker &worker, int64_t now_ms,
                              const Consensus::Params &params);
     double EstimateWorkerHashrateLocked(const PoolWorker &worker) const;
+    /** The workers heard from in the last POOL_RECENT_MS, and the sum of
+     * their hash rates. */
+    std::pair<uint64_t, double> RecentWorkersLocked() const;
 };
 
 } // namespace lotus::v2::node
