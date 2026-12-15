@@ -106,6 +106,8 @@ size_t MinimalSignedWidth(const Num &value) {
 
 VmBytes Operand(size_t width) {
     VmBytes out(width);
+    // BIN2NUM is also given an empty operand; it has no byte to set.
+    if (width == 0) return out;
     switch (rng() % 9) {
     case 0:
         break; // zero
