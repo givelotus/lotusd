@@ -128,6 +128,11 @@ so a flood of free job requests can delay a new worker's first job; it never
 touches a worker that has found shares. An operator who expects such floods
 should rate-limit `/pool/jobs` per client in front of the node.
 
+`POST /pool/submit` takes the share's fields (`job_id`, `nonce`, `worker`
+or `worker_id`, and optionally `time` or `ntime`) as a JSON object in the
+body, or, with no body, from the query string. A body larger than 4 KiB is
+refused with HTTP 413 (`body-too-large`) before it is parsed.
+
 ## Fee
 
 `poolfeepercent=1.25` (or `-poolfeepercent=1.25`) takes 1.25% of the miner's
