@@ -43,7 +43,7 @@ namespace lotus::v2::node {
 static constexpr bool DEFAULT_MINING_POOL_ENABLED = true;
 static constexpr size_t DEFAULT_POOL_PPLNS_WINDOW = 1000;
 static constexpr int64_t DEFAULT_POOL_TARGET_SPACING_SEC = 5;
-static constexpr size_t POOL_JOB_RING_SIZE = 64;
+static constexpr size_t POOL_JOB_RING_SIZE = 16384;
 
 /**
  * Active mining job cached in the pool's bounded ring buffer.
@@ -53,7 +53,7 @@ struct PoolJob {
     uint64_t template_id{0};
     CBlockHeader header_134;
     CTransactionRef coinbase_tx;
-    std::vector<CTransactionRef> template_txs;
+    std::shared_ptr<const std::vector<CTransactionRef>> template_txs;
     lotus::v2::Hash subtree_a_root{};
     lotus::v2::Hash body_hash{};
     BlockHash parent_id{BlockHash()};
@@ -209,7 +209,16 @@ private:
 
     uint64_t m_next_job_id{1};
     uint32_t m_next_nonce_prefix{1};
-    std::array<PoolJob, POOL_JOB_RING_SIZE> m_jobs;
+    // Heap-backed ring buffer (sized to POOL_JOB_RING_SIZE in constructor) so
+    // stack-allocated MiningPoolManager instances stay small while holding
+    // 16,384 concurrent jobs.
+    std::vector<PoolJob> m_jobs;
+    // Shared immutable non-coinbase transaction list for the most recent
+    // template so thousands of jobs on the same tip avoid cloning block txs.
+    uint64_t m_cached_template_id{0};
+    BlockHash m_cached_template_parent{BlockHash()};
+    lotus::v2::Hash m_cached_template_subtree_a{};
+    std::shared_ptr<const std::vector<CTransactionRef>> m_cached_template_txs;
     std::unordered_map<std::string, PoolWorker> m_workers;
     std::deque<PPLNSShare> m_pplns_window;
 
