@@ -1916,7 +1916,8 @@ BOOST_AUTO_TEST_CASE(repair_ends_and_limits) {
     request = std::get<RepairReq>(*parse(again.bytes).message);
     node.apply(WireMessage{again.peer, frame(ReplyAbstain{request.header, AbstainReason::resource_limited})}, now);
     BOOST_CHECK_EQUAL(node.stats().counters.repair_aborted, aborted_before + 2);
-    // A failed body keys by hash, and a later reply doesn't fetch it again.
+    // A donor without the body is that donor's fault, not the hash's: the record ends with no
+    // hash mark, and a later reply fetches the body again (T50 covers the outcomes that mark it).
     now += 1000000;
     auto next = started_repair(node, now, mine);
     request = std::get<RepairReq>(*parse(next.bytes).message);
@@ -1930,7 +1931,9 @@ BOOST_AUTO_TEST_CASE(repair_ends_and_limits) {
     BOOST_CHECK(node.stats().rejected.empty());
     next = started_repair(node, now, mine);
     request = std::get<RepairReq>(*parse(next.bytes).message);
-    BOOST_CHECK(node.apply(WireMessage{next.peer, frame(reply_to(request, 1, {theirs->tx_hash()}))}, now).empty());
+    const auto refetched = node.apply(WireMessage{next.peer, frame(reply_to(request, 1, {theirs->tx_hash()}))}, now);
+    BOOST_REQUIRE_EQUAL(refetched.size(), 1U);
+    BOOST_CHECK(std::holds_alternative<FetchBody>(refetched[0]));
 }
 namespace {
 std::vector<Poll> polls_in(const Actions &actions) {
