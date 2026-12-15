@@ -35,6 +35,7 @@ target_link_libraries(lotus_v2_header PUBLIC Boost::headers)
 
 target_sources(lotus_v2_header PRIVATE fast_sync.cpp)
 target_sources(lotus_v2_header PRIVATE utxo_tree_store.cpp utxo_tree_cache.cpp)
+target_sources(lotus_v2_header PRIVATE fast_sync_serve.cpp)
 target_link_libraries(lotus_v2_header PUBLIC lotus_v2_mdbx)
 
 target_sources(lotus_v2_header PRIVATE signing.cpp)
