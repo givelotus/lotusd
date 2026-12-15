@@ -1125,6 +1125,9 @@ ShareSubmissionResult MiningPoolManager::SubmitShare(
     ShareSubmissionResult result;
     const Consensus::Params &consensusParams =
         config.GetChainParams().GetConsensus();
+    // Whether this call took the release of the block it found, so that no
+    // other thread submits it first and leaves the finder uninformed.
+    bool releasing = false;
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         const int64_t now_ms =
@@ -1262,11 +1265,14 @@ ShareSubmissionResult MiningPoolManager::SubmitShare(
             found.job_id = job.job_id;
             found.worker_key = worker.worker_id;
             HoldBlockLocked(std::move(found));
+            releasing = !m_releasing;
+            m_releasing = true;
         }
     }
 
     // Outside m_mutex to avoid lock-order inversion with cs_main.
-    if (ReleaseHeld(node, /*sync_queue=*/true) == result.share_hash) {
+    if (ReleaseHeld(node, /*sync_queue=*/true, releasing) ==
+        result.share_hash) {
         result.block_found = true;
         result.block_hash = result.share_hash;
     }
@@ -1309,7 +1315,8 @@ void MiningPoolManager::ReleaseHeldBlock(::node::NodeContext &node) {
 }
 
 std::optional<BlockHash>
-MiningPoolManager::ReleaseHeld(::node::NodeContext &node, bool sync_queue) {
+MiningPoolManager::ReleaseHeld(::node::NodeContext &node, bool sync_queue,
+                               bool releasing) {
     std::optional<BlockHash> on_chain;
     if (!node.chainman || !m_config) {
         return on_chain;
@@ -1324,9 +1331,11 @@ MiningPoolManager::ReleaseHeld(::node::NodeContext &node, bool sync_queue) {
         HeldBlock held;
         {
             std::lock_guard<std::mutex> lock(m_mutex);
-            if (!m_held || m_releasing) {
+            if (!m_held || (m_releasing && !releasing)) {
+                if (releasing) m_releasing = false;
                 return on_chain;
             }
+            releasing = false;
             held = std::move(*m_held);
             m_held.reset();
             m_releasing = true;
