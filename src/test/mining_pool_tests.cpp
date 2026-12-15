@@ -40,7 +40,9 @@
 #include <util/strencodings.h>
 #include <util/string.h>
 #include <util/time.h>
+#include <scheduler.h>
 #include <validation.h>
+#include <validationinterface.h>
 
 #include <boost/test/unit_test.hpp>
 #include <cmath>
@@ -2155,6 +2157,74 @@ BOOST_FIXTURE_TEST_CASE(rtt_a_block_is_reported_to_its_finder_whoever_submits,
     BOOST_CHECK_EQUAL(joined, BLOCKS);
     BOOST_CHECK_EQUAL(reported, BLOCKS);
     BOOST_CHECK_EQUAL(BlocksFound(), uint64_t(BLOCKS));
+}
+
+// The node submits a held block when its second comes, as the pool started
+// with the node does it. Submitting a block can wait for the validation
+// queue, which only the scheduler's thread serves: a submission there with
+// more than ten callbacks pending waits for itself, holding the chainstate
+// lock, and the node stops following the chain. So the block is never
+// submitted on the scheduler's thread.
+BOOST_FIXTURE_TEST_CASE(rtt_a_held_block_is_not_submitted_by_the_scheduler,
+                        MiningPoolRttSetup) {
+    node::StopMiningPool(m_node);
+    m_node.args->ForceSetArg("-server", "1");
+    m_node.args->ForceSetArg("-miningpool", "1");
+    node::StartMiningPool(m_node, config);
+    pool = node::GetMiningPool(m_node);
+    BOOST_REQUIRE(pool);
+
+    SetMockTime(tip_received + 10);
+    const Work work = NewWork();
+    const auto [nonce, hash] =
+        NonceWhere(work, [&](const BlockHash &h, bool block) {
+            return block &&
+                   !PolicyAllows(h, work.block_time, tip_received + 15);
+        });
+    const int64_t allowed_after = AllowedAfter(hash, work.block_time);
+    BOOST_CHECK(!Submit(work, nonce).block_found);
+    BOOST_REQUIRE(BlockHeld());
+
+    // Where the block is checked: the thread that submits it.
+    struct Checked final : CValidationInterface {
+        BlockHash hash;
+        std::promise<std::thread::id> where;
+        std::atomic<bool> seen{false};
+        void BlockChecked(const CBlock &block,
+                          const BlockValidationState &) override {
+            if (block.GetHash() == hash && !seen.exchange(true)) {
+                where.set_value(std::this_thread::get_id());
+            }
+        }
+    };
+    auto checked = std::make_shared<Checked>();
+    checked->hash = hash;
+    auto where = checked->where.get_future();
+    m_node.validation_signals->RegisterSharedValidationInterface(checked);
+
+    std::promise<std::thread::id> scheduler_thread;
+    m_node.scheduler->scheduleFromNow(
+        [&] { scheduler_thread.set_value(std::this_thread::get_id()); },
+        std::chrono::milliseconds{0});
+    const std::thread::id scheduler_id =
+        scheduler_thread.get_future().get();
+
+    // Its second comes, and nothing but the node's clock releases it.
+    SetMockTime(tip_received + allowed_after);
+    const bool submitted = where.wait_for(std::chrono::seconds{30}) ==
+                           std::future_status::ready;
+    m_node.validation_signals->UnregisterSharedValidationInterface(checked);
+    BOOST_REQUIRE(submitted);
+    BOOST_CHECK(where.get() != scheduler_id);
+    // The pool's thread connects the block and counts it afterwards, so the
+    // tip can move before the count does: wait for both.
+    for (int wait = 0;
+         wait < 5000 && (Tip()->GetBlockHash() != hash || BlocksFound() == 0);
+         ++wait) {
+        UninterruptibleSleep(std::chrono::milliseconds{1});
+    }
+    BOOST_CHECK(Tip()->GetBlockHash() == hash);
+    BOOST_CHECK_EQUAL(BlocksFound(), 1U);
 }
 
 // Of the blocks found too soon on a tip the pool keeps the one with the
