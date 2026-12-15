@@ -119,7 +119,9 @@ is at most 128 bytes, and one that names no payee is refused before any job
 is built. A share never makes a worker. `active_workers` and
 `pool_hashrate` in `getpoolinfo` and `/pool/stats` count the workers the
 pool keeps. A worker that is forgotten keeps its unpaid shares, which are
-kept by payout address ("Who is paid"); its counters, its newsletter credits
+kept by payout address ("Who is paid") until paid or, if all its address
+has unpaid stays worth less than the dust limit, until they expire ("What
+is kept, and what can be lost"); its counters, its newsletter credits
 and its nonce prefix are not kept, and it is given a new prefix when it
 comes back.
 
@@ -153,8 +155,11 @@ that is all it does with money. It holds no funds and owes none: a block's
 whole worker reward goes to workers in that block.
 
 What the pool keeps is work, not money: the shares it has not paid. A share
-is kept until a block pays for it, and it is paid once. Every payment is for
-work already done; nobody is paid ahead.
+is kept until a block pays for it, and it is paid once, with one exception:
+work older than 128 pool blocks whose recipient's unpaid work is all still
+worth less than the dust limit expires unpaid ("What is kept, and what can
+be lost"). All credited work is paid, still unpaid, or expired. Every
+payment is for work already done; nobody is paid ahead.
 
 A coinbase is limited to 10,000 bytes and 256 outputs, which leaves room for
 about 217 worker outputs beside the fee, the staking reward and the treasury.
@@ -221,7 +226,9 @@ The unpaid work stays at about eight rounds' worth (at most 15 to 22 in these
 runs), and at about twelve with 5,000 miners, where a block's outputs cannot
 reach an eighth of it.
 
-**A miner that stops** is paid for all it did. When half of 400 miners
+**A miner that stops** is paid for all it did, unless all its unpaid work
+is worth less than the dust limit, which then expires after 128 pool blocks
+("What is kept, and what can be lost"). When half of 400 miners
 stopped, each was paid in full within 8 pool blocks. When all but one
 stopped, everything was paid within 45.
 
