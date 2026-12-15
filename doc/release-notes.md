@@ -271,3 +271,9 @@ Lotus:
   adjusted time. `rtt.nodetime` changes accordingly. With a time offset
   from peers the reported `nexttarget` no longer differs from the target
   the policy holds the block to.
+- A compressed WebTransport (QUIC) message stops decoding as soon as it
+  passes the peer's message limit. Before, the rest of the frame was still
+  decoded and thrown away, so a peer, even before the version handshake,
+  could send a frame of a megabyte that expanded to tens of gigabytes and
+  hold the network thread for as long as that took. The WebSocket and
+  WebTransport decoders now share one bounded decoder.

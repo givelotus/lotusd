@@ -189,9 +189,21 @@ public:
         }
     }
 
-    /** Convenience overload collecting all output in `out` */
-    void DecompressFrame(Span<const uint8_t> in, std::vector<uint8_t> &out) {
-        DecompressFrame(in, [&out](Span<const uint8_t> chunk) {
+    /**
+     * Feed the next chunk of the incoming stream, appending its output to
+     * `out`. Throws std::runtime_error as soon as the output would pass
+     * `limit` bytes: the rest of `in` is not decoded, so a small chunk that
+     * expands to gigabytes costs no more than `limit`. The session is then
+     * unusable (its stream is mid-frame), as after corrupt input.
+     */
+    void DecompressFrame(Span<const uint8_t> in, std::vector<uint8_t> &out,
+                         uint64_t limit = std::numeric_limits<uint64_t>::max()) {
+        uint64_t produced{0};
+        DecompressFrame(in, [&](Span<const uint8_t> chunk) {
+            if (chunk.size() > limit - produced) {
+                throw std::runtime_error("decompressed message too large");
+            }
+            produced += chunk.size();
             out.insert(out.end(), chunk.begin(), chunk.end());
         });
     }

@@ -184,6 +184,28 @@ BOOST_AUTO_TEST_CASE(frames_follow_the_peer_budget) {
     }
 }
 
+// A stream frame stops decoding as soon as its output passes the limit: the
+// rest of a small frame that would expand to gigabytes is never decoded.
+// The frame ends in a corrupt block, so decoding to its end would fail on
+// that instead of the limit.
+BOOST_AUTO_TEST_CASE(stream_frame_stops_decoding_at_the_limit) {
+    const uint64_t unsolicited{MAX_PROTOCOL_MESSAGE_LENGTH +
+                               CMessageHeader::HEADER_SIZE};
+    P2PZstdSession sender{/*use_dict=*/true};
+    std::vector<uint8_t> body;
+    sender.CompressFrame(std::vector<uint8_t>(64 << 20, 0), body);
+    BOOST_CHECK_LT(body.size(), 64U << 10);
+    // A reserved block type: zstd refuses it when it gets there.
+    body.insert(body.end(), {0x06, 0x00, 0x00});
+    StreamFramer decoder;
+    std::vector<uint8_t> output;
+    std::string error;
+    BOOST_CHECK(!decoder.Decode(StreamClass::BLOCK, quic_frame::FLAG_STREAM,
+                                body, output, error, unsolicited));
+    BOOST_CHECK_MESSAGE(error.find("too large") != std::string::npos, error);
+    BOOST_CHECK_LE(output.size(), unsolicited);
+}
+
 // A frame's length is 64-bit: a frame of 4 GiB or more is admitted when the
 // peer's bound allows it, and refused when it does not. Only the length is
 // fed, and a length reserves nothing.
