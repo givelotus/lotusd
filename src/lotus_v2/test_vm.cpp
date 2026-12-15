@@ -2604,6 +2604,135 @@ void TypedCryptoFailures() {
 // as for any other bad key encoding, whatever the crypto provider says of it.
 // It fails before the signature is looked at, so an empty signature does not
 // turn it into false. An x that is a point's (x = 5) passes, either parity.
+// CHECKDATASIGVERIFY leaves profile 2 checks to a batch verified together
+// (VerifyEd25519Batch). For every vector of gen_ed25519_batch_vectors.py
+// (torsion and small-order keys and commitments whose equation holds, the
+// identity, S >= L, non-canonical encodings, a cancelling pair) the batch
+// gives the verdict of the check alone, alone and mixed with valid
+// signatures, and a failed batch names the first failing signature.
+struct Ed25519Vector {
+    const char *name, *key, *signature, *message;
+    int verdict; // 1 verifies, 0 does not, -1 malformed key
+};
+const Ed25519Vector ED25519_BATCH_VECTORS[] = {
+#include "vm_test/ed25519_batch_vectors.inc"
+};
+void Ed25519BatchEquivalence() {
+    std::vector<std::vector<VmBytes>> valid, invalid;
+    for (const auto &v : ED25519_BATCH_VECTORS) {
+        const std::vector<VmBytes> args{Hex(v.signature), Hex(v.message),
+                                        Hex(v.key), Number(2)};
+        const auto plain = EvaluateVm(Hex("bd9c"), args, PROFILE);
+        const auto inline_verify = EvaluateVm(Hex("c64e"), args, PROFILE);
+        BatchSigCollector batch;
+        const auto deferred =
+            EvaluateVm(Hex("c64e"), args, PROFILE, 0, 0, &batch);
+        if (v.verdict < 0) {
+            for (const auto *result : {&plain, &inline_verify, &deferred})
+                CHECK(result->status == VmStatus::Invalid &&
+                      result->error == "CHECKDATASIG Ed25519 key encoding");
+            CHECK(batch.Empty());
+            continue;
+        }
+        // CHECKDATASIG NOT succeeds exactly when the signature fails.
+        CHECK((plain.status == VmStatus::Success) == (v.verdict == 0));
+        CHECK((inline_verify.status == VmStatus::Success) == (v.verdict == 1));
+        if (v.verdict == 0)
+            CHECK(inline_verify.error == "CHECKDATASIGVERIFY false");
+        CHECK(deferred.status == VmStatus::Success);
+        CHECK(batch.DeferredItems().size() == 1);
+        CHECK(batch.VerifyAll() == (v.verdict == 1));
+        CHECK(batch.FirstFailingIndex() ==
+              (v.verdict == 1 ? std::nullopt : std::optional<size_t>{0}));
+        (v.verdict == 1 ? valid : invalid).push_back(args);
+    }
+    CHECK(valid.size() >= 8 && invalid.size() >= 30);
+    auto collect = [&](const std::vector<std::vector<VmBytes>> &set) {
+        BatchSigCollector batch;
+        for (const auto &args : set)
+            CHECK(EvaluateVm(Hex("c64e"), args, PROFILE, 0, 0, &batch)
+                      .status == VmStatus::Success);
+        return batch;
+    };
+    CHECK(collect(valid).VerifyAll(1) && collect(valid).VerifyAll(4));
+    // One failing signature among the valid ones, at every position.
+    for (size_t k = 0; k < invalid.size(); ++k) {
+        auto set = valid;
+        const size_t at = k % (set.size() + 1);
+        set.insert(set.begin() + at, invalid[k]);
+        const auto batch = collect(set);
+        CHECK(!batch.VerifyAll(1) && !batch.VerifyAll(3));
+        CHECK(batch.FirstFailingIndex() == std::optional<size_t>{at});
+    }
+    // Every failing signature in one batch; the cancelling pair alone.
+    auto all = valid;
+    all.insert(all.end(), invalid.begin(), invalid.end());
+    CHECK(!collect(all).VerifyAll(1));
+    CHECK(collect(all).FirstFailingIndex() ==
+          std::optional<size_t>{valid.size()});
+    const std::vector<std::vector<VmBytes>> pair(invalid.end() - 2,
+                                                 invalid.end());
+    for (int round = 0; round < 8; ++round)
+        CHECK(!collect(pair).VerifyAll(1));
+}
+// CHECKDATASIGVERIFY under every profile, left to one collector: BIP340
+// and Ed25519 to their batches, both ECDSA kinds checked after the scripts
+// in parallel. The collected verdict is the inline one, and a failure among
+// them is found again by checking one at a time.
+void DeferredDataSignaturesEveryProfile() {
+    std::array<uint8_t, 32> secret{};
+    secret[31] = 3; // x-only key f9308a01...
+    lotus::v2::Hash digest{};
+    digest.fill(0x5c);
+    std::vector<uint8_t> bip340;
+    std::string error;
+    CHECK(SignBip340Message(secret, digest, 0, {}, bip340, error));
+    const auto &ed = ED25519_BATCH_VECTORS[0];
+    CHECK(ed.verdict == 1);
+    const std::vector<std::vector<VmBytes>> valid{
+        {bip340, VmBytes(digest.begin(), digest.end()),
+         Hex("f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9"),
+         Number(0)},
+        // RFC 6979 A.2.5, P-256 with SHA-256, message "test".
+        {Hex("f1abb023518351cd71d881567b1ea663ed3efcf6c5132b354f28d3b0b7d38367"
+             "019f4113742a2b14bd25926b49c649155f267e60d3814b4c0cc84250e46f0083"),
+         Hex("9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"),
+         Hex("0360fed4ba255a9d31c961eb74c6356d68c049b8923b61fa6ce669622e60f29fb6"),
+         Number(1)},
+        {Hex(ed.signature), Hex(ed.message), Hex(ed.key), Number(2)},
+        // secp256k1 ECDSA, secret 7, low S, message 00 01 .. 1f.
+        {Hex("5610d8e794eff759418a2b35ced2142befa58012425a89cecf8cc96426ac88c9"
+             "57a8e69a7d78ddadbeb207f9668815832b98657bed41d621453fc95502c3dd86"),
+         Hex("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"),
+         Hex("025cbdf0646e5db4eaa398f365f2ea7a0e3d419b7e0330e39ce92bddedcac4f9bc"),
+         Number(3)},
+    };
+    for (size_t bad = 0; bad <= valid.size(); ++bad) {
+        BatchSigCollector batch;
+        for (size_t k = 0; k < valid.size(); ++k) {
+            auto args = valid[k];
+            if (k == bad) args[1][0] ^= 0x01; // another message
+            // Inline, each verdict is the signature's.
+            CHECK((EvaluateVm(Hex("c64e"), args, PROFILE).status ==
+                   VmStatus::Success) == (k != bad));
+            CHECK((EvaluateVm(Hex("bd"), args, PROFILE).status ==
+                   VmStatus::Success) == (k != bad));
+            // Deferred, the script passes and the collector holds the check.
+            CHECK(EvaluateVm(Hex("c64e"), args, PROFILE, 0, 0, &batch).status ==
+                  VmStatus::Success);
+        }
+        CHECK(batch.Size() == 4 && batch.DeferredItems().size() == 3);
+        const bool all_valid = bad == valid.size();
+        for (const size_t threads : {size_t(1), size_t(3)})
+            CHECK(batch.VerifyAll(threads) == all_valid);
+        CHECK(batch.FirstFailingIndex().has_value() == !all_valid);
+        // The plain form is never deferred.
+        BatchSigCollector unused;
+        CHECK(EvaluateVm(Hex("bd4e"), valid[1], PROFILE, 0, 0, &unused).status ==
+                  VmStatus::Invalid &&
+              unused.Empty());
+    }
+}
 void P256KeyOffTheCurve() {
     const auto off_curve = Hex(
         "020000000000000000000000000000000000000000000000000000000000000001");
@@ -3036,6 +3165,8 @@ int main() {
     PreparedTransactionOwnership();
     PreparedTransactionMoveOwnership();
     P256KeyOffTheCurve();
+    Ed25519BatchEquivalence();
+    DeferredDataSignaturesEveryProfile();
 #ifdef LOTUS_V2_VM_TEST_INSTRUMENTATION
     TypedCryptoFailures();
     SizeBoundsHoldAtEveryStep();
