@@ -28,6 +28,8 @@ from test_framework.wallet import NativeMiniWallet
 from test_framework.wallet_util import bytes_to_wif
 
 LOCK_BLOCKS = 5
+# What the template leaves for the fee, in atoms.
+FEE = 100_000
 
 
 class NativePsbtRelativeLockTest(BitcoinTestFramework):
@@ -46,7 +48,7 @@ class NativePsbtRelativeLockTest(BitcoinTestFramework):
         txin.nFlags, txin.nPathIndex = 1, 0
         txin.vWitnesses = [(program, [], [])]
         tx.vin = [txin]
-        tx.vout = [CTxOut(amount - 10000, b"\x4e")]
+        tx.vout = [CTxOut(amount - FEE, b"\x4e")]
         return tx.serialize().hex()
 
     def run_test(self):
