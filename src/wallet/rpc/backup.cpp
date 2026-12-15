@@ -407,6 +407,13 @@ RPCHelpMan importaddress() {
 
                 CTxDestination dest = DecodeDestination(
                     request.params[0].get_str(), wallet->GetChainParams());
+                // A native address names no script to watch.
+                if (std::holds_alternative<NativeDestination>(dest)) {
+                    throw JSONRPCError(
+                        RPC_INVALID_ADDRESS_OR_KEY,
+                        "Native address \"" + request.params[0].get_str() +
+                            "\" cannot be imported as a script");
+                }
                 if (IsValidDestination(dest)) {
                     if (fP2SH) {
                         throw JSONRPCError(
@@ -1443,6 +1450,12 @@ static UniValue ProcessImportLegacy(
         if (!IsValidDestination(dest)) {
             throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY,
                                "Invalid address \"" + output + "\"");
+        }
+        // A native address names no script to watch.
+        if (std::holds_alternative<NativeDestination>(dest)) {
+            throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY,
+                               "Native address \"" + output +
+                                   "\" cannot be imported as a script");
         }
         script = GetScriptForDestination(dest);
     } else {
