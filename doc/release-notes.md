@@ -380,6 +380,10 @@ Lotus:
   now fails the script as a malformed key, decided by the node itself,
   instead of as an operational error from the crypto library. Which scripts
   and blocks are valid does not change: the script failed either way.
+- `CHECKDATASIG`'s rule is the node's (owner decision of 2026-12-15, now
+  stated in P03): a malformed key is a script error, an empty signature
+  pushes false, and any other signature must be 64 bytes and verify, or the
+  script fails (NULLFAIL). Validity does not change.
 - `dumpwallet` fails, and removes the file, when the dump could not be
   written whole (for example on a full disk); it used to report success
   with a truncated dump. `importwallet` imports what it can read and then
