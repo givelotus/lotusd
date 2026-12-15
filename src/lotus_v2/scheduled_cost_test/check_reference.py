@@ -25,7 +25,7 @@ from lotus_v2_reference.signing import (  # noqa: E402
     Input, Transaction, TxProfile, Witness, decode_transaction, encode_transaction,
 )
 
-OUTPUT_PROFILE = OutputProfile(16, 16, 844, 8192)
+OUTPUT_PROFILE = OutputProfile(4, 6, 227, 8192)
 TX_PROFILE = TxProfile(256, 256, 256, 10000, 65535, 8192, 64)
 VM = ac.approved_vm_profile()
 
