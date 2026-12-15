@@ -4947,6 +4947,25 @@ BuildAncestorHistoryFrontier(const CBlockIndex *pindex) {
     return frontier;
 }
 
+bool Chainstate::CheckFastSyncPivotChoice(const CBlockIndex *pivot,
+                                          std::string &error) const {
+    AssertLockHeld(::cs_main);
+    if (!pivot) {
+        error = "Missing pivot";
+        return false;
+    }
+    if (pivot->nStatus.isInvalid()) {
+        error = "Pivot is marked invalid";
+        return false;
+    }
+    const CBlockIndex *tip = m_chain.Tip();
+    if (tip && pivot->nChainWork < tip->nChainWork) {
+        error = "Pivot has less work than the chain's tip";
+        return false;
+    }
+    return true;
+}
+
 bool Chainstate::ActivateVerifiedFastSyncPivot(
     CBlockIndex *pindex_pivot,
     const std::vector<lotus::v2::Coin> &coins,
@@ -4957,6 +4976,9 @@ bool Chainstate::ActivateVerifiedFastSyncPivot(
     if (!IsSnapSyncEnabled()) { error = "snapsync disabled"; return false; }
     if (!pindex_pivot || !HasCoinsViews()) {
         error = "Missing pivot or coins view";
+        return false;
+    }
+    if (!CheckFastSyncPivotChoice(pindex_pivot, error)) {
         return false;
     }
     // The pivot block's own coinbase coins are not in its tree: they enter
