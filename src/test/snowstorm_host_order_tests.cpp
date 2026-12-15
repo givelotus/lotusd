@@ -4282,7 +4282,7 @@ BOOST_AUTO_TEST_CASE(a_pool_job_holds_the_frozen_overlay_and_nothing_else) {
         lotus::v2::node::PoolJob job;
         pool.GetMiningJobJSON(GetConfig(), m_node, "default", &job);
         std::set<TxId> ids;
-        for (const auto &tx : job.template_txs) ids.insert(tx->GetId());
+        for (const auto &tx : *job.template_txs) ids.insert(tx->GetId());
         return ids;
     }};
     // Nothing frozen yet: selection is ordinary.
