@@ -3046,6 +3046,7 @@ int main() {
     StateVerifyCost();
     PreparedTransactionOwnership();
     PreparedTransactionMoveOwnership();
+    P256KeyOffTheCurve();
 #ifdef LOTUS_V2_VM_TEST_INSTRUMENTATION
     TypedCryptoFailures();
     SizeBoundsHoldAtEveryStep();
