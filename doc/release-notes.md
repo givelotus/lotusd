@@ -367,3 +367,7 @@ Lotus:
   snapshot now removes the half-built snapshot chainstate. Before, such a
   snapshot failed later with an error and left `chainstate_snapshot/` on
   disk.
+- `CHECKDATASIG` with a P-256 key whose x coordinate is not on the curve
+  now fails the script as a malformed key, decided by the node itself,
+  instead of as an operational error from the crypto library. Which scripts
+  and blocks are valid does not change: the script failed either way.
