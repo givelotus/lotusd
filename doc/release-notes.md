@@ -250,3 +250,10 @@ Lotus:
   send its claims for a block largest id first, so that each was checked
   (four curve multiplications on the message handler) and passed on to
   every peer.
+- Installing a fast-sync pivot, loading a UTXO snapshot (`loadtxoutset`) and
+  peeling a block back during fast sync took time growing with the square of
+  the number of coins: each coin added was compared with every coin already
+  held, about 77 seconds at 100,000 coins and hours at a million. Coins are
+  now found through an index, so the same work takes about 3 seconds at a
+  million coins, and a peel step about 10 seconds. The roots computed are
+  unchanged.
