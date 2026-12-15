@@ -279,11 +279,13 @@ public:
         CheckGenesisTargetIsTheWorkAnchor(genesis, m_monetary_network);
 
         // The inherited eCash seeders and fixed seeds would only ever return
-        // eCash nodes. Mainnet has no seed yet: before launch, add the host
-        // name of a public node here, as testnet does. A plain name is
-        // enough (no seeder records needed): a fresh node keeps it as an
-        // outbound peer on the default port and syncs from it.
+        // eCash nodes. The mainnet's public node, a first peer for a node
+        // that knows none. It is not a seeder: finding no seeder records
+        // under the name, ThreadDNSAddressSeed keeps the name as a node's
+        // address on the default port, so the node syncs from it as an
+        // outbound peer, and address gossip gives the rest.
         vSeeds.clear();
+        vSeeds.emplace_back("mainnet.lotus.net");
 
         base58Prefixes[PUBKEY_ADDRESS] = std::vector<uint8_t>(1, 0);
         base58Prefixes[SCRIPT_ADDRESS] = std::vector<uint8_t>(1, 5);
