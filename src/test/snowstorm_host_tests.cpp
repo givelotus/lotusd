@@ -437,19 +437,23 @@ BOOST_AUTO_TEST_CASE(journal_overflow_is_bounded_and_keeps_tip_marks) {
     auto drained{journal.Drain()};
     BOOST_CHECK(drained.overflowed);
     BOOST_CHECK(drained.records.empty());
-    BOOST_REQUIRE(drained.mark);
-    BOOST_CHECK(drained.mark->hash == tip);
+    // The mark waits for the capture that ends the overflow.
+    BOOST_CHECK(!drained.mark);
 
-    // The flag stands until a capture.
+    // The flag stands until a capture, which takes the mark.
     journal.OnTxAdded(SomeTx(rng), 1001);
     BOOST_CHECK(journal.Drain().overflowed);
-    journal.BeginCapture();
+    const auto mark{journal.BeginCapture()};
+    BOOST_REQUIRE(mark);
+    BOOST_CHECK(mark->hash == tip);
+    BOOST_CHECK_EQUAL(mark->height, 3);
     const auto later{SomeTx(rng)};
     journal.OnTxAdded(later, 1002);
     drained = journal.Drain();
     BOOST_CHECK(!drained.overflowed);
     BOOST_REQUIRE_EQUAL(drained.records.size(), 1U);
     BOOST_CHECK(drained.records[0].tx == later);
+    BOOST_CHECK(!drained.mark);
 }
 
 BOOST_AUTO_TEST_CASE(admission_failures_map_to_the_right_outcome) {
