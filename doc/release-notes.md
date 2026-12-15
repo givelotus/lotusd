@@ -1,3 +1,19 @@
+# Lotus 20.0.0-preview.6: before you upgrade
+
+- Every node must be upgraded. This preview changes a consensus rule: the
+  cost of a script that uses STATEVERIFY (details below). A node of this
+  version and a node of an earlier one can disagree on whether a block is
+  valid once such a script is mined. The public testnet is not reset: no
+  script on it has ever used STATEVERIFY, so its chain, genesis and
+  balances stay as they are.
+- Pool miners: a job request can be answered `code: retry`, which means
+  wait and ask again, not an error. `POST /pool/submit` refuses a body
+  larger than 4 KiB with HTTP 413 (`body-too-large`); a share's fields may
+  also be sent in the query string with no body. The embedded wallet's
+  browser miner handles both.
+- Mainnet's seed is `mainnet.lotus.net`. Mainnet still cannot be started:
+  its genesis block is not yet set.
+
 # Bitcoin ABC 0.34.6 Release Notes
 
 Bitcoin ABC version 0.34.6 is now available from:
