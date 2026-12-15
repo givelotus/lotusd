@@ -467,6 +467,75 @@ BOOST_AUTO_TEST_CASE(T48_a_failed_repair_fetch_ends_its_record_which_never_waits
     }
 }
 
+// §6.12 step 4 keys a repair fetch's failure mark by hash, as §7.3 keys a discovery fetch's by ID: only an outcome that
+// holds for the tip marks it, a body bound and invalid, or a refusal other than hold_limit and hold_budget. A donor
+// without the body or with another one (not_found, invalid unbound) is that donor's fault, and a hold_budget refusal is
+// transient: the record ends, the donor is charged as before, and the hash stays fetchable, so a later repair gets the
+// body from an honest donor. A permanent outcome still keeps the hash from being fetched again within the tip.
+// Mutation: marking the hash on every failed outcome leaves the later repair without a fetch, and marking none
+// fetches a body the host has already found invalid or refused.
+BOOST_AUTO_TEST_CASE(T50_only_an_outcome_that_holds_for_the_tip_marks_a_repair_hash) {
+    const auto [b0, b1] = collision_bodies();
+    struct Failure {
+        const char *name;
+        BodyStatus status;
+        BodyBinding binding;
+        RefusalReason refusal;
+        bool for_the_tip;
+    };
+    const Failure failures[] = {
+        {"not_found", BodyStatus::not_found, BodyBinding::unbound, RefusalReason::resource, false},
+        {"invalid unbound", BodyStatus::invalid, BodyBinding::unbound, RefusalReason::resource, false},
+        {"hold_budget", BodyStatus::refused, BodyBinding::matched, RefusalReason::hold_budget, false},
+        {"invalid matched", BodyStatus::invalid, BodyBinding::matched, RefusalReason::resource, true},
+        {"refused by policy", BodyStatus::refused, BodyBinding::matched, RefusalReason::policy, true},
+    };
+    std::uint64_t seed = 50500;
+    for (const auto &failure : failures) {
+        BOOST_TEST_CONTEXT(failure.name) {
+            Rig rig(seed++, {b0});
+            Driver d(rig.host, rig.node);
+            rig.repair->truth.emplace_back(COLLISION_ID, b1->tx_hash());
+            BodyRule failing;
+            failing.status = failure.status;
+            failing.binding = failure.binding;
+            failing.deliver_admission = false;
+            if (failure.binding == BodyBinding::matched) failing.body_tx_hash = b1->tx_hash();
+            if (failure.status == BodyStatus::refused) {
+                failing.refusal = failure.refusal;
+                if (failure.refusal == RefusalReason::hold_budget) failing.hold_scope = HoldScope::donor;
+            }
+            for (const auto peer : rig.peers) rig.host.body_rule(rig.node, peer, COLLISION_ID, failing);
+            d.await();
+            rig.report_same_ids(d, {COLLISION_ID}, K37);
+            d.end_round();
+            BOOST_REQUIRE(rig.host.run_until([&](const Host &h) { return fetches_of(h, rig.node, COLLISION_ID) != 0; }, rig.host.now() + 120000000));
+            rig.host.run_for(2000);
+            BOOST_CHECK(find_body(rig.host.stats(rig.node), key_of(b1)) == nullptr);
+            // Every donor now has the body. A later repair, once the reporters may be asked again.
+            BodyRule honest;
+            honest.body = b1;
+            for (const auto peer : rig.peers) rig.host.body_rule(rig.node, peer, COLLISION_ID, honest);
+            rig.host.run_for(Config{}.repair_peer_interval);
+            d.await();
+            rig.report_same_ids(d, {COLLISION_ID}, K37);
+            d.end_round();
+            if (failure.for_the_tip) {
+                rig.host.run_for(30000000);
+                BOOST_CHECK_GE(rig.host.stats(rig.node).counters.repairs_started, 2U);
+                BOOST_CHECK_EQUAL(fetches_of(rig.host, rig.node, COLLISION_ID), 1U);
+                BOOST_CHECK(find_body(rig.host.stats(rig.node), key_of(b1)) == nullptr);
+            } else {
+                BOOST_CHECK(rig.host.run_until([&](const Host &h) { return find_body(h.stats(rig.node), key_of(b1)) != nullptr; }, rig.host.now() + 120000000));
+                BOOST_CHECK_EQUAL(fetches_of(rig.host, rig.node, COLLISION_ID), 2U);
+                const auto &fetch = rig.host.ledger(rig.node).fetches.back();
+                BOOST_REQUIRE(fetch.expected_tx_hash.has_value());
+                BOOST_CHECK(*fetch.expected_tx_hash == b1->tx_hash());
+            }
+        }
+    }
+}
+
 // Mutation: taking the higher key fails the first check. Adopting below `a` fails the 19-report arm, and
 // not adopting at `a` fails the root. Two bodies in W fail the root in both arms, compatible or not. An
 // ID in X while a body contributes fails the exclusions.
