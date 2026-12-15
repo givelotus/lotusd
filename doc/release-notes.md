@@ -293,3 +293,9 @@ Lotus:
   send an unbounded solicited reply (a block whose size only its header
   bounds). Before, the bound wrapped to about 40 MiB, and a peer sending a
   larger block the node had asked for was disconnected.
+- An inbound WebTransport connection must open its session (the CONNECT
+  and the five class streams) within the QUIC handshake timeout (10 s) of
+  finishing TLS, or it is closed. Before, such a connection never reached
+  the node's peer limits, kept itself open with QUIC PINGs, and held one of
+  the 256 inbound WebTransport slots forever, so 16 addresses could fill
+  them all.
