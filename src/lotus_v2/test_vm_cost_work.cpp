@@ -9,8 +9,10 @@
 // hash, then times scripts and the static cost pass, and reports how many
 // hash-times of work each one does for every unit it is charged.
 //
-// It is a review tool, not part of the default test run: it exits nonzero
-// when a case does more than MAX_RATIO hash-times of work per unit charged.
+// It exits nonzero when a case does more than MAX_RATIO hash-times of work
+// per unit charged. The `static` group, which times the static cost pass,
+// is in the default test run (vm_cost_work_static_test); the rest is a
+// review tool run by hand.
 // Every case below is a script a transaction can reveal within the node's
 // limits (10,000 script bytes, 1,000 stack items, 8,192-byte elements,
 // 1,000,000 units per invocation) unless its name says otherwise.
@@ -299,11 +301,12 @@ int main(int argc, char **argv) {
     }
 
     if (want("static")) {
-        // The size pass copies its whole abstract stack for every
-        // instruction it visits, so its work grows with the square of the
-        // script while the charge grows with its length. A loop whose
-        // literal bound is zero is charged nothing for its body, which the
-        // pass still walks (twice when the body is balanced).
+        // Pricing must take time linear in the script, as its charge does.
+        // These scripts made it quadratic while the size pass copied its
+        // whole abstract stack for every instruction it visited. A loop
+        // whose literal bound is zero is charged nothing for its body,
+        // which the pass still walks: its state after the loop depends on
+        // the body.
         {
             // 0 ENUMERATE { 0 ENUMERATE { push x N, 2DROP x N/2 } } True
             Script s;
@@ -338,6 +341,51 @@ int main(int argc, char **argv) {
             const std::vector<VmBytes> args(65535, VmBytes{});
             StaticCase("static pass alone: 9,999 NOPs, 65,535 arguments", s,
                        args, false);
+        }
+        // Instructions whose rule touches the whole tracked stack, over the
+        // deepest stack a script can build: conditionals, breaks and
+        // computed PICK and ROLL indices.
+        const std::vector<VmBytes> deep(999, VmBytes{});
+        {
+            // 999 arguments, 4,000 pushes, then 1,990 empty conditionals.
+            Script s;
+            s.Ops(0x00, 4000);
+            for (int i = 0; i < 1990; ++i) s.Op(0x00).Op(0x61).Op(0x64);
+            StaticCase("static pass alone: 1,990 IFs over 5,000 items", s,
+                       deep, false);
+        }
+        {
+            Script s;
+            s.Ops(0x00, 4000);
+            for (int i = 0; i < 1990; ++i) s.Op(0x00).Op(0x60).Op(0x7d);
+            StaticCase("static pass alone: 1,990 computed PICKs, 5,000 items",
+                       s, deep, false);
+        }
+        {
+            Script s;
+            s.Ops(0x00, 4000);
+            for (int i = 0; i < 1990; ++i) s.Op(0x00).Op(0x60).Op(0x7e);
+            StaticCase("static pass alone: 1,990 computed ROLLs, 5,000 items",
+                       s, deep, false);
+        }
+        {
+            // A loop body of 1,990 COND_BREAKs that are never taken.
+            Script s;
+            s.Ops(0x00, 4000).Op(0x4e).Op(0x69).Op(0x79);
+            for (int i = 0; i < 1990; ++i) s.Op(0x00).Op(0x4e).Op(0x6d);
+            s.Op(0x6a).Op(0x4e);
+            StaticCase("static pass alone: 1,990 COND_BREAKs, 5,000 items", s,
+                       deep, false);
+        }
+        {
+            // Nested loops whose bodies widen a bound: walked four times.
+            Script s;
+            s.Push(VmBytes(1, 0xaa)).Num(2).Op(0x69).Op(0x79).Num(2).Op(0x69)
+                .Op(0x79);
+            for (int i = 0; i < 4950; ++i) s.Op(0x7a).Op(0x88);
+            s.Op(0x6a).Op(0x6a).Op(0x79).Op(0x4e);
+            StaticCase("static pass alone: nested widening loops", s, {},
+                       false);
         }
     }
 
