@@ -7,6 +7,7 @@
 #include <atomic>
 #include <iostream>
 #include <limits>
+#include <optional>
 #include <thread>
 #include <chainparams.h>
 #include <checkpoints.h>
@@ -17,6 +18,7 @@
 #include <lotus_v2/monetary.h>
 #include <lotus_v2/vendor/blake3/blake3.h>
 #include <util/strencodings.h>
+#include <util/string.h>
 #include <core_io.h>
 #include <key_io.h>
 #include <lotus_v2/address.h>
@@ -303,9 +305,10 @@ BOOST_AUTO_TEST_CASE(find_genesis_nonces, *boost::unit_test::disabled()) {
 // Not a test: what a grinder outside this program needs to search for
 // mainnet's genesis nonce, and the id a nonce gives. Run it by name,
 //   test_bitcoin --run_test=lotus_v2_genesis_tests/mainnet_genesis_work
-// and, for the id of one nonce,
-//   LOTUS_GENESIS_NONCE=<decimal> test_bitcoin --run_test=...
-// The best nonce is the one with the lowest id; it and its id are then set
+// and, for the ids of some nonces and the best of them,
+//   LOTUS_GENESIS_NONCE="<decimal> <decimal> ..." test_bitcoin --run_test=...
+// The best nonce is the one whose id is the lowest little-endian number (the
+// lowest number, not the lowest printed string); it and its id are then set
 // as MAINNET_GENESIS_NONCE and MAINNET_GENESIS_ID in kernel/chainparams.cpp.
 // Everything printed comes from the node's own header serializer and hashes.
 // The printed steps are also followed here with plain BLAKE3 and must give
@@ -355,10 +358,34 @@ BOOST_AUTO_TEST_CASE(mainnet_genesis_work, *boost::unit_test::disabled()) {
         return out;
     };
 
-    if (const char *nonce = std::getenv("LOTUS_GENESIS_NONCE")) {
-        const uint64_t n = std::stoull(nonce);
-        std::cout << "nonce " << n << " block id " << steps(n).id.ToString()
-                  << std::endl;
+    // An id is a 256-bit little-endian number, its last byte the most
+    // significant, compared as MeetsTarget compares it with the target.
+    const auto better = [](const BlockHash &a, const BlockHash &b) {
+        for (int i = 31; i >= 0; --i) {
+            if (a.begin()[i] != b.begin()[i]) {
+                return a.begin()[i] < b.begin()[i];
+            }
+        }
+        return false;
+    };
+    if (const char *nonces = std::getenv("LOTUS_GENESIS_NONCE")) {
+        std::optional<std::pair<uint64_t, BlockHash>> best;
+        for (const std::string &word : util::SplitString(nonces, " ,")) {
+            if (word.empty()) {
+                continue;
+            }
+            const uint64_t n = std::stoull(word);
+            const BlockHash id = steps(n).id;
+            std::cout << "nonce " << n << " block id " << id.ToString()
+                      << std::endl;
+            if (!best || better(id, best->second)) {
+                best.emplace(n, id);
+            }
+        }
+        if (best) {
+            std::cout << "best: nonce " << best->first << " block id "
+                      << best->second.ToString() << std::endl;
+        }
         return;
     }
 
@@ -378,9 +405,11 @@ BOOST_AUTO_TEST_CASE(mainnet_genesis_work, *boost::unit_test::disabled()) {
            "input), 32 bytes\n"
         << "block id  = BLAKE3(\"Lotus/blockid\" || 0x00 || header bytes "
            "0..31 || work hash), 32 bytes\n"
-        << "The id is printed with its bytes reversed, as a 256-bit number "
-           "whose last digest\nbyte is the most significant. The lowest "
-           "printed id is the best.\n"
+        << "The id is printed as its bytes in order, as the node's RPC "
+           "prints hashes. As a number\nit is little-endian: its last byte "
+           "is the most significant, so a good id ends in\nzeros. The best "
+           "id is the lowest number, not the lowest string; given several\n"
+           "nonces in LOTUS_GENESIS_NONCE, this test names the best.\n"
         << "test vectors:\n";
     for (const uint64_t nonce :
          {uint64_t{0}, uint64_t{1}, uint64_t{0x0123456789abcdef},
