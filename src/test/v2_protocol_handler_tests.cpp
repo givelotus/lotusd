@@ -2,6 +2,7 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include <net/snapshot_serving.h>
 #include <net/v2_protocol_handler.h>
 
 #include <avalanche/processor.h>
@@ -172,6 +173,25 @@ void FundTxInputInCoinsTip(ChainstateManager &chainman,
 } // namespace
 
 BOOST_FIXTURE_TEST_SUITE(v2_protocol_handler_tests, RegTestingSetup)
+
+BOOST_AUTO_TEST_CASE(snapshot_reply_size_budget) {
+    BOOST_CHECK_EQUAL(AdditionalReplyUnits(0), 0U);
+    BOOST_CHECK_EQUAL(AdditionalReplyUnits(16384), 0U);
+    BOOST_CHECK_EQUAL(AdditionalReplyUnits(16385), 1U);
+    BOOST_CHECK_EQUAL(AdditionalReplyUnits(4 * 1024 * 1024), 255U);
+}
+
+BOOST_AUTO_TEST_CASE(snapshot_serving_uses_only_nearby_states) {
+    constexpr int tip = 3000;
+    constexpr int target = tip - BLOCK_STATE_RETENTION;
+    BOOST_CHECK(!ServingSource(target, tip, [](int h) { return h == tip; }));
+    const auto source = ServingSource(target, tip, [](int h) {
+        return h == target + MAX_SERVING_REWIND;
+    });
+    BOOST_REQUIRE(source);
+    BOOST_CHECK_EQUAL(*source, target + MAX_SERVING_REWIND);
+    BOOST_CHECK(!ServingSource(target, tip, [](int h) { return h == 0; }));
+}
 
 BOOST_AUTO_TEST_CASE(undo_requires_retained_active_parent) {
     constexpr int tip = BLOCK_STATE_RETENTION + 10;
@@ -1954,6 +1974,53 @@ BOOST_AUTO_TEST_CASE(tachyon_avalanche_snapsync_reverse_peel_and_opt_out) {
     BOOST_CHECK(peerman->SendMessages(config, &peer_honest));
     BOOST_CHECK_EQUAL(v2_handler->GetFastSyncSwarmStatus().banned_swarm_peers, 1U);
     SetMockTime(0s);
+    // A late first shard is still useful. Silence is not a bad proof.
+    const auto start_shards = [&](const std::vector<NodeId> &peers)
+        EXCLUSIVE_LOCKS_REQUIRED(NetEventsInterface::g_msgproc_mutex) {
+        SetMockTime(timeout_start);
+        BOOST_REQUIRE(v2_handler->StartFastSyncSwarm(
+            pivot_hash, peers, /*auto_peel=*/false, swarm_err));
+        const auto roots = lotus::v2::EncodeUtxoRootsMessage(valid_roots_msg);
+        DataStream stream{roots};
+        peerman->ProcessMessage(config, peer_honest, NetMsgType::UTXOROOTS,
+                                stream, cur_time, interrupt);
+    };
+    const auto deliver = [&](size_t index)
+        EXCLUSIVE_LOCKS_REQUIRED(NetEventsInterface::g_msgproc_mutex) {
+        std::vector<uint8_t> bytes;
+        BOOST_REQUIRE(lotus::v2::EncodeUtxoShardMessage(
+            valid_shards.at(index), bytes, swarm_err));
+        DataStream stream{bytes};
+        peerman->ProcessMessage(config, peer_honest, NetMsgType::UTXOSHARD,
+                                stream, cur_time, interrupt);
+    };
+    const auto tick = [&](std::chrono::seconds delta) {
+        SetMockTime(timeout_start + delta);
+        v2_handler->CheckFastSyncTimeouts(peer_honest.GetId(),
+                                          timeout_start + delta);
+        return v2_handler->GetFastSyncSwarmStatus();
+    };
+    start_shards({peer_honest.GetId()});
+    BOOST_REQUIRE_EQUAL(tick(0s).in_flight_shards, 16U);
+    BOOST_CHECK_EQUAL(tick(31s).banned_swarm_peers, 0U);
+    deliver(0);
+    BOOST_CHECK_EQUAL(v2_handler->GetFastSyncSwarmStatus().verified_shards, 1U);
+
+    BOOST_CHECK_EQUAL(tick(60s).in_flight_shards, 0U);
+    BOOST_CHECK_EQUAL(tick(61s).in_flight_shards, 8U);
+
+    // Each reply frees one slot. At 31s only the replacement issued at
+    // 29s is young enough to remain outstanding during the backoff.
+    start_shards({peer_honest.GetId()});
+    tick(29s);
+    deliver(0);
+    BOOST_CHECK_EQUAL(tick(31s).in_flight_shards, 1U);
+    tick(58s);
+    deliver(1);
+    BOOST_CHECK_EQUAL(tick(62s).verified_shards, 2U);
+    BOOST_CHECK_EQUAL(tick(62s).banned_swarm_peers, 0U);
+    SetMockTime(0s);
+
     // Restart the session to retain the independent forged-root regression.
     BOOST_REQUIRE(v2_handler->StartFastSyncSwarm(
         pivot_hash, {peer_bad.GetId(), peer_honest.GetId()},
@@ -3655,6 +3722,33 @@ BOOST_AUTO_TEST_CASE(
     v2_handler->SetPeerServices(peer_honest.GetId(), NODE_UTXO_SHARD);
 
     std::string err;
+    // With another supplier available, reassign the expired requests
+    // without treating a timeout as evidence of corrupt data.
+    {
+        const auto start = GetTime<std::chrono::seconds>();
+        SetMockTime(start);
+        BOOST_REQUIRE(v2_handler->StartFastSyncSwarm(
+            pivot_hash, {202, 203}, /*auto_peel=*/false, err));
+        (void)pop_sent_messages(peer_bad_shard);
+        DataStream roots{valid_roots_wire};
+        BOOST_REQUIRE(v2_handler->TryHandleMessage(
+            peer_bad_shard, NetMsgType::UTXOROOTS, roots, cur_time));
+        auto expired = pop_sent_messages(peer_bad_shard);
+        BOOST_REQUIRE(!expired.empty());
+        (void)pop_sent_messages(peer_honest);
+        SetMockTime(start + 31s);
+        v2_handler->CheckFastSyncTimeouts(202, start + 31s);
+        auto retries = pop_sent_messages(peer_honest);
+        BOOST_REQUIRE_EQUAL(retries.size(), expired.size());
+        for (size_t i = 0; i < retries.size(); ++i) {
+            BOOST_CHECK_EQUAL(retries[i].m_type, NetMsgType::GETUTXOSHARD);
+            BOOST_CHECK(std::ranges::equal(MakeUCharSpan(retries[i].m_recv),
+                                           MakeUCharSpan(expired[i].m_recv)));
+        }
+        BOOST_CHECK_EQUAL(v2_handler->GetFastSyncSwarmStatus().banned_swarm_peers, 0U);
+        SetMockTime(0s);
+    }
+
     BOOST_REQUIRE(v2_handler->StartFastSyncSwarm(
         pivot_hash, {201, 202, 203}, /*auto_peel=*/true, err));
     {
@@ -4050,10 +4144,7 @@ BOOST_AUTO_TEST_CASE(block_relay_tracker) {
     BOOST_CHECK(tracker.Connected(BlockHash{uint256{uint8_t(11)}}, t0));
 }
 
-// A tree store failure met while serving a peer stops the node, unless it
-// is a read of a tree older than the store keeps for its readers: that
-// fails the request alone.
-BOOST_AUTO_TEST_CASE(a_stale_tree_read_while_serving_fails_the_request_alone) {
+BOOST_AUTO_TEST_CASE(only_a_real_store_failure_while_serving_stops_the_node) {
     m_node.notifications->m_shutdown_on_fatal_error = false;
     lotus::v2::net::StopServingOnTreeStoreFailure(
         *m_node.notifications,
