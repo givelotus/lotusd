@@ -3,9 +3,9 @@
 The pool is compiled into the daemon and starts during node initialization when
 RPC service is enabled (`-server=1`). It is enabled by default in that mode;
 `miningpool=0` in the configuration file or `-miningpool=0` disables it. A
-P2P-only node does not create a pool. The existing RPC listener access controls
-and public-listener route restrictions also apply to the pool HTTP routes;
-this change does not add public access or additional authentication.
+P2P-only node does not create a pool. The RPC listener applies its normal access controls.
+The pool also registers `/pool/jobs`, `/pool/submit` and `/pool/stats` on
+`-publicbind` listeners. See the HTTP section for proxy configuration.
 
 Each node owns a separate pool manager. RPC and HTTP handlers retain that node's
 manager throughout each request, including long polling. Shutdown rejects new
