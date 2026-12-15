@@ -587,6 +587,18 @@ bool GetV2BlockStateCoinsAndMonetary(
     uint64_t nHeight,
     std::vector<lotus::v2::Coin> &coins_out,
     lotus::v2::MonetaryState &monetary_out);
+/**
+ * Calls `read` with the tree and the monetary state of a block's state,
+ * found as GetV2BlockStateCoinsAndMonetary finds them (the tree is empty
+ * at height 0), without copying a coin out. False, without calling `read`,
+ * when the state is not there. `read` runs under the lock that block
+ * states are changed and flushed under, so no node it reads is let go
+ * meanwhile; it should read no more of the tree than it needs.
+ */
+bool ReadBlockStateTree(
+    const BlockHash &blockHash, uint64_t nHeight,
+    const std::function<void(const std::shared_ptr<const lotus::v2::SmtNode> &,
+                             const lotus::v2::MonetaryState &)> &read);
 // Records the state of a block from the coins of its tree and the coins of
 // its own coinbase (`pending_coinbase`), which its tree does not hold and
 // its child inserts. The caller has authenticated both: the tree against the
