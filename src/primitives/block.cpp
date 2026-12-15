@@ -1790,40 +1790,55 @@ bool GetV2CommittedMonetaryState(const BlockHash &blockHash, uint64_t nHeight,
     return false;
 }
 
-bool GetV2BlockStateCoinsAndMonetary(
-    const BlockHash &blockHash,
-    uint64_t nHeight,
-    std::vector<lotus::v2::Coin> &coins_out,
-    lotus::v2::MonetaryState &monetary_out) {
-    coins_out.clear();
+bool ReadBlockStateTree(
+    const BlockHash &blockHash, uint64_t nHeight,
+    const std::function<void(const std::shared_ptr<const SmtNode> &,
+                             const lotus::v2::MonetaryState &)> &read) {
     if (nHeight == 0) {
-        monetary_out = InitialV2MonetaryState();
+        read(nullptr, InitialV2MonetaryState());
         return true;
     }
     std::unique_lock<std::mutex> lock(g_v2_utxo_mutex);
-    V2BlockStateSnapshot snapshot;
+    std::shared_ptr<const SmtNode> utxo_root;
+    lotus::v2::MonetaryState mon_state;
     auto it = g_v2_state_snapshots.find(blockHash);
     if (it == g_v2_state_snapshots.end()) {
         V2BlockStateSnapshot loaded;
         if (!LoadV2BlockStateFromDiskLocked(lock, blockHash, loaded)) {
             return false;
         }
-        snapshot = loaded;
+        utxo_root = loaded.utxo_root;
+        mon_state = loaded.mon_state;
         CacheV2BlockStateLocked(lock, blockHash, std::move(loaded));
     } else {
-        snapshot = it->second;
+        utxo_root = it->second.utxo_root;
+        mon_state = it->second.mon_state;
         TouchV2StateLruLocked(lock, blockHash);
     }
-    monetary_out = snapshot.mon_state;
-    CollectSmtCoins(snapshot.utxo_root, coins_out);
-    std::sort(coins_out.begin(), coins_out.end(),
-              [](const lotus::v2::Coin &a, const lotus::v2::Coin &b) {
-                  if (a.outpoint.tx_id != b.outpoint.tx_id) {
-                      return a.outpoint.tx_id < b.outpoint.tx_id;
-                  }
-                  return a.outpoint.index < b.outpoint.index;
-              });
+    read(utxo_root, mon_state);
     return true;
+}
+
+bool GetV2BlockStateCoinsAndMonetary(
+    const BlockHash &blockHash,
+    uint64_t nHeight,
+    std::vector<lotus::v2::Coin> &coins_out,
+    lotus::v2::MonetaryState &monetary_out) {
+    coins_out.clear();
+    return ReadBlockStateTree(
+        blockHash, nHeight,
+        [&](const std::shared_ptr<const SmtNode> &utxo_root,
+            const lotus::v2::MonetaryState &mon_state) {
+            monetary_out = mon_state;
+            CollectSmtCoins(utxo_root, coins_out);
+            std::sort(coins_out.begin(), coins_out.end(),
+                      [](const lotus::v2::Coin &a, const lotus::v2::Coin &b) {
+                          if (a.outpoint.tx_id != b.outpoint.tx_id) {
+                              return a.outpoint.tx_id < b.outpoint.tx_id;
+                          }
+                          return a.outpoint.index < b.outpoint.index;
+                      });
+        });
 }
 
 bool ImportV2BlockStateCoinsAndMonetary(
