@@ -1990,7 +1990,8 @@ void V2PeerProtocolHandler::ActivateAssembledPivot(
         } else if (pindex_pivot) {
             activated =
                 m_chainman.ActiveChainstate().ActivateVerifiedFastSyncPivot(
-                    pindex_pivot, utxo.Coins(), monetary, act_err);
+                    pindex_pivot, utxo.Coins(), monetary, act_err, nullptr,
+                    m_peerman.OutboundNetGroupsWithBlock(*pindex_pivot));
         }
     }
     LOCK(m_mutex);
@@ -2339,6 +2340,10 @@ bool V2PeerProtocolHandler::StartFastSyncSwarm(
         }
         if (pindex->nHeight <= 0) {
             err = "pivot height must be > 0";
+            return false;
+        }
+        if (!m_chainman.ActiveChainstate().CheckFastSyncPivotChoice(
+                pindex, m_peerman.OutboundNetGroupsWithBlock(*pindex), err)) {
             return false;
         }
         const CBlockHeader hdr = pindex->GetBlockHeader();

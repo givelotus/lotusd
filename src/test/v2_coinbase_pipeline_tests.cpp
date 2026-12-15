@@ -914,9 +914,9 @@ BOOST_FIXTURE_TEST_CASE(reverse_peel_refuses_an_output_below_the_dust_limit,
                                            nullptr, /*fJustCheck=*/true));
         BOOST_CHECK_EQUAL(state.GetRejectReason(), "bad-txns-vout-dust");
     }
-    CBlockIndex *best_header = parent;
-    CBlockIndex *index =
-        m_node.chainman->m_blockman.AddToBlockIndex(block, best_header);
+    // As a header that came from a peer is: a pivot is one the node knows.
+    CBlockIndex *index = m_node.chainman->m_blockman.AddToBlockIndex(
+        block, m_node.chainman->m_best_header);
     BOOST_REQUIRE(index != nullptr);
     RecordV2BlockState(block, block.GetHash(), block.hashPrevBlock,
                        block.nHeight, parent->GetMedianTimePast());

@@ -4957,16 +4957,54 @@ BuildAncestorHistoryFrontier(const CBlockIndex *pindex) {
     return frontier;
 }
 
+bool Chainstate::CheckFastSyncPivotChoice(const CBlockIndex *pivot,
+                                          size_t netgroups,
+                                          std::string &error) const {
+    AssertLockHeld(::cs_main);
+    const CBlockIndex *best = m_chainman.m_best_header;
+    if (!pivot || !best) {
+        error = "Missing pivot";
+        return false;
+    }
+    if (pivot->nStatus.isInvalid()) {
+        error = "Pivot is marked invalid";
+        return false;
+    }
+    const CBlockIndex *tip = m_chain.Tip();
+    if (tip && pivot->nChainWork < tip->nChainWork) {
+        error = "Pivot has less work than the chain's tip";
+        return false;
+    }
+    lotus::v2::FastSyncPivotCandidate candidate;
+    candidate.pivot_height = uint64_t(pivot->nHeight);
+    candidate.best_header_height = uint64_t(best->nHeight);
+    candidate.has_minimum_chain_work =
+        best->nChainWork >= m_chainman.MinimumChainWork();
+    // A regtest block costs no work, so the blocks above a pivot prove
+    // nothing there, and its peers all share one network group.
+    candidate.is_avalanche_finalized =
+        m_chainman.GetParams().MineBlocksOnDemand() ||
+        IsBlockAvalancheFinalized(pivot);
+    candidate.buried_blocks = best->GetAncestor(pivot->nHeight) == pivot
+                                  ? uint64_t(best->nHeight - pivot->nHeight)
+                                  : 0;
+    candidate.distinct_netgroup_confirmations = netgroups;
+    return lotus::v2::CheckFastSyncPivotEligibility(candidate, error);
+}
+
 bool Chainstate::ActivateVerifiedFastSyncPivot(
     CBlockIndex *pindex_pivot,
     const std::vector<lotus::v2::Coin> &coins,
     const lotus::v2::MonetaryState &monetary_state,
     std::string &error,
-    const CBlock *pivot_block) {
+    const CBlock *pivot_block, size_t netgroups) {
     AssertLockHeld(::cs_main);
     if (!IsSnapSyncEnabled()) { error = "snapsync disabled"; return false; }
     if (!pindex_pivot || !HasCoinsViews()) {
         error = "Missing pivot or coins view";
+        return false;
+    }
+    if (!CheckFastSyncPivotChoice(pindex_pivot, netgroups, error)) {
         return false;
     }
     // The pivot block's own coinbase coins are not in its tree: they enter
