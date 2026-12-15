@@ -19,8 +19,10 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdint>
 #include <memory>
 #include <mutex>
+#include <unordered_map>
 #include <vector>
 
 /**
@@ -34,7 +36,10 @@
 class AsyncBlockChangeWaiter {
 private:
     std::mutex m_mutex;
-    std::vector<std::weak_ptr<boost::asio::steady_timer>> m_timers;
+    uint64_t m_generation{0};
+    uint64_t m_next_id{1};
+    std::unordered_map<uint64_t, std::weak_ptr<boost::asio::steady_timer>>
+        m_timers;
 
 public:
     AsyncBlockChangeWaiter() = default;
@@ -45,15 +50,19 @@ public:
      * Safe to call from any thread (validation, mempool, or shutdown).
      */
     void NotifyAll() {
-        std::vector<std::shared_ptr<boost::asio::steady_timer>> active;
+        std::unordered_map<uint64_t, std::weak_ptr<boost::asio::steady_timer>>
+            snapshot;
         {
             std::lock_guard<std::mutex> lock(m_mutex);
-            for (auto &weak_timer : m_timers) {
-                if (auto timer = weak_timer.lock()) {
-                    active.push_back(std::move(timer));
-                }
+            ++m_generation;
+            snapshot.swap(m_timers);
+        }
+        std::vector<std::shared_ptr<boost::asio::steady_timer>> active;
+        active.reserve(snapshot.size());
+        for (auto &[_, weak_timer] : snapshot) {
+            if (auto timer = weak_timer.lock()) {
+                active.push_back(std::move(timer));
             }
-            m_timers.clear();
         }
         for (auto &timer : active) {
             boost::asio::post(timer->get_executor(), [timer]() {
@@ -68,7 +77,7 @@ public:
     size_t WaiterCount() {
         std::lock_guard<std::mutex> lock(m_mutex);
         size_t count = 0;
-        for (const auto &weak_timer : m_timers) {
+        for (const auto &[_, weak_timer] : m_timers) {
             if (!weak_timer.expired()) {
                 ++count;
             }
@@ -78,8 +87,9 @@ public:
 
     /**
      * Suspend the calling coroutine until pred() returns true or deadline is
-     * reached. Re-evaluates pred() under the waiter lock before suspending to
-     * prevent missed wakeups.
+     * reached. Uses a generation counter so pred() is never evaluated while
+     * holding m_mutex (preventing lock-order inversions with cs_main) while
+     * guaranteeing no missed wakeups.
      */
     template <typename Predicate>
     boost::asio::awaitable<void>
@@ -92,7 +102,15 @@ public:
         co_await boost::asio::co_spawn(
             strand, [this, strand, deadline, pred = std::move(pred)]() mutable
                 -> boost::asio::awaitable<void> {
-                while (!pred()) {
+                while (true) {
+                    uint64_t gen = 0;
+                    {
+                        std::lock_guard<std::mutex> lock(m_mutex);
+                        gen = m_generation;
+                    }
+                    if (pred()) {
+                        break;
+                    }
                     const auto now = SteadyClock::now();
                     if (now >= deadline) {
                         break;
@@ -101,13 +119,14 @@ public:
                         deadline - now, std::chrono::hours(24));
                     auto timer = std::make_shared<boost::asio::steady_timer>(strand);
                     timer->expires_after(remaining);
+                    uint64_t timer_id = 0;
                     {
                         std::lock_guard<std::mutex> lock(m_mutex);
-                        if (pred()) {
-                            break;
+                        if (m_generation != gen) {
+                            continue;
                         }
-                        std::erase_if(m_timers, [](const auto &weak) { return weak.expired(); });
-                        m_timers.push_back(timer);
+                        timer_id = m_next_id++;
+                        m_timers.emplace(timer_id, timer);
                     }
                     HTTPScopedWaitSuspension suspend_guard;
                     boost::system::error_code ec;
@@ -115,10 +134,7 @@ public:
                         boost::asio::redirect_error(boost::asio::use_awaitable, ec));
                     {
                         std::lock_guard<std::mutex> lock(m_mutex);
-                        std::erase_if(m_timers, [&timer](const auto &weak) {
-                            auto active = weak.lock();
-                            return !active || active == timer;
-                        });
+                        m_timers.erase(timer_id);
                     }
                 }
                 co_return;
