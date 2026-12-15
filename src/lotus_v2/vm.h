@@ -11,6 +11,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <map>
+#include <optional>
 #include <span>
 #include <string>
 #include <utility>
@@ -176,6 +177,26 @@ enum class VmCryptoFault {
 void SetVmCryptoFault(VmCryptoFault);
 struct VmPreparationCounts { size_t signing = 0; size_t field_sizes = 0; };
 VmPreparationCounts VmPreparationWorkCounts();
+// Soundness probe for the static size pass. While installed, the pass
+// records, for each decoded instruction index, the stack-item size bounds it
+// assumed on entry to that instruction (merged over every visit, and dropped
+// to unknown where a loop body is charged in the unknown state), and the
+// machine records the actual item sizes on entry to every instruction it
+// runs, failing ones included.
+struct VmSizeProbe {
+    struct Bounds {
+        bool known = false;
+        std::vector<size_t> main, alt;
+    };
+    struct Actual {
+        size_t index = 0;
+        uint16_t op = 0;
+        std::vector<size_t> main, alt;
+    };
+    std::vector<std::optional<Bounds>> bounds;
+    std::vector<Actual> actual;
+};
+void SetVmSizeProbe(VmSizeProbe *);
 #endif
 
 class PreparedVmTransaction {
