@@ -395,6 +395,12 @@ bool ReconcilePoolUnpaid(PoolUnpaidState &state,
                                      [&](const PoolBlockRecord &record) {
                                          return record.hash == chain[i].second;
                                      });
+        // Every record of `chain` is in applied or pending, and none of the
+        // applied ones past `agreed` is left, so it is found. Were it not,
+        // there is no record to enter.
+        if (it == state.pending.end()) {
+            continue;
+        }
         PoolBlockRecord record = std::move(*it);
         state.pending.erase(it);
         record.taken = TakePoolWork(state.unpaid, record.work);
