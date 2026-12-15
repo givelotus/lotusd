@@ -377,3 +377,6 @@ Lotus:
   fails, saying how many lines were neither a key nor a script, or that
   the file could not be read to its end; it used to skip such lines and
   report success.
+- A wallet backup (`backupwallet`) that fails no longer leaves an empty or
+  partial file at its destination. A file that was there before is left
+  as it was.
