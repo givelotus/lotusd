@@ -1087,6 +1087,15 @@ BOOST_AUTO_TEST_CASE(template_overlay_and_block_paths_agree_on_the_root) {
     std::shared_ptr<const lotus::v2::SmtNode> root;
     lotus::v2::MonetaryState monetary;
     BOOST_REQUIRE(GetV2ChildBaseState(parent, root, monetary));
+    // Each reader needs a hold independent of the cached child and of
+    // other readers. Both still see the same immutable root.
+    BOOST_REQUIRE(root);
+    BOOST_REQUIRE(root.get() == base.utxo_root.get());
+    BOOST_CHECK(root.owner_before(base.utxo_root) ||
+                base.utxo_root.owner_before(root));
+    std::shared_ptr<const lotus::v2::SmtNode> second;
+    BOOST_REQUIRE(GetV2ChildBaseState(parent, second, monetary));
+    BOOST_CHECK(root.owner_before(second) || second.owner_before(root));
     lotus::v2::Hash parent_id{};
     std::copy_n(parent.begin(), 32, parent_id.begin());
     lotus::v2::MempoolOverlayLayer overlay(parent_id, root, monetary, height,
