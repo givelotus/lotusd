@@ -38,8 +38,24 @@ class ChainstateManager;
 class CTxMemPool;
 class PeerManager;
 struct TemplateLayer;
+namespace kernel {
+class Notifications;
+}
 
 namespace lotus::v2::net {
+
+/**
+ * A failure of the tree store met while answering a peer's getutxoroots,
+ * getutxoshard or getblockundo (`request`). A state that is not held is no
+ * failure: it is answered by not answering, and never comes here. A read of
+ * a tree older than the store keeps for its readers (UtxoTreeStaleReadError)
+ * fails the request alone, unanswered, and the node runs on. Any other
+ * failure stops the node (StopOnTreeStoreFailure), which cannot go on with a
+ * store it cannot read. The peer did nothing wrong either way.
+ */
+void StopServingOnTreeStoreFailure(kernel::Notifications &notifications,
+                                   const V2StateCacheError &failure,
+                                   const char *request);
 
 /**
  * Scope tag for generalized Merklix set reconciliation.
