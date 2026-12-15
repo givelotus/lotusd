@@ -302,3 +302,8 @@ Lotus:
   was refused for hold room. Only an invalid body or a lasting refusal keeps
   the transaction from being fetched again; a later repair fetches it from
   another peer.
+- `loadtxoutset` refuses a snapshot with an output no transaction can
+  create while it reads the coins, and any failure while it loads a
+  snapshot now removes the half-built snapshot chainstate. Before, such a
+  snapshot failed later with an error and left `chainstate_snapshot/` on
+  disk.
