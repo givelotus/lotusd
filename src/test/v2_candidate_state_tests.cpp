@@ -301,6 +301,9 @@ BOOST_AUTO_TEST_CASE(states_stay_in_memory_until_a_flush) {
     // another.
     const BlockStateFlushResult back =
         FlushBlockStates(dir.string(), chain[27].GetHash(), 28, 0);
+    // The two historical records were already on disk. Only the new
+    // flushed tip itself needs writing.
+    BOOST_CHECK_EQUAL(back.states_written, 1U);
     BOOST_CHECK_GT(back.nodes_deleted, 0U);
     BOOST_CHECK_EQUAL(GetBlockStateStoreInfo(dir.string()).nodes,
                       TreeNodes(chain[27].GetHash()));
