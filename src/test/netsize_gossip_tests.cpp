@@ -625,4 +625,46 @@ BOOST_AUTO_TEST_CASE(a_peer_has_few_claims_checked_per_tip) {
     BOOST_CHECK_EQUAL(gossip.m_checked.load(), checked + 1);
 }
 
+// The budget of an inbound peer is its network group's, and lasts the tip:
+// reconnecting, or connecting again from the same group, does not renew it.
+// A peer of another group, or an outbound peer, has its own.
+BOOST_AUTO_TEST_CASE(claim_budget_is_per_group_for_inbound_peers) {
+    FastRandomContext rng{true};
+    Chain chain{WINDOW_BLOCKS, rng};
+    Sent sent;
+    Gossip gossip{NewKey(), sent.Fn(), /*claims=*/false};
+    constexpr uint64_t GROUP{0x1234}, OTHER{0x5678};
+    gossip.AddPeer(1, /*inbound=*/true, GROUP);
+    gossip.OnTip(chain.Tip(), true);
+    const BlockHash block{gossip.GetMinima()[10].block};
+    const size_t budget{MAX_PEER_CHECKS_PER_TIP};
+    std::vector<Claim> claims;
+    for (size_t i = 0; i < budget + 8; ++i) {
+        claims.push_back(*MakeClaim(NewKey(), block));
+    }
+    std::sort(claims.begin(), claims.end(), [](const Claim &a, const Claim &b) {
+        return ClaimId(b.gamma) < ClaimId(a.gamma);
+    });
+    size_t next{0};
+    for (; next < budget; ++next) {
+        BOOST_CHECK(gossip.OnClaim(1, claims[next]) == ClaimResult::IMPROVED);
+    }
+    BOOST_CHECK(gossip.OnClaim(1, claims[next]) == ClaimResult::OVER_BUDGET);
+    // Reconnected, and a second connection from the group.
+    gossip.RemovePeer(1);
+    gossip.AddPeer(2, /*inbound=*/true, GROUP);
+    gossip.AddPeer(3, /*inbound=*/true, GROUP);
+    BOOST_CHECK(gossip.OnClaim(2, claims[next]) == ClaimResult::OVER_BUDGET);
+    BOOST_CHECK(gossip.OnClaim(3, claims[next]) == ClaimResult::OVER_BUDGET);
+    BOOST_CHECK_EQUAL(gossip.m_checked.load(), budget);
+    // Others are heard.
+    gossip.AddPeer(4, /*inbound=*/true, OTHER);
+    BOOST_CHECK(gossip.OnClaim(4, claims[next++]) == ClaimResult::IMPROVED);
+    gossip.AddPeer(5, /*inbound=*/false, GROUP);
+    BOOST_CHECK(gossip.OnClaim(5, claims[next++]) == ClaimResult::IMPROVED);
+    // And the group again at the next tip.
+    gossip.OnTip(chain.Extend(rng), true);
+    BOOST_CHECK(gossip.OnClaim(2, claims[next++]) == ClaimResult::IMPROVED);
+}
+
 BOOST_AUTO_TEST_SUITE_END()
