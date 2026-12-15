@@ -1129,10 +1129,11 @@ ShareSubmissionResult MiningPoolManager::SubmitShare(
     uint64_t nNonce) {
     Operation operation(*this);
     ShareSubmissionResult result;
-    // Whether this submission acquired responsibility for releasing the block.
-    bool releasing = false;
     const Consensus::Params &consensusParams =
         config.GetChainParams().GetConsensus();
+    // Whether this call took the release of the block it found, so that no
+    // other thread submits it first and leaves the finder uninformed.
+    bool releasing = false;
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         const int64_t now_ms =
