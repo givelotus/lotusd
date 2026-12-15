@@ -357,3 +357,8 @@ Lotus:
 - `importaddress` and `importmulti` refuse a native address with
   `RPC_INVALID_ADDRESS_OR_KEY` and a message that says so. They used to fail
   with a generic error (`importmulti`: "Missing required fields").
+- Snowstorm collision repair no longer gives up on a transaction for the
+  rest of the tip because one donor did not have it, sent another body, or
+  was refused for hold room. Only an invalid body or a lasting refusal keeps
+  the transaction from being fetched again; a later repair fetches it from
+  another peer.
