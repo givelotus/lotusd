@@ -479,6 +479,48 @@ BOOST_AUTO_TEST_CASE(admission_ip_groups_and_handshake_slots) {
     policy.Closed(v6a, false);
 }
 
+BOOST_AUTO_TEST_CASE(admission_full_table_costs_one_look) {
+    // A table full of recent sources, as spoofed Initials from as many
+    // addresses make it, refuses each new unvalidated source after one
+    // look: it used to walk all 4096 buckets each time, about 260 us an
+    // Initial on the engine thread.
+    using D = QuicAdmission::Decision;
+    const auto t{QuicAdmission::Clock::time_point{}};
+    const auto ipv4{[](uint32_t n) {
+        in_addr ip;
+        ip.s_addr = htonl(n);
+        return CNetAddr{ip};
+    }};
+    QuicAdmission admission;
+    const CNetAddr active{ipv4(0x01000000u)};
+    BOOST_REQUIRE(admission.Inspect(active, false, QuicRetryMode::OFF, t) == D::ACCEPT);
+    admission.Started(active);
+    for (uint32_t i{1}; i < QuicAdmission::MAX_BUCKETS; ++i) {
+        BOOST_REQUIRE(admission.Inspect(ipv4(0x01000000u + i), false, QuicRetryMode::OFF, t) ==
+                      D::ACCEPT);
+    }
+    BOOST_REQUIRE_EQUAL(admission.Buckets(), QuicAdmission::MAX_BUCKETS);
+    const auto start{std::chrono::steady_clock::now()};
+    for (uint32_t i{0}; i < 20000; ++i) {
+        BOOST_REQUIRE(admission.Inspect(ipv4(0x02000000u + i), false, QuicRetryMode::AUTO,
+                                        t + std::chrono::seconds{9}) == D::RETRY);
+    }
+    BOOST_CHECK_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds{1});
+    // A validated source replaces the least recently seen inactive bucket,
+    // never the active one, which was seen first.
+    BOOST_CHECK(admission.Inspect(ipv4(0x03000000u), true, QuicRetryMode::AUTO, t) == D::ACCEPT);
+    BOOST_CHECK_EQUAL(admission.Buckets(), QuicAdmission::MAX_BUCKETS);
+    admission.Closed(active, /*handshake_done=*/false);
+    // Inactive again, and now the most recently seen: the next eviction
+    // takes the oldest of the rest.
+    BOOST_CHECK(admission.Inspect(ipv4(0x03000001u), true, QuicRetryMode::AUTO, t) == D::ACCEPT);
+    BOOST_CHECK(admission.Inspect(active, false, QuicRetryMode::OFF, t) == D::ACCEPT);
+    BOOST_CHECK_EQUAL(admission.Buckets(), QuicAdmission::MAX_BUCKETS);
+    // Past the rate window an unvalidated source may replace one too.
+    BOOST_CHECK(admission.Inspect(ipv4(0x03000002u), false, QuicRetryMode::OFF,
+                                  t + std::chrono::seconds{10}) == D::ACCEPT);
+}
+
 BOOST_AUTO_TEST_CASE(admission_retry_window_and_bounded_table) {
     using D = QuicAdmission::Decision;
     const auto t{QuicAdmission::Clock::time_point{}};
