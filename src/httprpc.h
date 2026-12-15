@@ -12,6 +12,10 @@
 #include <any>
 
 class Config;
+class CNetAddr;
+
+/** Address bucket used for the public pool request budget. */
+std::string PoolRateLimitKey(const CNetAddr &peer);
 
 class HTTPRPCRequestProcessor {
 private:
