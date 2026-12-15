@@ -384,3 +384,8 @@ Lotus:
   template give no proof-of-work target. Before, the pool went on with a
   network target of zero. The bits come from the tip's header, so this is
   not expected to happen.
+- The built-in mining pool submits a held block from a thread of its own.
+  Before, the node's scheduler thread submitted it, and submitting a block
+  can wait for that thread to deliver the node's queued notifications: with
+  more than ten queued, the node stopped there for good, with `cs_main` free
+  but no block or transaction notification delivered again.
