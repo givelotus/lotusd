@@ -2,10 +2,13 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include <kernel/notifications_interface.h>
+#include <lotus_v2/fast_sync_serve.h>
 #include <lotus_v2/utxo_tree_cache.h>
 #include <lotus_v2/utxo_tree_store.h>
 
 #include <mdbx.h>
+#include <net/v2_protocol_handler.h>
 #include <primitives/block.h>
 #include <primitives/block_state_store.h>
 #include <script/script.h>
@@ -955,6 +958,130 @@ BOOST_AUTO_TEST_CASE(a_hold_outlives_its_store) {
         live = disk.Flush(live);
     }
     held.reset();
+}
+
+BOOST_AUTO_TEST_CASE(expired_shard_export_abandons_only_the_request) {
+    struct Notifications : kernel::Notifications {
+        bool fatal{false};
+        void fatalError(const std::string &, const bilingual_str &) override {
+            fatal = true;
+        }
+    } notifications;
+    FastRandomContext rng{uint256{33}};
+    TreeOnDisk disk(m_args.GetDataDirBase() / "tree_stale_shard");
+    CoinMap coins;
+    SmtNodePtr live;
+    Apply(live, RandomChange(rng, coins, 0, 200), 0);
+    live = disk.Flush(live);
+
+    // Suspend the request after taking the hold and before its first
+    // tree walk. Resume the callback once deleting flushes evict the view.
+    const auto serve = [held = lotus::v2::SmtHeld(live), &notifications] {
+        lotus::v2::SmtReadScope scope(held);
+        lotus::v2::UtxoShardMessage shard;
+        std::string error;
+        try {
+            lotus::v2::ExportUtxoShardFromTree(held, BlockId(1), 8, 0, shard, error);
+            BOOST_FAIL("expected the serving view to expire");
+        } catch (const V2StateCacheError &failure) {
+            BOOST_REQUIRE(dynamic_cast<const lotus::v2::UtxoTreeStaleReadError *>(
+                &failure));
+            lotus::v2::net::StopServingOnTreeStoreFailure(
+                notifications, failure, "getutxoshard");
+        }
+    };
+    for (size_t i = 0; i < 2 + lotus::v2::UtxoTreeStore::MAX_HELD_VIEWS; ++i) {
+        Apply(live, RandomChange(rng, coins, 40, 40), 0);
+        BlockStateFlushResult flushed;
+        live = disk.Flush(live, &flushed);
+        BOOST_REQUIRE_GT(flushed.nodes_deleted, 0U);
+    }
+    lotus::v2::SetSmtNodeCacheBytesForTest(lotus::v2::SMT_NODE_CACHE_BYTES);
+    serve();
+    BOOST_CHECK(!notifications.fatal);
+}
+
+// A stale held reader whose view was dropped must not mask a genuine missing
+// node on a current held or unheld tree read as UtxoTreeStaleReadError.
+BOOST_AUTO_TEST_CASE(stale_held_reader_does_not_mask_live_tip_corruption) {
+    using lotus::v2::UtxoTreeStaleReadError;
+    using lotus::v2::UtxoTreeStore;
+    FastRandomContext rng{uint256{33}};
+    TreeOnDisk disk(m_args.GetDataDirBase() / "tree_stale_vs_corrupt");
+    CoinMap coins;
+    SmtNodePtr root;
+    Apply(root, RandomChange(rng, coins, 0, 200), 0);
+    SmtNodePtr live = disk.Flush(root);
+
+    // Keep an old held view alive past MAX_HELD_VIEWS deleting flushes.
+    SmtNodePtr old_held = lotus::v2::SmtHeld(live);
+    const SmtNodePtr old_root = live;
+    SmtNodePtr parent;
+    const auto child = lotus::v2::SmtLoad(old_held, parent)->child[0];
+    BOOST_REQUIRE(child);
+    for (size_t flush = 0; flush < 2 + UtxoTreeStore::MAX_HELD_VIEWS; ++flush) {
+        Apply(live, RandomChange(rng, coins, 40, 40), 0);
+        BlockStateFlushResult flushed;
+        live = disk.Flush(live, &flushed);
+        BOOST_REQUIRE_GT(flushed.nodes_deleted, 0U);
+        lotus::v2::SetSmtNodeCacheBytesForTest(
+            lotus::v2::SMT_NODE_CACHE_BYTES);
+    }
+
+    const auto is_stale = [](const UtxoTreeStoreError &e) {
+        return dynamic_cast<const UtxoTreeStaleReadError *>(&e) != nullptr;
+    };
+    const auto is_not_stale = [&](const UtxoTreeStoreError &e) {
+        return !is_stale(e);
+    };
+
+    // Template construction retains the hold while its working root
+    // changes. Nested reads of the working root and its children are
+    // still reads of that generation.
+    {
+        lotus::v2::SmtReadScope scope(old_held);
+        BOOST_CHECK_EXCEPTION(lotus::v2::SmtFind(old_root, lotus::v2::Outpoint{}),
+                              UtxoTreeStoreError, is_stale);
+        BOOST_CHECK_EXCEPTION(ReadWholeTree(child), UtxoTreeStoreError, is_stale);
+        SmtNodePtr batch_root = old_held;
+        std::vector<lotus::v2::Outpoint> erasures(32);
+        for (uint32_t i = 0; i < 32; ++i) {
+            erasures[i].index = i;
+        }
+        BOOST_CHECK_EXCEPTION(
+            lotus::v2::SmtBatchUpdateParallel(batch_root, erasures, {}),
+            UtxoTreeStoreError, is_stale);
+    }
+
+    // The stale reader itself fails with UtxoTreeStaleReadError.
+    BOOST_CHECK_EXCEPTION(ReadWholeTree(old_held), UtxoTreeStoreError, is_stale);
+
+    // Build a synthetic live root referencing a missing node digest while
+    // `old_held` is still alive.
+    auto missing_root = std::make_shared<lotus::v2::SmtNode>();
+    missing_root->digest[0] = 0xDE;
+    missing_root->digest[31] = 0xAD;
+    missing_root->depth = lotus::v2::UTXO_LEAF_DEPTH;
+    missing_root->count = 1;
+    SmtNodePtr current_held = lotus::v2::SmtHeld(missing_root);
+
+    // A current held reader hitting a missing node must fail as corruption
+    // (UtxoTreeStoreError, not UtxoTreeStaleReadError).
+    BOOST_CHECK_EXCEPTION(ReadWholeTree(current_held), UtxoTreeStoreError,
+                          is_not_stale);
+    BOOST_CHECK_EXCEPTION(
+        lotus::v2::SmtFind(current_held, lotus::v2::Outpoint{}),
+        UtxoTreeStoreError, is_not_stale);
+
+    // An unheld reader hitting a missing node must also fail as corruption.
+    BOOST_CHECK_EXCEPTION(ReadWholeTree(missing_root), UtxoTreeStoreError,
+                          is_not_stale);
+    BOOST_CHECK_EXCEPTION(
+        lotus::v2::SmtFind(missing_root, lotus::v2::Outpoint{}),
+        UtxoTreeStoreError, is_not_stale);
+
+    // The stale reader still reports stale until released.
+    BOOST_CHECK_EXCEPTION(ReadWholeTree(old_held), UtxoTreeStoreError, is_stale);
 }
 
 BOOST_AUTO_TEST_SUITE_END()
