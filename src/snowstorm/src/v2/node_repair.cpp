@@ -302,7 +302,7 @@ void SnowstormNode::Impl::handle_repair_reply(PeerId peer, ByteSpan bytes) {
     session.ranges = std::move(next);
     send_repair_request(session);
 }
-/** §6.12 step 4: failure marks key by hash, and an ID's rows in §7.1 stay as they are. */
+/** §6.12 step 4: a failure that holds for the tip marks the hash, and an ID's rows in §7.1 stay as they are. */
 bool SnowstormNode::Impl::repair_outcome(const BodyOutcome &event) {
     const auto found = std::find_if(repair_fetches_.begin(), repair_fetches_.end(), [&](const auto &fetch) { return fetch.token == event.fetch_id; });
     if (found == repair_fetches_.end()) return false;
@@ -343,7 +343,13 @@ bool SnowstormNode::Impl::repair_outcome(const BodyOutcome &event) {
     const auto hash = found->hash;
     const auto donor = found->donor;
     repair_fetches_.erase(found);
-    if (repair_failed_.size() < limits_.max_failure_marks) {
+    // Marks key by hash, and only an outcome that holds for the tip makes one, as §7.3's rows for the ID: a bound
+    // body that is invalid, or a refusal other than for hold room. A donor without the body or with another is that
+    // donor's fault, charged below, and hold room is transient, so a later repair may fetch the hash again.
+    const bool for_the_tip = matched && (event.status == BodyStatus::invalid ||
+                                         (event.status == BodyStatus::refused && event.refusal != RefusalReason::hold_limit &&
+                                          event.refusal != RefusalReason::hold_budget));
+    if (for_the_tip && repair_failed_.size() < limits_.max_failure_marks) {
         const auto at = std::lower_bound(repair_failed_.begin(), repair_failed_.end(), hash);
         if (at == repair_failed_.end() || *at != hash) repair_failed_.insert(at, hash);
     }
