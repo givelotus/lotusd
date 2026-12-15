@@ -16,5 +16,9 @@ struct BlockHash;
 // committed, so every use of the dust limit for one block reads one number.
 // Throws std::runtime_error when the node does not hold the parent's state.
 uint64_t V2DustLimitAfter(const BlockHash &parentHash, uint64_t nParentHeight);
+// The same number from the parent's monetary state itself, for a caller that
+// holds that state and not the parent's recorded one (the reverse peel).
+// Throws std::runtime_error when the state gives no limit.
+uint64_t V2DustLimitOf(const lotus::v2::MonetaryState &parent);
 
 #endif
