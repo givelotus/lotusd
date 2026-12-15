@@ -335,7 +335,7 @@ Lotus:
   itself, as the P2P WebSocket TLS check does, and honours a trusted
   proxy's PROXY header TLS flag. Before, a client whose address a trusted
   L4 proxy forwarded could claim https.
-- Consensus change; the chain must be reset. The static cost of a script
+- Consensus change; every node must be upgraded. The static cost of a script
   now follows STATEVERIFY (`0xed`, `Hash32 ->`): its root is charged at the
   size the cost pass tracked for it (32 bytes when it comes from STATEHASH
   or a 32-byte push) and nothing is pushed, so the instructions after it
@@ -346,7 +346,12 @@ Lotus:
   contract the compiler writes, now costs less, so its transaction's cost,
   fee floor and block cost change. A node of this version and one of an
   earlier version price such transactions differently and can disagree on
-  whether a block is valid. Scripts without STATEVERIFY cost what they did.
+  whether a block is valid. Scripts without STATEVERIFY cost what they did,
+  so a chain on which no script has used STATEVERIFY continues without a
+  reset once its nodes are upgraded. The public testnet is such a chain: a
+  node of this version synced it from genesis with full validation (116
+  blocks, three ordinary transactions, every input a single-key spend) and
+  rejected no block.
 - An RPC or HTTP request that reads the published tip's UTXO tree no longer
   stops the node when the tree store flushes twice while it reads. The
   published tree holds the store's view of its nodes for up to eight
