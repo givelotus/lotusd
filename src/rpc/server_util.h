@@ -35,7 +35,8 @@ class UtxoTreeStoreError;
 } // namespace lotus::v2
 
 /** StopOnTreeStoreFailure (validation.h) for an RPC or HTTP handler that
- * met the failure while it answered a request of this node. */
+ * met the failure while it answered a request of this node. A stale read of
+ * a held tree (UtxoTreeStaleReadError) fails the request only. */
 void StopOnTreeStoreFailure(const std::any &context,
                             const lotus::v2::UtxoTreeStoreError &failure);
 
