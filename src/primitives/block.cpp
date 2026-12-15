@@ -1019,6 +1019,7 @@ bool RecordParentBlockState(
     }
     parent.circulating_supply =
         SupplyOf(parent.utxo_root, parent.pending_coinbase);
+    parent.historical = child.store && child.store->store.ReadState(parentHash).has_value();
     HoldBlockStateLocked(lock, parentHash, parent_height, std::move(parent),
                          child.store, child.utxo_root);
     return true;
