@@ -11,6 +11,7 @@
 
 #include <boost/test/unit_test.hpp>
 
+#include <algorithm>
 #include <cmath>
 #include <deque>
 #include <memory>
@@ -585,6 +586,43 @@ BOOST_AUTO_TEST_CASE(a_replayed_claim_is_checked_at_most_once) {
     gossip.RemovePeer(1);
     BOOST_CHECK(gossip.OnClaim(1, worse) == ClaimResult::UNKNOWN_PEER);
     BOOST_CHECK_EQUAL(gossip.m_checked.load(), 1U);
+}
+
+// A peer can make keys and send its claims for a block largest id first, so
+// that each improves on the last: each would have its proof checked and be
+// passed on to every other peer. A peer has a bounded number of claims
+// checked per tip.
+BOOST_AUTO_TEST_CASE(a_peer_has_few_claims_checked_per_tip) {
+    FastRandomContext rng{true};
+    Chain chain{WINDOW_BLOCKS, rng};
+    Sent sent;
+    Gossip gossip{NewKey(), sent.Fn(), /*claims=*/false};
+    gossip.AddPeer(1);
+    gossip.AddPeer(2);
+    gossip.OnTip(chain.Tip(), true);
+    const BlockHash block{gossip.GetMinima()[10].block};
+    const size_t budget{MAX_PEER_CHECKS_PER_TIP};
+    std::vector<Claim> claims;
+    for (size_t i = 0; i < 3 * budget; ++i) {
+        claims.push_back(*MakeClaim(NewKey(), block));
+    }
+    std::sort(claims.begin(), claims.end(), [](const Claim &a, const Claim &b) {
+        return ClaimId(b.gamma) < ClaimId(a.gamma);
+    });
+    for (size_t i = 0; i < claims.size(); ++i) {
+        BOOST_CHECK(gossip.OnClaim(1, claims[i]) ==
+                    (i < budget ? ClaimResult::IMPROVED
+                                : ClaimResult::OVER_BUDGET));
+    }
+    BOOST_CHECK_EQUAL(gossip.m_checked.load(), budget);
+    // Each checked one improved the block and went to the other peer.
+    BOOST_CHECK_EQUAL(sent.claims.size(), budget);
+    // At the next tip the peer is heard again.
+    gossip.OnTip(chain.Extend(rng), true);
+    const uint64_t checked{gossip.m_checked.load()};
+    const Claim better{ClaimBelow(block, ClaimId(claims[budget - 1].gamma))};
+    BOOST_CHECK(gossip.OnClaim(1, better) == ClaimResult::IMPROVED);
+    BOOST_CHECK_EQUAL(gossip.m_checked.load(), checked + 1);
 }
 
 BOOST_AUTO_TEST_SUITE_END()
