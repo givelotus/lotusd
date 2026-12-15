@@ -217,7 +217,9 @@ bool H3Session::InitH3(QuicConnection &conn) {
         nghttp3_conn_bind_qpack_streams(m_h3, qenc, qdec) != 0) {
         return false;
     }
-    if (!m_opts.server) {
+    if (m_opts.server) {
+        m_setup_deadline = QuicNow() + m_opts.setup_timeout_ns;
+    } else {
         m_settings_deadline = QuicNow() + m_opts.settings_timeout_ns;
     }
     return true;
@@ -584,6 +586,9 @@ uint64_t H3Session::NextTimer() const {
     if (!m_connect_sent && !m_opts.server) {
         t = std::min(t, m_settings_deadline);
     }
+    if (m_opts.server && !SetUp()) {
+        t = std::min(t, m_setup_deadline);
+    }
     return t;
 }
 
@@ -603,6 +608,17 @@ void H3Session::OnTimer(QuicConnection &conn, uint64_t now) {
         }
         SessionEnded(0, "no WebTransport SETTINGS");
         conn.CloseApp(H3_NO_ERROR);
+        return;
+    }
+    if (m_opts.server && !SetUp() && now >= m_setup_deadline) {
+        // A connection that opens no session never reaches the node's
+        // connection limits: it must not hold an inbound slot.
+        m_setup_deadline = UINT64_MAX;
+        LogDebug(BCLog::WEBTRANSPORT,
+                 "%s opened no WebTransport session in time\n",
+                 conn.Remote().ToStringAddrPort());
+        SessionEnded(0, "no WebTransport session");
+        conn.CloseApp(H3_NO_ERROR);
     }
 }
 
@@ -615,6 +631,13 @@ void H3Session::OnClosed(QuicConnection &) {
 void H3Session::OnPeerSettings(const nghttp3_proto_settings &settings) {
     m_peer_settings = true;
     m_peer_connect_protocol = settings.enable_connect_protocol;
+    if (!m_opts.server && !m_connect_sent && m_opts.hold_without_connect) {
+        m_settings_deadline = UINT64_MAX;
+        if (m_handler) {
+            m_handler->OnConnectResponse(*this, 0);
+        }
+        return;
+    }
     if (!m_opts.server && !m_connect_sent) {
         if (m_peer_draft_rank == 0 || !m_peer_connect_protocol) {
             LogDebug(BCLog::WEBTRANSPORT,
