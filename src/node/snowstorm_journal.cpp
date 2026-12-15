@@ -82,8 +82,10 @@ SnowstormJournal::Drained SnowstormJournal::Drain() {
     Drained out;
     LOCK(m_mutex);
     out.overflowed = m_overflowed;
-    out.mark = std::move(m_mark);
-    m_mark.reset();
+    if (!m_overflowed) {
+        out.mark = std::move(m_mark);
+        m_mark.reset();
+    }
     const size_t available{m_section_start.value_or(m_records.size())};
     out.records.reserve(available);
     for (size_t i{0}; i < available; ++i) {
@@ -94,12 +96,14 @@ SnowstormJournal::Drained SnowstormJournal::Drain() {
     return out;
 }
 
-void SnowstormJournal::BeginCapture() {
+std::optional<SnowstormJournal::TipMark> SnowstormJournal::BeginCapture() {
     LOCK(m_mutex);
     m_records.clear();
     m_overflowed = false;
+    std::optional<TipMark> mark{std::move(m_mark)};
     m_mark.reset();
     if (m_section_start) m_section_start = 0;
+    return mark;
 }
 
 uint64_t SnowstormJournal::Sequence() const {

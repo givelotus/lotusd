@@ -39,7 +39,8 @@ namespace node {
  * reader therefore sees block removals, the reorg's bulk clear, its
  * re-admissions and its post-reorg trim all at once, covered by that mark, and
  * never sees a survivor as a staggered ordinary admission. Marks not yet read
- * coalesce to the newest and survive overflow.
+ * coalesce to the newest and survive overflow: an overflowed journal keeps its
+ * mark for the capture that ends the overflow.
  */
 class SnowstormJournal final {
 public:
@@ -114,7 +115,8 @@ public:
 
     /**
      * Take what can be read: every record outside an open section, and any
-     * settlement mark. Records at or below the mark are covered by it.
+     * settlement mark. Records at or below the mark are covered by it. Once
+     * overflowed, the mark stays for BeginCapture.
      */
     Drained Drain() EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
 
@@ -122,9 +124,10 @@ public:
      * Mark the position of a mempool capture. The caller holds mempool.cs,
      * across this call and the capture, so no write can fall between them.
      * Everything recorded so far is dropped, because the capture contains it,
-     * and an overflow is cleared. Later records are read as usual.
+     * and an overflow is cleared. Later records are read as usual. Returns
+     * the settlement mark not yet read: the capture is at its tip.
      */
-    void BeginCapture() EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
+    std::optional<TipMark> BeginCapture() EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
 
     uint64_t Sequence() const EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
     uint64_t OverflowCount() const EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
