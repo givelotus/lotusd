@@ -102,6 +102,34 @@ class MiningPoolLifecycleTest(BitcoinTestFramework):
         self.restart_node(1)  # Configuration opt-out takes effect again.
         assert_raises_rpc_error(-1, "mining pool is disabled", b.getpoolinfo)
 
+        # A browser sends a share's fields in the query, with no body, and
+        # they reach share validation as the same fields in a body do.
+        status, payload = self.request(a, "GET", "/pool/jobs?worker=http-rig")
+        assert_equal(status, 200)
+        job_id = json.loads(payload)["job_id"]
+        for path, body in [
+            (f"/pool/submit?worker=http-rig&job_id={job_id}&nonce=7", None),
+            (
+                "/pool/submit",
+                json.dumps({"worker": "http-rig", "job_id": job_id, "nonce": 8}),
+            ),
+        ]:
+            status, payload = self.request(a, "POST", path, body)
+            assert_equal(status, 200)
+            assert json.loads(payload)["reason"] in (
+                "accepted",
+                "high-hash",
+                "job-not-found",
+            ), payload
+        # A share is a few short fields: a body larger than 4 KiB is not
+        # one, and is refused before it is parsed.
+        fields = json.dumps({"worker": "http-rig", "job_id": job_id, "nonce": 9})
+        for size, expected in [(4096, 200), (4097, 413)]:
+            body = fields + " " * (size - len(fields))
+            status, payload = self.request(a, "POST", "/pool/submit", body)
+            assert_equal(status, expected)
+        assert_equal(json.loads(payload)["reason"], "body-too-large")
+
 
 if __name__ == "__main__":
     MiningPoolLifecycleTest().main()
