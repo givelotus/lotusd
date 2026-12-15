@@ -213,6 +213,18 @@ LegacyScriptPubKeyMan::GetScriptForV2Branch(const uint256 &branch) const {
     return it->second;
 }
 
+std::vector<CScript> LegacyScriptPubKeyMan::GetWatchedMultisigPrograms() const {
+    AssertLockHeld(cs_KeyStore);
+    std::vector<CScript> programs;
+    for (const CScript &watched : setWatchOnly) {
+        if (lotus::v2::ParseMultisigProgram(
+                std::span<const uint8_t>(watched.data(), watched.size()))) {
+            programs.push_back(watched);
+        }
+    }
+    return programs;
+}
+
 isminetype LegacyScriptPubKeyMan::IsMine(const CScript &script) const {
     switch (IsMineInner(*this, script, IsMineSigVersion::TOP)) {
         case IsMineResult::INVALID:
