@@ -994,25 +994,27 @@ static RPCResult RTTResultDoc() {
  * The `rtt` object of getblocktemplate and getrawunsolvedblock, added to
  * result when the real-time target is enabled: what the policy will hold a
  * block with these bits and this header time to if its header is received
- * at adjustedTime, and the inputs a miner needs to work it out for a later
- * time. The parent is described by value (its bits, header time and the
- * receive times of its ancestors) so that a caller holding a snapshot and a
- * caller holding the block index build the same object.
+ * now, and the inputs a miner needs to work it out for a later time. Now is
+ * read from the clock the policy stamps receive times with (GetTime), not
+ * the adjusted time a header's own time is chosen by. The parent is
+ * described by value (its bits, header time and the receive times of its
+ * ancestors) so that a caller holding a snapshot and a caller holding the
+ * block index build the same object.
  */
-static void
-PushRTT(UniValue &result, const Consensus::Params &consensusParams,
-        uint32_t prevBits, int64_t prevBlockTime,
-        const RTTHeaderReceivedTimes &prevHeaderReceivedTime, uint32_t nBits,
-        int64_t blockTime, int64_t adjustedTime) {
+static void PushRTT(UniValue &result, const Consensus::Params &consensusParams,
+                    uint32_t prevBits, int64_t prevBlockTime,
+                    const RTTHeaderReceivedTimes &prevHeaderReceivedTime,
+                    uint32_t nBits, int64_t blockTime) {
     // The switch does not depend on the parent.
     if (!isRTTEnabled(consensusParams, nullptr)) {
         return;
     }
+    const int64_t now{GetTime()};
 
     uint32_t nextTarget = nBits;
     if (RTTAppliesAtBlockTime(consensusParams, blockTime, prevBlockTime)) {
         auto rttTarget = GetNextRTTWorkRequired(
-            prevBits, prevHeaderReceivedTime, adjustedTime, consensusParams);
+            prevBits, prevHeaderReceivedTime, now, consensusParams);
         if (rttTarget && arith_uint256().SetCompact(*rttTarget) <
                              arith_uint256().SetCompact(nBits)) {
             nextTarget = *rttTarget;
@@ -1027,7 +1029,7 @@ PushRTT(UniValue &result, const Consensus::Params &consensusParams,
     }
     rtt.pushKV("prevheadertime", std::move(prevHeaderTimes));
     rtt.pushKV("prevbits", strprintf("%08x", prevBits));
-    rtt.pushKV("nodetime", adjustedTime);
+    rtt.pushKV("nodetime", now);
     rtt.pushKV("nexttarget", strprintf("%08x", nextTarget));
     result.pushKV("rtt", std::move(rtt));
 }
@@ -1930,8 +1932,7 @@ static RPCHelpMan getblocktemplate() {
                 // The snapshot holds what the policy reads from the block
                 // index: the tip's nBits, header time and receive times.
                 PushRTT(result, consensusParams, snap->nBits, snap->time,
-                        snap->prev_header_received_time, nBits, curtime,
-                        adjustedTime);
+                        snap->prev_header_received_time, nBits, curtime);
 
                 co_return result;
             }
@@ -2089,7 +2090,7 @@ static RPCHelpMan getblocktemplate() {
 
             PushRTT(result, consensusParams, parent_bits, parent_time,
                     parent_received_times, pblock->nBits,
-                    pblock->GetBlockTime(), adjustedTime);
+                    pblock->GetBlockTime());
 
             co_return result;
         },
@@ -2482,7 +2483,7 @@ static RPCHelpMan getrawunsolvedblock() {
             result.pushKV("target", hashTarget.GetHex());
             PushRTT(result, chainparams.GetConsensus(), parent_bits,
                     parent_time, parent_received_times, block.nBits,
-                    block.GetBlockTime(), adjustedTime);
+                    block.GetBlockTime());
             return result;
         },
     };
