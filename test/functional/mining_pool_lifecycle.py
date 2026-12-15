@@ -69,10 +69,13 @@ class MiningPoolLifecycleTest(BitcoinTestFramework):
             assert_equal(status, 503)
             assert_equal(json.loads(payload)["error"], "mining-pool-disabled")
             assert_equal(json.loads(payload)["code"], "disabled")
-            status, _ = self.request(a, method, route, body, public=True)
-            assert_equal(
-                status, 404
-            )  # Existing public-listener policy, even with auth.
+            if route != "/pool/jobs":  # A job would make a worker of "default".
+                # A public listener serves the pool's routes as the RPC port
+                # does.
+                assert_equal(
+                    self.request(a, method, route, body, public=True),
+                    self.request(a, method, route, body),
+                )
 
         a.getminingjob("node-a")
         assert_equal(a.getpoolinfo()["active_workers"], 1)
