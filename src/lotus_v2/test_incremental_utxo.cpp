@@ -50,6 +50,135 @@ void CheckProof(const IncrementalUtxoSet &incremental, const UtxoSet &scalar,
     Check(VerifyCoinProof(query, fast, incremental.Root()), "incremental proof verifies");
 }
 
+// UtxoSet as it was before its index: every lookup scans the whole set, and
+// erase keeps the order of the rest. The indexed UtxoSet must answer every
+// operation the same and hold the same coins.
+class LinearUtxoSet {
+public:
+    bool Insert(const Coin &coin) {
+        Hash ignored;
+        if (!UtxoLeaf(coin, ignored)) return false;
+        const Hash key = OutpointKey(coin.outpoint);
+        for (const Coin &existing : coins_) {
+            if (existing.outpoint == coin.outpoint || OutpointKey(existing.outpoint) == key) {
+                return false;
+            }
+        }
+        Coin stored = coin;
+        if (stored.expiration_height == 0) {
+            stored.expiration_height = ComputeUtxoExpirationHeight(
+                stored.creation_height, stored.coinbase, stored.fee_per_output);
+        }
+        coins_.push_back(std::move(stored));
+        return true;
+    }
+    bool Erase(const Outpoint &outpoint) {
+        auto it = std::find_if(coins_.begin(), coins_.end(),
+                               [&](const Coin &coin) { return coin.outpoint == outpoint; });
+        if (it == coins_.end()) return false;
+        coins_.erase(it);
+        return true;
+    }
+    const Coin *Find(const Outpoint &outpoint) const {
+        auto it = std::find_if(coins_.begin(), coins_.end(),
+                               [&](const Coin &coin) { return coin.outpoint == outpoint; });
+        return it == coins_.end() ? nullptr : &(*it);
+    }
+    const std::vector<Coin> &Coins() const { return coins_; }
+
+private:
+    std::vector<Coin> coins_;
+};
+
+std::vector<std::vector<uint8_t>> SortedEncodings(const std::vector<Coin> &coins) {
+    std::vector<std::vector<uint8_t>> out;
+    for (const Coin &coin : coins) {
+        std::vector<uint8_t> bytes;
+        Check(EncodeCoin(coin, bytes), "held coin encodes");
+        out.push_back(std::move(bytes));
+    }
+    std::sort(out.begin(), out.end());
+    return out;
+}
+
+bool SameCoin(const Coin *a, const Coin *b) {
+    if (!a || !b) return a == b;
+    std::vector<uint8_t> x, y;
+    return EncodeCoin(*a, x) && EncodeCoin(*b, y) && x == y;
+}
+
+// Random inserts, duplicate inserts, erases of held and absent coins, copies
+// and finds, on the indexed set, the linear one and the incremental tree.
+void CompareWithLinear(uint64_t seed) {
+    uint64_t rng = seed;
+    auto Next = [&]() {
+        rng ^= rng << 13;
+        rng ^= rng >> 7;
+        rng ^= rng << 17;
+        return rng;
+    };
+    UtxoSet indexed;
+    LinearUtxoSet linear;
+    IncrementalUtxoSet incremental;
+    std::vector<Outpoint> seen;
+    auto RandomCoin = [&]() {
+        Coin coin = MakeCoin(static_cast<uint32_t>(Next()));
+        for (auto &byte : coin.outpoint.tx_id) byte = static_cast<uint8_t>(Next());
+        coin.outpoint.index = static_cast<uint32_t>(Next() % 3);
+        if (!seen.empty() && Next() % 4 == 0) {
+            // Another output of a transaction seen before, or the very same one.
+            coin.outpoint = seen[Next() % seen.size()];
+            if (Next() % 2) coin.outpoint.index ^= 1;
+        }
+        coin.expiration_height = Next() % 2 ? 0 : 5000 + Next() % 100;
+        if (Next() % 50 == 0) coin.output.paths.clear(); // Malformed.
+        return coin;
+    };
+    for (unsigned step = 0; step < 3000; ++step) {
+        const uint64_t choice = Next() % 10;
+        if (choice < 6 || seen.empty()) {
+            const Coin coin = RandomCoin();
+            const bool added = linear.Insert(coin);
+            Check(indexed.Insert(coin) == added, "insert agrees with the linear set");
+            Check(incremental.Insert(coin) == added, "insert agrees with the tree");
+            seen.push_back(coin.outpoint);
+        } else if (choice < 9) {
+            Outpoint target = seen[Next() % seen.size()];
+            if (Next() % 5 == 0) target.index += 7; // Most likely absent.
+            const bool erased = linear.Erase(target);
+            Check(indexed.Erase(target) == erased, "erase agrees with the linear set");
+            Check(incremental.Erase(target) == erased, "erase agrees with the tree");
+        } else {
+            // A copy answers as the original does, and changes on its own.
+            UtxoSet copy = indexed;
+            Check(copy.Root() == indexed.Root(), "a copy has the same root");
+            if (!linear.Coins().empty()) {
+                const Outpoint gone = linear.Coins()[Next() % linear.Coins().size()].outpoint;
+                Check(copy.Erase(gone) && !copy.Find(gone) && indexed.Find(gone),
+                      "a copy erases on its own");
+            }
+        }
+        Check(indexed.Size() == linear.Coins().size(), "size agrees with the linear set");
+        for (int probe = 0; probe < 4; ++probe) {
+            Outpoint query = seen[Next() % seen.size()];
+            if (probe == 3) query.index += 11;
+            Check(SameCoin(indexed.Find(query), linear.Find(query)),
+                  "find agrees with the linear set");
+        }
+        if (step % 50 == 0 || step + 1 == 3000) {
+            Check(SortedEncodings(indexed.Coins()) == SortedEncodings(linear.Coins()),
+                  "the indexed set holds the linear set's coins");
+            UtxoSet in_linear_order;
+            for (const Coin &coin : linear.Coins()) {
+                Check(in_linear_order.Insert(coin), "linear coins reinsert");
+            }
+            Check(indexed.Root() == in_linear_order.Root(),
+                  "root agrees with the linear set's");
+            Check(indexed.Root() == incremental.Root(), "root agrees with the tree");
+        }
+    }
+}
+
 void CheckState(const IncrementalUtxoSet &incremental, const UtxoSet &scalar,
                 const std::vector<Coin> &coins, uint32_t absent_index) {
     Check(incremental.Root() == scalar.Root(), "root agrees with scalar");
@@ -202,6 +331,10 @@ int main() {
             CheckProof(wide, wide_scalar, wide_coins[Next() % wide_coins.size()].outpoint);
         }
         CheckProof(wide, wide_scalar, RandomOutpoint());
+    }
+    for (const uint64_t seed : {0x9b05688c2b3e6c1fULL, 0x1f83d9abfb41bd6bULL,
+                                0x5be0cd19137e2179ULL}) {
+        CompareWithLinear(seed);
     }
     std::cout << "V2 incremental UTXO differential cases passed\n";
 }

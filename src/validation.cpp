@@ -5343,10 +5343,8 @@ bool Chainstate::PeelFastSyncBlock(
         }
     }
 
-    std::map<lotus::v2::Outpoint, lotus::v2::Coin, V2OutpointLess> current_view;
     std::vector<lotus::v2::Coin> parent_pending;
     for (const auto &c : current_utxo.Coins()) {
-        current_view.emplace(c.outpoint, c);
         if (V2CoinIsPendingAt(c, height - 1)) {
             parent_pending.push_back(c);
         }
@@ -5398,7 +5396,7 @@ bool Chainstate::PeelFastSyncBlock(
         }
     }
     for (const auto &intra_op : intra_spent) {
-        if (current_view.count(intra_op) > 0) {
+        if (current_utxo.Find(intra_op)) {
             err_out = "Intra-block spent coin present in end-of-block UTXO";
             return false;
         }
@@ -5410,10 +5408,9 @@ bool Chainstate::PeelFastSyncBlock(
             continue;
         }
         net_outputs.push_back(op);
-        const auto it_actual = current_view.find(op);
+        const lotus::v2::Coin *actual = current_utxo.Find(op);
         std::vector<uint8_t> b1, b2;
-        if (it_actual == current_view.end() ||
-            !lotus::v2::EncodeCoin(it_actual->second, b1) ||
+        if (!actual || !lotus::v2::EncodeCoin(*actual, b1) ||
             !lotus::v2::EncodeCoin(expected_coin, b2) || b1 != b2) {
             err_out = "Net block output missing or mismatched in UTXO_h";
             return false;
@@ -5425,7 +5422,7 @@ bool Chainstate::PeelFastSyncBlock(
         ++net_outputs_removed;
     }
     for (const auto &coin : undo_msg.prior_spent_coins) {
-        if (current_view.count(coin.outpoint) > 0 ||
+        if (current_utxo.Find(coin.outpoint) ||
             !parent_utxo.Insert(coin)) {
             err_out = "Failed to restore prior-block spent coin";
             return false;
