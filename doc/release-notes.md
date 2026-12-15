@@ -331,3 +331,7 @@ Lotus:
   itself, as the P2P WebSocket TLS check does, and honours a trusted
   proxy's PROXY header TLS flag. Before, a client whose address a trusted
   L4 proxy forwarded could claim https.
+- A job request is answered `code: retry` when the bits of the block
+  template give no proof-of-work target. Before, the pool went on with a
+  network target of zero. The bits come from the tip's header, so this is
+  not expected to happen.
