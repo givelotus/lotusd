@@ -20,9 +20,11 @@ as mainnet and testnet do. The test checks that
   not of the worst case: the node asks the same relay fee as for a script of
   two CHECKSIGs of the same length;
 - a bitfield that names a pair other than the one that signed, signatures in
-  the wrong order, a bitfield with the wrong number of bits, a bit beyond the
-  last key, and a missing signer are each refused with a reason that names
-  CHECKMULTISIG, by sendrawtransaction, testmempoolaccept and
+  the wrong order, or a signature of 64 zero bytes make CHECKMULTISIG push
+  false, so the script ends false (there is no abstain value);
+- a bitfield with the wrong number of bits, a bit beyond the last key, and a
+  missing signer are script errors that name CHECKMULTISIG;
+- each is refused by sendrawtransaction, testmempoolaccept and
   testvmtransaction alike;
 - a block that holds such a spend is rejected.
 """
@@ -147,9 +149,10 @@ class CheckMultisigTest(BitcoinTestFramework):
         classes = {entry["byte"]: entry["class"] for entry in profile["opcodes"]}
         assert_equal(classes["c4"], "assigned")
         assert_equal(classes["bb"], "assigned")
-        assert_equal(classes["c5"], "success")
+        assert_equal(classes["c5"], "assigned")
+        assert_equal(classes["c6"], "assigned")
         assert_equal(
-            sum(1 for value in classes.values() if value == "success"), 29
+            sum(1 for value in classes.values() if value == "success"), 27
         )
 
         self.mine(102)
@@ -197,11 +200,11 @@ class CheckMultisigTest(BitcoinTestFramework):
 
         self.log.info("Wrong pair, wrong order and malformed bitfields are refused")
         # Keys 1 and 2 signed; the bitfield names keys 2 and 3.
-        self.refused(self.spend(3, [1, 2], signers=[0, 1]), "CHECKMULTISIG signature")
+        self.refused(self.spend(3, [1, 2], signers=[0, 1]), "unclean final stack")
         # Keys 1 and 3 signed, in the wrong order.
-        self.refused(self.spend(3, [0, 2], signers=[2, 0]), "CHECKMULTISIG signature")
+        self.refused(self.spend(3, [0, 2], signers=[2, 0]), "unclean final stack")
         # One key signed twice.
-        self.refused(self.spend(3, [0, 1], signers=[0, 0]), "CHECKMULTISIG signature")
+        self.refused(self.spend(3, [0, 1], signers=[0, 0]), "unclean final stack")
         # Three bits for two signatures; one bit for two signatures.
         self.refused(
             self.spend(3, [0, 1], field=b"\x07"), "CHECKMULTISIG bitfield count"
@@ -219,19 +222,15 @@ class CheckMultisigTest(BitcoinTestFramework):
         )
         # One signature only.
         self.refused(self.spend(3, [0], field=b"\x01"), "stack underflow")
-        # One signer abstains with 64 zero bytes.
+        # 64 zero bytes is not an abstain value: it is a signature that
+        # does not verify, for one signer or both.
         partly = self.spend(3, [0, 1])
         script, siblings, arguments = partly.vin[0].vWitnesses[0]
         partly.vin[0].vWitnesses = [(script, siblings, [arguments[0], arguments[1], bytes(64)])]
-        self.refused(partly, "CHECKMULTISIG signature")
-        # Both abstain: CHECKMULTISIG pushes false and the script ends false.
+        self.refused(partly, "unclean final stack")
         both = self.spend(3, [0, 1])
         both.vin[0].vWitnesses = [(script, siblings, [arguments[0], bytes(64), bytes(64)])]
-        result = node.testvmtransaction(both.serialize().hex())
-        assert_equal(result["valid"], False)
-        assert_raises_rpc_error(
-            -26, REJECT, node.sendrawtransaction, both.serialize().hex(), 0
-        )
+        self.refused(both, "unclean final stack")
 
         self.log.info("A block holding a wrong-pair spend is rejected")
         # It pays the fee the valid spend owes, so only the signatures are
@@ -250,7 +249,7 @@ class CheckMultisigTest(BitcoinTestFramework):
             raise AssertionError("a block was mined with a wrong-pair multisig")
         except JSONRPCException as refusal:
             assert "TestBlockValidity failed" in refusal.error["message"]
-            assert "CHECKMULTISIG signature" in refusal.error["message"]
+            assert "unclean final stack" in refusal.error["message"]
         assert_equal(node.getbestblockhash(), tip)
         # The same block with the right signatures is mined.
         good = self.spend(3, [1, 2], fee=fee)
