@@ -339,3 +339,7 @@ Lotus:
   queued when the tip changed and came back now does nothing. Before, it
   could remove the conflict and move the body into the mempool, though the
   body was no longer frozen.
+- WebTransport (HTTP/3) request headers are bounded as HTTP/2's are: 16384
+  bytes, counted as name + value + 32 bytes per field, and advertised in
+  SETTINGS. A larger request gets 431. Before, the number of header fields
+  was unbounded.
