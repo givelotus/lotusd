@@ -1,6 +1,9 @@
 // Native state-transfer invariants use authenticated V2 header commitments.
 #include <lotus_v2/fast_sync.h>
+#include <net_processing.h>
 #include <primitives/block.h>
+#include <protocol.h>
+#include <test/util/net.h>
 #include <consensus/merkle.h>
 #include <consensus/validation.h>
 #include <pow/pow.h>
@@ -89,6 +92,124 @@ BOOST_AUTO_TEST_CASE(state_index_matches_native_coins_and_rejects_corrupt_transf
     BOOST_CHECK(cs.CoinsTip().GetBestBlock() == best);
     BOOST_CHECK(cs.m_chain.Tip() == tip);
     BOOST_CHECK(!cs.CoinsDB().GetFastSyncSnapshot());
+}
+// A pivot replaces the coin set with its own, so it is one the chain would
+// move to: a block with less work than the tip, or one marked invalid, is
+// refused and changes nothing.
+BOOST_AUTO_TEST_CASE(pivot_with_less_work_than_the_tip_or_marked_invalid_is_refused) {
+    LOCK(cs_main);
+    auto &cs = m_node.chainman->ActiveChainstate();
+    auto *tip = cs.m_chain.Tip();
+    auto *lower = tip->pprev;
+    BOOST_REQUIRE(lower->nChainWork < tip->nChainWork);
+    auto state = ReadState(lower);
+    const auto best = cs.CoinsTip().GetBestBlock();
+    std::string error;
+    BOOST_CHECK(!cs.ActivateVerifiedFastSyncPivot(lower, state.coins, state.monetary, error));
+    BOOST_CHECK_EQUAL(error, "Pivot has less work than the chain's tip");
+    BOOST_CHECK(cs.CoinsTip().GetBestBlock() == best);
+    BOOST_CHECK(cs.m_chain.Tip() == tip);
+    BOOST_CHECK(!cs.IsFastSyncActive());
+    BOOST_CHECK(!cs.CoinsDB().GetFastSyncSnapshot());
+
+    auto tip_state = ReadState(tip);
+    const auto status = tip->nStatus;
+    tip->nStatus = tip->nStatus.withFailed();
+    BOOST_CHECK(!cs.ActivateVerifiedFastSyncPivot(tip, tip_state.coins, tip_state.monetary, error));
+    BOOST_CHECK_EQUAL(error, "Pivot is marked invalid");
+    BOOST_CHECK(cs.CoinsTip().GetBestBlock() == best);
+    BOOST_CHECK(!cs.IsFastSyncActive());
+    tip->nStatus = status;
+    // The tip itself may be the pivot.
+    BOOST_CHECK_MESSAGE(cs.ActivateVerifiedFastSyncPivot(tip, tip_state.coins, tip_state.monetary, error), error);
+}
+// Only its header vouches for the coins a pivot installs, and one block of
+// work buys a header. On a network where work costs something, a node that
+// has nothing but headers (its tip is genesis, so every header has more
+// work than its tip) takes as pivot only a header buried under 100 more
+// that outbound peers of three network groups hold.
+struct TestnetSetup : TestingSetup {
+    TestnetSetup() : TestingSetup{ChainType::TESTNET} {}
+};
+BOOST_FIXTURE_TEST_CASE(pivot_that_is_not_final_must_be_buried_and_confirmed_by_peers, TestnetSetup) {
+    LOCK(cs_main);
+    auto &chainman = *m_node.chainman;
+    auto &cs = chainman.ActiveChainstate();
+    BOOST_REQUIRE(!chainman.GetParams().MineBlocksOnDemand());
+    BOOST_REQUIRE_EQUAL(cs.m_chain.Height(), 0);
+    std::vector<CBlockIndex *> headers{cs.m_chain.Tip()};
+    for (int height = 1; height <= 120; ++height) {
+        CBlockHeader header = headers.back()->GetBlockHeader();
+        header.hashPrevBlock = headers.back()->GetBlockHash();
+        header.nHeight = height;
+        headers.push_back(chainman.m_blockman.AddToBlockIndex(header, chainman.m_best_header));
+    }
+    BOOST_REQUIRE(chainman.m_best_header == headers[120]);
+    std::string error;
+    const auto refused = [&](int height, size_t netgroups) EXCLUSIVE_LOCKS_REQUIRED(cs_main) {
+        return !cs.CheckFastSyncPivotChoice(headers[height], netgroups, error) &&
+               error.find("unfinalized pivot") != std::string::npos;
+    };
+    // The newest header, and one with 99 above it.
+    BOOST_CHECK(refused(120, 3));
+    BOOST_CHECK(refused(21, 3));
+    // 100 above it, held by peers of two network groups.
+    BOOST_CHECK(refused(20, 2));
+    BOOST_CHECK_MESSAGE(cs.CheckFastSyncPivotChoice(headers[20], 3, error), error);
+    // A header that is not below the best one is not buried by it.
+    CBlockHeader fork = headers[20]->GetBlockHeader();
+    fork.nNonce += 1;
+    CBlockIndex *side = chainman.m_blockman.AddToBlockIndex(fork, chainman.m_best_header);
+    BOOST_REQUIRE(chainman.m_best_header == headers[120]);
+    BOOST_CHECK(!cs.CheckFastSyncPivotChoice(side, 3, error));
+    // Setting a pivot without its coins asks the same.
+    BOOST_CHECK(!cs.ActivateVerifiedFastSyncPivot(headers[120], {}, {}, error, nullptr, 3));
+    BOOST_CHECK(error.find("unfinalized pivot") != std::string::npos);
+    BOOST_CHECK(!cs.IsFastSyncActive());
+}
+// The network groups counted are those of outbound peers whose announced
+// chain holds the block: an inbound peer costs its owner nothing to open,
+// and two peers of one group count once.
+BOOST_AUTO_TEST_CASE(outbound_network_groups_that_hold_a_block_are_counted) {
+    const Config &config = m_node.chainman->GetConfig();
+    auto connman = std::make_unique<ConnmanTestMsg>(config, 123, 456, *m_node.addrman);
+    auto peerman = PeerManager::make(*connman, *m_node.addrman, nullptr, *m_node.chainman,
+                                     *m_node.mempool, nullptr, {});
+    CConnman::Options options;
+    options.m_msgproc = {peerman.get()};
+    connman->Init(options);
+    const CBlockIndex *tip = WITH_LOCK(cs_main, return m_node.chainman->ActiveChain().Tip());
+    std::vector<CNode *> nodes;
+    LOCK(NetEventsInterface::g_msgproc_mutex);
+    const auto add_peer = [&](uint64_t netgroup, ConnectionType type, const CBlockIndex *announced)
+                              EXCLUSIVE_LOCKS_REQUIRED(NetEventsInterface::g_msgproc_mutex) {
+        CAddress addr(CService(CNetAddr(in_addr{htonl(0x0a000001 + uint32_t(nodes.size()))}), 8333), NODE_NONE);
+        nodes.push_back(new CNode(NodeId(700 + nodes.size()), nullptr, addr, netgroup, 0, 0, CAddress(), "",
+                                  type, type == ConnectionType::INBOUND));
+        CNode &node = *nodes.back();
+        connman->Handshake(node, true, NODE_NETWORK, NODE_NETWORK, PROTOCOL_VERSION, true);
+        connman->AddTestNode(node);
+        if (announced) {
+            DataStream inv{};
+            inv << std::vector<CInv>{CInv(MSG_BLOCK, announced->GetBlockHash())};
+            const std::atomic<bool> interrupt{false};
+            peerman->ProcessMessage(config, node, NetMsgType::INV, inv, NodeClock::now(), interrupt);
+        }
+    };
+    add_peer(1, ConnectionType::OUTBOUND_FULL_RELAY, tip);
+    add_peer(1, ConnectionType::OUTBOUND_FULL_RELAY, tip);
+    add_peer(2, ConnectionType::OUTBOUND_FULL_RELAY, tip->pprev);
+    add_peer(3, ConnectionType::OUTBOUND_FULL_RELAY, nullptr);
+    add_peer(4, ConnectionType::INBOUND, tip);
+    {
+        LOCK(cs_main);
+        BOOST_CHECK_EQUAL(peerman->OutboundNetGroupsWithBlock(*tip), 1U);
+        BOOST_CHECK_EQUAL(peerman->OutboundNetGroupsWithBlock(*tip->pprev), 2U);
+    }
+    for (CNode *node : nodes) {
+        peerman->FinalizeNode(config, *node);
+    }
+    connman->ClearTestNodes();
 }
 BOOST_AUTO_TEST_CASE(atomic_pivot_restart_and_full_reverse_history) {
     LOCK(cs_main);
@@ -232,8 +353,8 @@ BOOST_AUTO_TEST_CASE(reverse_peel_rejects_native_coinbase_context_before_publica
     BlockValidationState state;
     BOOST_REQUIRE_MESSAGE(CheckBlock(block, state, m_node.chainman->GetConsensus(),
         BlockValidationOptions(m_node.chainman->GetConfig())), state.ToString());
-    CBlockIndex *best_header = parent;
-    auto *index = m_node.chainman->m_blockman.AddToBlockIndex(block, best_header);
+    // As a header that came from a peer is: a pivot is one the node knows.
+    auto *index = m_node.chainman->m_blockman.AddToBlockIndex(block, m_node.chainman->m_best_header);
     BOOST_REQUIRE(index != nullptr);
     RecordV2BlockState(block, block.GetHash(), block.hashPrevBlock,
                        block.nHeight, parent->GetMedianTimePast());

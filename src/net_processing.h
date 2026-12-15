@@ -275,6 +275,12 @@ public:
     /** Counter incremented when a new transaction relay connection becomes ready. */
     virtual uint64_t RelayPeersReady() const = 0;
     virtual void DiscouragePeer(NodeId peer_id, const std::string &reason) = 0;
+    /**
+     * How many network groups the outbound peers that announced a chain
+     * holding `block` come from.
+     */
+    virtual size_t OutboundNetGroupsWithBlock(const CBlockIndex &block)
+        EXCLUSIVE_LOCKS_REQUIRED(::cs_main) = 0;
 
     /** Batch interface; implementations may coalesce peer locking. */
     virtual void

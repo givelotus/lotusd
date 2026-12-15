@@ -1521,12 +1521,26 @@ public:
     void SetReverseSyncEnabled(std::optional<bool> enabled) EXCLUSIVE_LOCKS_REQUIRED(::cs_main) {
         m_reversesync_enabled_override = enabled;
     }
+    /**
+     * Whether a block may be the pivot this chainstate fast-syncs to: one
+     * not marked invalid, with at least the work of the chain's tip, that
+     * CheckFastSyncPivotEligibility accepts. Activating a pivot replaces
+     * the coin set with the pivot's, and only the pivot's header vouches
+     * for that coin set, so the header must be one the chain would move to
+     * and one that is final or buried. `netgroups` is how many network
+     * groups of outbound peers hold the pivot in their chain
+     * (PeerManager::OutboundNetGroupsWithBlock). Everything that sets a
+     * pivot asks this.
+     */
+    bool CheckFastSyncPivotChoice(const CBlockIndex *pivot, size_t netgroups,
+                                  std::string &error) const
+        EXCLUSIVE_LOCKS_REQUIRED(::cs_main, !cs_avalancheFinalizedBlockIndex);
     bool ActivateVerifiedFastSyncPivot(
         CBlockIndex *pindex_pivot,
         const std::vector<lotus::v2::Coin> &coins,
         const lotus::v2::MonetaryState &monetary_state, std::string &error,
-        const CBlock *pivot_block = nullptr)
-        EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
+        const CBlock *pivot_block = nullptr, size_t netgroups = 0)
+        EXCLUSIVE_LOCKS_REQUIRED(::cs_main, !cs_avalancheFinalizedBlockIndex);
 
     bool PeelFastSyncBlock(
         const BlockHash &block_hash,

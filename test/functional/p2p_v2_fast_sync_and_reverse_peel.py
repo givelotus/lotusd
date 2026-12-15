@@ -354,6 +354,16 @@ class FastSyncAndReversePeelTest(BitcoinTestFramework):
             [bytes(tampered_shard).hex()] + shard_hex_list[1:],
         )
 
+        # 4. A pivot named by its hash alone is held to the same choice as
+        # one that comes with its coins: not a block below the tip's work.
+        assert_raises_rpc_error(
+            -25,
+            "Pivot has less work than the chain's tip",
+            node1.setfastsyncpivot,
+            node1.getblockhash(50),
+        )
+        assert_equal(node1.getblockchaininfo()["fast_sync_active"], False)
+
         self.log.info("Import verified fast-sync pivot at height 104 on node1")
         # node1 has stored the pivot block, which gives the pivot's own
         # coinbase coins: they are not in its coin tree.
