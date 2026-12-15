@@ -367,8 +367,11 @@ def datasig(group, sig, msg, key, algorithm, verdict, status=None):
 
 # BIP340 published vectors: profile 0 uses exact 32-byte messages, so other
 # message sizes and invalid x-only keys are script errors.
+# The pin is of the file as published, with CRLF line ends; the checkout may
+# store it with LF ends, so the ends are made CRLF before it is hashed.
 csv_bytes = (here / "bip340_test_vectors.csv").read_bytes()
-assert hashlib.sha256(csv_bytes).hexdigest() == BIP340_CSV_SHA256
+published = csv_bytes.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
+assert hashlib.sha256(published).hexdigest() == BIP340_CSV_SHA256
 for line in csv_bytes.decode().splitlines()[1:]:
     fields = line.split(",")
     index, key, msg, sig, result = (fields[0], bytes.fromhex(fields[2]),
