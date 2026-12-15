@@ -18,6 +18,10 @@
 #include "transaction.h"
 #include "vm.h"
 
+#include <openssl/bn.h>
+#include <openssl/core_names.h>
+#include <openssl/ec.h>
+#include <openssl/ecdsa.h>
 #include <openssl/evp.h>
 
 #include <algorithm>
@@ -224,6 +228,56 @@ bool Ed25519Sign(const VmBytes &message, VmBytes &key, VmBytes &signature) {
     EVP_PKEY_free(pkey);
     return ok;
 }
+// A P-256 key and a low-S signature of `message`, as CHECKDATASIG profile 1
+// takes them: the SEC1 compressed key and r || s.
+bool P256Sign(const VmBytes &message, VmBytes &key, VmBytes &signature) {
+    EVP_PKEY *pkey = EVP_PKEY_Q_keygen(nullptr, nullptr, "EC", "P-256");
+    if (!pkey) return false;
+    bool ok = false;
+    EVP_PKEY_CTX *ctx = nullptr;
+    ECDSA_SIG *sig = nullptr;
+    BIGNUM *order = BN_new(), *half = BN_new(), *low = BN_new();
+    do {
+        key.assign(33, 0);
+        size_t key_len = 0;
+        if (EVP_PKEY_set_utf8_string_param(
+                pkey, OSSL_PKEY_PARAM_EC_POINT_CONVERSION_FORMAT,
+                "compressed") != 1 ||
+            EVP_PKEY_get_octet_string_param(pkey, OSSL_PKEY_PARAM_PUB_KEY,
+                                            key.data(), key.size(),
+                                            &key_len) != 1 ||
+            key_len != 33)
+            break;
+        ctx = EVP_PKEY_CTX_new_from_pkey(nullptr, pkey, nullptr);
+        unsigned char der[80];
+        size_t der_len = sizeof(der);
+        if (!ctx || EVP_PKEY_sign_init(ctx) != 1 ||
+            EVP_PKEY_sign(ctx, der, &der_len, message.data(),
+                          message.size()) != 1)
+            break;
+        const unsigned char *at = der;
+        sig = d2i_ECDSA_SIG(nullptr, &at, long(der_len));
+        if (!sig) break;
+        BN_hex2bn(&order, "FFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84"
+                          "F3B9CAC2FC632551");
+        BN_rshift1(half, order);
+        const BIGNUM *s = ECDSA_SIG_get0_s(sig);
+        if (BN_cmp(s, half) > 0) {
+            BN_sub(low, order, s);
+            s = low;
+        }
+        signature.assign(64, 0);
+        ok = BN_bn2binpad(ECDSA_SIG_get0_r(sig), signature.data(), 32) == 32 &&
+             BN_bn2binpad(s, signature.data() + 32, 32) == 32;
+    } while (false);
+    BN_free(order);
+    BN_free(half);
+    BN_free(low);
+    ECDSA_SIG_free(sig);
+    EVP_PKEY_CTX_free(ctx);
+    EVP_PKEY_free(pkey);
+    return ok;
+}
 } // namespace
 
 int main(int argc, char **argv) {
@@ -408,6 +462,26 @@ int main(int argc, char **argv) {
             RunCase("CHECKDATASIG Ed25519, empty signature", empty);
         } else {
             std::printf("Ed25519 signing unavailable\n");
+        }
+        VmBytes p256_key, p256_signature;
+        if (P256Sign(message, p256_key, p256_signature)) {
+            Script loop;
+            loop.Num(4).Op(0x69).Num(4).Op(0x69);
+            loop.Push(p256_signature).Push(message).Push(p256_key).Num(1).Op(
+                0xbd);
+            loop.Op(0x79);
+            loop.Op(0x79).Op(0x6a).Op(0x79).Op(0x6a).Op(0x4e);
+            RunCase("CHECKDATASIG P-256, valid signature", loop);
+            // An empty signature still imports and checks the key.
+            Script empty;
+            empty.Num(4).Op(0x69).Num(4).Op(0x69);
+            empty.Op(0x4c).Op(0x00).Push(message).Push(p256_key).Num(1).Op(
+                0xbd);
+            empty.Op(0x79);
+            empty.Op(0x79).Op(0x6a).Op(0x79).Op(0x6a).Op(0x4e);
+            RunCase("CHECKDATASIG P-256, empty signature", empty);
+        } else {
+            std::printf("P-256 signing unavailable\n");
         }
     }
 
