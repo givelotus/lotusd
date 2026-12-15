@@ -7,6 +7,9 @@ Usage: python3 differential_wide.py NATIVE_RUNNER [PYTHON_REFERENCE_ROOT]
 PYTHON_REFERENCE_ROOT is tools/lotus-v2-reference of givelotus/lotus; the
 vectors agree with it from main commit a2ed86637b, which adds
 CHECKDATASIGVERIFY. An older reference diverges on the data signature rule.
+Every differential tool here agrees with main commit 63e09d2fb6, whose
+signature prices cover a deferred check alone in its batch; against an
+older reference differential_cost_approved.py diverges on those prices.
 
 The oracle here uses only Python big integers, `decimal`, `math.isqrt`, the
 published BIP340 CSV (bip340_test_vectors.csv, SHA-256 pinned below), the
