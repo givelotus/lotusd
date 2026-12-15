@@ -21,6 +21,13 @@ configured, it reaches that node again from the addresses it saved.
 - node1 (C): a node with a public WebSocket listener and -externaldomain, so
   it advertises a dialable address. It connects to S, announces itself to S,
   and S relays the announcement to A.
+
+A's address fetch ends five minutes after it connects (ten address broadcast
+intervals), and nothing reseeds A after that. The relay must reach A inside
+that window: S sends queued addresses to a peer at exponentially distributed
+intervals of 30 seconds on average, so everything before the relay is kept
+out of the window. C is started before A connects, and only connects to S
+once A holds its address fetch.
 """
 
 import os
@@ -79,6 +86,11 @@ class P2PSeedFirstPeerTest(BitcoinTestFramework):
     def run_test(self):
         seed, other, fresh = self.nodes[SEED], self.nodes[OTHER], self.nodes[FRESH]
 
+        # Started before the fresh node's address fetch opens, so a slow start
+        # does not use up the five minutes the fetch stays open. It has no
+        # peers until it is told to connect.
+        self.start_node(OTHER)
+
         self.log.info("A fresh node with only the seed connects to the seed")
         allow_autoconnect(fresh)
         with fresh.assert_debug_log(
@@ -96,7 +108,6 @@ class P2PSeedFirstPeerTest(BitcoinTestFramework):
         assert_equal(fresh.getnodeaddresses(0), [])
 
         self.log.info("Another node joins the seed and announces itself to it")
-        self.start_node(OTHER)
         # C dials the seed. (Had the seed dialled C, C's announcement would
         # arrive while the seed's getaddr to C is outstanding, and a node does
         # not relay what may be a getaddr answer.)
@@ -105,7 +116,18 @@ class P2PSeedFirstPeerTest(BitcoinTestFramework):
         self.wait_until(lambda: self.knows_other(seed), timeout=120)
 
         self.log.info("The seed relays the address to the fresh node")
-        self.wait_until(lambda: self.knows_other(fresh), timeout=300)
+
+        def relayed():
+            if self.knows_other(fresh):
+                return True
+            # Once the fetch has ended the address cannot arrive: fail now
+            # rather than at the timeout.
+            assert fresh.getpeerinfo(), (
+                "the address fetch ended before the seed relayed the address"
+            )
+            return False
+
+        self.wait_until(relayed, timeout=300)
 
         self.log.info("...which connects to the other node on its own")
         self.wait_until(lambda: len(self.other_peers(fresh)) == 1, timeout=120)
