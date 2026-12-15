@@ -5110,6 +5110,29 @@ bool Chainstate::ActivateVerifiedFastSyncPivot(
     return true;
 }
 
+/** Whether two lists hold the same coins, each exactly, in any order. */
+static bool SameCoins(std::vector<lotus::v2::Coin> a,
+                      std::vector<lotus::v2::Coin> b) {
+    if (a.size() != b.size()) {
+        return false;
+    }
+    const auto by_outpoint = [](const lotus::v2::Coin &x,
+                                const lotus::v2::Coin &y) {
+        return std::tie(x.outpoint.tx_id, x.outpoint.index) <
+               std::tie(y.outpoint.tx_id, y.outpoint.index);
+    };
+    std::sort(a.begin(), a.end(), by_outpoint);
+    std::sort(b.begin(), b.end(), by_outpoint);
+    for (size_t i = 0; i < a.size(); ++i) {
+        std::vector<uint8_t> x, y;
+        if (!lotus::v2::EncodeCoin(a[i], x) ||
+            !lotus::v2::EncodeCoin(b[i], y) || x != y) {
+            return false;
+        }
+    }
+    return true;
+}
+
 bool Chainstate::PeelFastSyncBlock(
     const BlockHash &block_hash,
     const lotus::v2::BlockUndoMessage &undo_msg,
@@ -5193,6 +5216,21 @@ bool Chainstate::PeelFastSyncBlock(
             return false;
         }
         DetachBlockState(block_hash);
+        // The coins that wait with the block's state, to enter the tree
+        // with its child, are its coinbase's spendable outputs: a node that
+        // connects the block derives them from it, so they are checked
+        // against it here. They came from the child's tree when the child
+        // was peeled, or, for the pivot, from the pivot block.
+        std::vector<lotus::v2::Coin> waiting;
+        if (!GetV2BlockPendingCoinbase(block_hash, waiting) ||
+            !SameCoins(waiting,
+                       V2PendingCoinbaseCoins(
+                           *block.vtx[0], uint64_t(pindex->nHeight),
+                           uint64_t(pindex->pprev->GetMedianTimePast())))) {
+            err_out = "The coinbase coins waiting with the state of block h "
+                      "do not match its coinbase";
+            return false;
+        }
     } catch (const V2StateCacheError &failure) {
         m_chainman.GetNotifications().fatalError(failure.what());
         err_out = "Failed to read the state of the block to peel";
@@ -5342,42 +5380,12 @@ bool Chainstate::PeelFastSyncBlock(
         }
     }
 
+    // Block h-1's coinbase coins as UTXO_h holds them. They wait with h-1's
+    // state, and are checked against block h-1's coinbase when it is peeled.
     std::vector<lotus::v2::Coin> parent_pending;
     for (const auto &c : current_utxo.Coins()) {
         if (V2CoinIsPendingAt(c, height - 1)) {
             parent_pending.push_back(c);
-        }
-    }
-    // Where block h-1 is stored, its coinbase must give the same coins.
-    if (pindex->pprev->nStatus.hasData()) {
-        CBlock parent_block;
-        if (!m_blockman.ReadBlock(parent_block, *pindex->pprev) ||
-            parent_block.vtx.empty()) {
-            err_out = "Failed to read the peeled parent block";
-            return false;
-        }
-        std::vector<lotus::v2::Coin> expected = V2PendingCoinbaseCoins(
-            *parent_block.vtx[0], height - 1,
-            pindex->pprev->pprev
-                ? uint64_t(pindex->pprev->pprev->GetMedianTimePast())
-                : 0);
-        const auto by_outpoint = [](const lotus::v2::Coin &a,
-                                    const lotus::v2::Coin &b) {
-            return V2OutpointLess{}(a.outpoint, b.outpoint);
-        };
-        std::sort(expected.begin(), expected.end(), by_outpoint);
-        std::vector<lotus::v2::Coin> found = parent_pending;
-        std::sort(found.begin(), found.end(), by_outpoint);
-        bool same = expected.size() == found.size();
-        for (size_t i = 0; same && i < found.size(); ++i) {
-            std::vector<uint8_t> a, b;
-            same = lotus::v2::EncodeCoin(found[i], a) &&
-                   lotus::v2::EncodeCoin(expected[i], b) && a == b;
-        }
-        if (!same) {
-            err_out = "UTXO_h coinbase coins of block h-1 do not match its "
-                      "coinbase";
-            return false;
         }
     }
     // None of the block's own coinbase coins may be in UTXO_h.
