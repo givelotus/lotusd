@@ -42,34 +42,32 @@ public:
         auto it{m_buckets.find(key)};
         if (it == m_buckets.end()) {
             if (m_buckets.size() == m_capacity) {
-                // Never evict an active count. A validated source may replace
-                // an inactive recent rate bucket; an unvalidated one cannot
-                // erase a recent source's rate history by cycling addresses.
-                auto victim{m_lru.end()};
-                for (auto p{m_lru.end()}; p != m_lru.begin();) {
-                    --p;
-                    const auto &bucket{m_buckets.at(*p)};
-                    if (bucket.active == 0 &&
-                        (validated ||
-                         now - bucket.window >= std::chrono::seconds{10})) {
-                        victim = p;
-                        break;
-                    }
-                }
-                if (victim == m_lru.end()) {
+                // Never evict an active count: only the least recently seen
+                // inactive bucket is a candidate, so a full table costs one
+                // look, not a walk of it. A validated source may replace it;
+                // an unvalidated one only once its rate window is over, so
+                // cycling addresses cannot erase a recent source's history.
+                // (While its window runs, every inactive bucket was seen in
+                // the last ten seconds.)
+                const bool victim{
+                    !m_lru.empty() &&
+                    (validated || now - m_buckets.at(m_lru.back()).window >=
+                                      std::chrono::seconds{10})};
+                if (!victim) {
                     return !validated && retry != QuicRetryMode::OFF
                                ? Decision::RETRY
                                : Decision::TABLE_FULL;
                 }
-                m_buckets.erase(*victim);
-                m_lru.erase(victim);
+                m_buckets.erase(m_lru.back());
+                m_lru.pop_back();
             }
             if (m_capacity == 0) return Decision::TABLE_FULL;
             m_lru.push_front(key);
             it = m_buckets.emplace(key, Bucket{0, 0, now, m_lru.begin()}).first;
         }
         auto &bucket{it->second};
-        m_lru.splice(m_lru.begin(), m_lru, bucket.lru);
+        auto &list{bucket.active == 0 ? m_lru : m_active_lru};
+        list.splice(list.begin(), list, bucket.lru);
         if (bucket.active >= m_max_per_ip) return Decision::PER_IP;
         if (now - bucket.window >= std::chrono::seconds{10}) {
             bucket.window = now;
@@ -88,7 +86,10 @@ public:
     }
 
     void Started(const CNetAddr &addr) {
-        ++m_buckets.at(Key(addr)).active;
+        auto &bucket{m_buckets.at(Key(addr))};
+        if (bucket.active++ == 0) {
+            m_active_lru.splice(m_active_lru.begin(), m_lru, bucket.lru);
+        }
         ++m_active;
         ++m_handshaking;
     }
@@ -99,7 +100,9 @@ public:
     void Closed(const CNetAddr &addr, bool handshake_done) {
         auto &bucket{m_buckets.at(Key(addr))};
         assert(bucket.active > 0);
-        --bucket.active;
+        if (--bucket.active == 0) {
+            m_lru.splice(m_lru.begin(), m_active_lru, bucket.lru);
+        }
         assert(m_active > 0);
         --m_active;
         if (!handshake_done) HandshakeDone();
@@ -136,7 +139,10 @@ private:
     const size_t m_capacity;
     size_t m_handshaking{0};
     size_t m_active{0};
+    //! Inactive buckets, most recently seen first: the eviction candidates
     std::list<AddressKey> m_lru;
+    //! Buckets with an active count, never evicted
+    std::list<AddressKey> m_active_lru;
     std::map<AddressKey, Bucket> m_buckets;
 };
 
