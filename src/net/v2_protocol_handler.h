@@ -54,11 +54,12 @@ constexpr bool CanServeUndo(bool active, int tip, int height) {
 /**
  * A failure of the tree store met while answering a peer's getutxoroots,
  * getutxoshard or getblockundo (`request`). A state that is not held is no
- * failure: it is answered by not answering, and never comes here. A read of
- * a tree older than the store keeps for its readers (UtxoTreeStaleReadError)
- * fails the request alone, unanswered, and the node runs on. Any other
- * failure stops the node (StopOnTreeStoreFailure), which cannot go on with a
- * store it cannot read. The peer did nothing wrong either way.
+ * failure: it is answered by not answering, and never comes here. Every
+ * failure that comes here stops the node (StopOnTreeStoreFailure), which
+ * cannot go on with a store it cannot read, a stale read
+ * (UtxoTreeStaleReadError) included: these requests read their tree under
+ * the lock that flushes take and never read a held tree, so for them a node
+ * gone from the store is damage, not age. The peer did nothing wrong.
  */
 void StopServingOnTreeStoreFailure(kernel::Notifications &notifications,
                                    const V2StateCacheError &failure,
