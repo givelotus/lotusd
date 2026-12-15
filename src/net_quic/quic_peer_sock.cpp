@@ -10,6 +10,7 @@
 #include <net_zstd_independent.h>
 #include <node/metrics.h>
 #include <protocol.h>
+#include <util/overflow.h>
 
 #include <algorithm>
 #include <cerrno>
@@ -27,6 +28,12 @@ uint64_t quic_frame::MaxFrameLength(uint64_t message_limit) {
     // largest 64-bit value.
     const uint64_t body{P2PZstdMaxWireSize(message_limit)};
     return body == std::numeric_limits<uint64_t>::max() ? body : body + 1;
+}
+
+uint64_t quic_frame::SessionReceiveLimit(uint64_t receive_limit,
+                                         uint64_t max_frame, uint64_t window) {
+    return SaturatingAdd(SaturatingAdd(receive_limit, max_frame),
+                         SaturatingAdd(uint64_t{4}, window));
 }
 
 namespace {
