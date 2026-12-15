@@ -36,7 +36,9 @@ Source: `src/net/netsize.*` (key, id, proof), `src/net/netsize_gossip.*`
   A peer has at most 128 claims checked per tip (twice the window); further
   claims from it are ignored without penalty until the tip changes. An
   honest peer sends the window's minima when it connects, then a few
-  improvements per block.
+  improvements per block. Inbound peers share their network group's 128,
+  and a disconnect does not return them: reconnecting, or connecting again
+  from the same group, does not renew the budget before the tip changes.
 - A node forwards improvements only: a minimum goes to a peer only when it
   is smaller than what that peer is known to hold for the block, never back
   to its sender. Claims for the tip go out with the next block, so peers
