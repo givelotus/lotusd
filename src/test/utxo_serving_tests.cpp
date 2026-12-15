@@ -39,10 +39,13 @@
 #include <boost/test/unit_test.hpp>
 
 #include <algorithm>
+#include <chrono>
 #include <cstring>
+#include <future>
 #include <map>
 #include <optional>
 #include <set>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -693,6 +696,43 @@ BOOST_AUTO_TEST_CASE(served_replies_match_what_a_copy_of_the_coins_gave) {
     BOOST_CHECK_GT(compared, 5U * 256U);
 
     peerman->FinalizeNode(config, peer);
+}
+
+BOOST_FIXTURE_TEST_CASE(read_block_state_tree_releases_utxo_mutex_before_callback,
+                        TestChain100Setup) {
+    const CBlockIndex *tip = WITH_LOCK(cs_main, return m_node.chainman->ActiveTip());
+    BOOST_REQUIRE(tip != nullptr);
+    BOOST_REQUIRE_GT(tip->nHeight, 0);
+    const BlockHash tip_hash = tip->GetBlockHash();
+    const uint64_t tip_height = uint64_t(tip->nHeight);
+
+    // Inside the ReadBlockStateTree callback, another thread calling
+    // GetV2CommittedMonetaryState must not block on g_v2_utxo_mutex.
+    std::future_status status = std::future_status::timeout;
+    bool concurrent_ok = false;
+    const bool read_ok = ReadBlockStateTree(
+        tip_hash, tip_height,
+        [&](const std::shared_ptr<const lotus::v2::SmtNode> &root,
+            const lotus::v2::MonetaryState &) {
+            BOOST_REQUIRE(root != nullptr);
+            std::promise<bool> done;
+            auto fut = done.get_future();
+            std::thread probe([&] {
+                lotus::v2::MonetaryState mon;
+                done.set_value(GetV2CommittedMonetaryState(tip_hash, tip_height, mon));
+            });
+            status = fut.wait_for(std::chrono::seconds(2));
+            if (status == std::future_status::ready) {
+                concurrent_ok = fut.get();
+                probe.join();
+            } else {
+                // Detach on timeout so the test fails instead of hanging on join.
+                probe.detach();
+            }
+        });
+    BOOST_REQUIRE(read_ok);
+    BOOST_REQUIRE(status == std::future_status::ready);
+    BOOST_CHECK(concurrent_ok);
 }
 
 BOOST_AUTO_TEST_SUITE_END()
