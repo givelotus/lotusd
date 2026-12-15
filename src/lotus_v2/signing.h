@@ -158,11 +158,30 @@ struct LegacyBatchSigItem {
     bool store_in_cache{false};
 };
 
+// A data signature whose check CHECKDATASIGVERIFY left to the batch:
+// profile 1 (P-256 ECDSA), 2 (strict Ed25519) or 3 (secp256k1 ECDSA). The VM
+// has already found the key well formed and the signature 64 bytes.
+struct DeferredSigItem {
+    uint8_t algorithm{0};
+    uint8_t key_size{0};
+    std::array<uint8_t, 33> key{};
+    // Profile 3: the key as secp256k1_pubkey's 64 bytes, parsed by the VM.
+    std::array<uint8_t, 64> parsed_key{};
+    std::array<uint8_t, 64> sig{};
+    Hash msg{};
+};
+// Checks a run of deferred items; true only when every one verifies. The
+// VM supplies it, so that this file does not depend on the VM's curves.
+using DeferredSigVerifier = bool (*)(std::span<const DeferredSigItem>);
+
 // Collects BIP340 Schnorr and legacy 64-byte Schnorr (pubkey, sig64, msg32)
-// tuples during NULLFAIL script execution for deferred multi-scalar
-// multiplication batch verification (Strauss / Pippenger via
+// tuples from the VERIFY forms of the signature opcodes (and a terminal
+// CHECKSIG or CHECKMULTISIG, whose result is the final stack) for deferred
+// multi-scalar multiplication batch verification (Strauss / Pippenger via
 // secp256k1_schnorrsig_verify_batch and secp256k1_schnorr_verify_batch) and
-// bisection fallback to pinpoint the exact failing signature index.
+// bisection fallback to pinpoint the exact failing signature index. It also
+// holds the data signatures of CHECKDATASIGVERIFY's other profiles, which
+// are checked after the scripts, in parallel (DeferredSigItem).
 class BatchSigCollector {
 public:
     BatchSigCollector() = default;
@@ -175,6 +194,13 @@ public:
              const Hash &msg, const uint8_t *cache_entry32 = nullptr,
              bool store_in_cache = false);
 
+    // Records a tuple whose 32-byte key the caller has already parsed into
+    // `parsed` (secp256k1_xonly_pubkey's 64 bytes), skipping a second parse.
+    // `sig` has at least 64 bytes.
+    void AddParsed(std::span<const uint8_t, 32> pubkey,
+                   std::span<const uint8_t, 64> parsed,
+                   std::span<const uint8_t> sig, const Hash &msg);
+
     // Validates that `pubkey` is a valid 33/65-byte secp256k1 public key and
     // `sig64` is 64 bytes, then records the tuple for deferred legacy Schnorr
     // batch verification.
@@ -184,6 +210,10 @@ public:
                           const uint8_t *cache_entry32 = nullptr,
                           bool store_in_cache = false);
 
+    // Records a data signature for VerifyAll. Every item of one collector
+    // is checked by the same `verifier`.
+    void AddDeferred(const DeferredSigItem &item, DeferredSigVerifier verifier);
+
     void Reserve(size_t n) {
         items_.reserve(n);
         legacy_items_.reserve(n);
@@ -191,16 +221,21 @@ public:
     void Clear() noexcept {
         items_.clear();
         legacy_items_.clear();
+        deferred_items_.clear();
     }
     bool Empty() const noexcept {
-        return items_.empty() && legacy_items_.empty();
+        return items_.empty() && legacy_items_.empty() &&
+               deferred_items_.empty();
     }
     size_t Size() const noexcept {
-        return items_.size() + legacy_items_.size();
+        return items_.size() + legacy_items_.size() + deferred_items_.size();
     }
     const std::vector<BatchSigItem> &Items() const noexcept { return items_; }
     const std::vector<LegacyBatchSigItem> &LegacyItems() const noexcept {
         return legacy_items_;
+    }
+    const std::vector<DeferredSigItem> &DeferredItems() const noexcept {
+        return deferred_items_;
     }
 
     void Merge(const BatchSigCollector &other);
@@ -213,11 +248,14 @@ public:
 
     // Returns std::nullopt if all collected signatures are valid, or the
     // 0-based index of the first invalid signature via batch bisection.
+    // BIP340 items come first, then legacy items, then deferred items.
     std::optional<size_t> FirstFailingIndex(size_t num_threads = 0) const;
 
 private:
     std::vector<BatchSigItem> items_;
     std::vector<LegacyBatchSigItem> legacy_items_;
+    std::vector<DeferredSigItem> deferred_items_;
+    DeferredSigVerifier deferred_verifier_{nullptr};
 };
 
 // Test/wallet helper. Caller supplies fresh nonce auxiliary entropy for real
