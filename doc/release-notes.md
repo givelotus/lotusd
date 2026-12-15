@@ -283,3 +283,9 @@ Lotus:
   under a millisecond, and the replies are byte for byte what they were. A
   kept `utxoroots` reply is now sent before the block's state is looked for,
   and a block's body is read for `getblockundo` without holding `cs_main`.
+- A compressed WebTransport (QUIC) message stops decoding as soon as it
+  passes the peer's message limit. Before, the rest of the frame was still
+  decoded and thrown away, so a peer, even before the version handshake,
+  could send a frame of a megabyte that expanded to tens of gigabytes and
+  hold the network thread for as long as that took. The WebSocket and
+  WebTransport decoders now share one bounded decoder.
