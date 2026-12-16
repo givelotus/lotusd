@@ -60,7 +60,13 @@ struct Shape {
 constexpr Shape SHAPES[] = {
     {MlDsaParams::MlDsa44, "ML-DSA-44", 32, 80, 4},
     {MlDsaParams::MlDsa65, "ML-DSA-65", 48, 55, 6},
+    {MlDsaParams::MlDsa87, "ML-DSA-87", 64, 75, 8},
 };
+MlDsaParams ParamsNamed(const std::string &name) {
+    return name == "ML-DSA-44"   ? MlDsaParams::MlDsa44
+           : name == "ML-DSA-65" ? MlDsaParams::MlDsa65
+                                 : MlDsaParams::MlDsa87;
+}
 
 void Acvp(const std::string &dir) {
     std::ifstream file(dir + "/acvp_sigver_pure.json");
@@ -72,9 +78,7 @@ void Acvp(const std::string &dir) {
     size_t count = 0, valid = 0;
     for (size_t i = 0; i < tests.size(); ++i) {
         const UniValue &t = tests[i];
-        const MlDsaParams p = t["parameterSet"].get_str() == "ML-DSA-44"
-                                  ? MlDsaParams::MlDsa44
-                                  : MlDsaParams::MlDsa65;
+        const MlDsaParams p = ParamsNamed(t["parameterSet"].get_str());
         const bool expected = t["testPassed"].get_bool();
         const bool got =
             MlDsaVerify(p, FromHex(t["pk"].get_str()),
@@ -88,7 +92,7 @@ void Acvp(const std::string &dir) {
         ++count;
         valid += expected;
     }
-    Check(count == 30 && valid == 6, "ACVP case count");
+    Check(count == 45 && valid == 9, "ACVP case count");
 }
 
 // Keys and signatures made by the independent Python ML-DSA
@@ -123,8 +127,7 @@ void Reference(const std::string &dir) {
     for (size_t i = 0; i < tests.size(); ++i) {
         const UniValue &t = tests[i];
         const std::string name = t["parameterSet"].get_str();
-        const MlDsaParams p =
-            name == "ML-DSA-44" ? MlDsaParams::MlDsa44 : MlDsaParams::MlDsa65;
+        const MlDsaParams p = ParamsNamed(name);
         const std::string what = "reference " + name + " case " +
                                  std::to_string(i);
         const auto message = FromHex(t["message"].get_str());
@@ -144,7 +147,7 @@ void Reference(const std::string &dir) {
         Check(sig == expected, what + " signature");
         Check(MlDsaVerify(p, pk, message, {}, expected), what + " verifies");
     }
-    Check(tests.size() == 8, "reference case count");
+    Check(tests.size() == 12, "reference case count");
     SetMlDsaRandomSource(TestRandom);
 }
 
@@ -180,11 +183,11 @@ void Generated(const Shape &s) {
     auto short_pk = pk;
     short_pk.pop_back();
     Check(!MlDsaVerify(s.params, short_pk, msg, ctx, sig), name + " short key");
-    // The other set's sizes.
-    const MlDsaParams other = s.params == MlDsaParams::MlDsa44
-                                  ? MlDsaParams::MlDsa65
-                                  : MlDsaParams::MlDsa44;
-    Check(!MlDsaVerify(other, pk, msg, ctx, sig), name + " other parameter set");
+    // The other sets' sizes.
+    for (const auto &other : SHAPES)
+        if (other.params != s.params)
+            Check(!MlDsaVerify(other.params, pk, msg, ctx, sig),
+                  name + " under " + other.name);
 
     // Challenge commitment.
     auto bad_c = sig;
