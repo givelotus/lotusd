@@ -7,6 +7,7 @@
 #include "vendor/blake3/blake3.h"
 
 #include <algorithm>
+#include <cstring>
 #include <iostream>
 #include <set>
 #include <stdexcept>
