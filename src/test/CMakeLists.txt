@@ -32,6 +32,7 @@ gen_json_header(JSON_HEADERS
 	data/base58_encode_decode.json
 	data/block_size_vectors.json
 	data/blockfilters.json
+	data/bls12_381_vectors.json
 	data/checkmultisig_vectors.json
 	data/fee_vectors.json
 	data/header_history_vectors.json
@@ -194,6 +195,7 @@ add_boost_unit_tests_to_suite(bitcoin test_bitcoin
 		blockstatus_tests.cpp
 		blockstorage_tests.cpp
 		bloom_tests.cpp
+		bls12_381_tests.cpp
 		bswap_tests.cpp
 		cashaddr_tests.cpp
 		cashaddrenc_tests.cpp
