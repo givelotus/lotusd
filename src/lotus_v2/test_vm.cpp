@@ -98,15 +98,28 @@ void Ext2Framing() {
     CHECK(VmExt2(0x12) == 0xff12 && IsVmExt2(VmExt2(0)) && !IsVmExt2(0xff));
 }
 // The P03 registry (docs/lotus/tools/opcodes.json) leaves exactly these
-// 22 single-byte OP_SUCCESS_N; check_opcode_coverage.py checks the registry
+// 20 single-byte OP_SUCCESS_N; check_opcode_coverage.py checks the registry
 // itself against vm_test/opcode_coverage.json. 0x6d is COND_BREAK, not one
 // of them.
 const std::vector<uint8_t> REGISTRY_SUCCESS_BYTES{
     0x5e, 0x5f, 0x67, 0x68, 0x6e, 0x6f, 0x82, 0x83, 0x84, 0x85,
-    0x86, 0x87, 0x97, 0xb7, 0xf7,
-    0xf8, 0xf9, 0xfa, 0xfb, 0xfc, 0xfd, 0xfe};
+    0x86, 0x87, 0xf7, 0xf8, 0xf9, 0xfa, 0xfb, 0xfc, 0xfd, 0xfe};
 void RegistryAllocation() {
-    CHECK(REGISTRY_SUCCESS_BYTES.size() == 22);
+    CHECK(REGISTRY_SUCCESS_BYTES.size() == 20);
+    // Relay policy: the scan reports a reserved byte wherever an instruction
+    // starts, skipped arms included, and never inside a push payload.
+    for (uint8_t b : REGISTRY_SUCCESS_BYTES)
+        CHECK(VmScriptRevealsReservedOpcode(VmBytes{0x4e, b}));
+    CHECK(!VmScriptRevealsReservedOpcode(Hex("4e")));
+    CHECK(!VmScriptRevealsReservedOpcode(Hex("01fe 79 4e")));     // payload
+    CHECK(VmScriptRevealsReservedOpcode(Hex("00 61 fe 64 4e")));  // skipped arm
+    CHECK(VmScriptRevealsReservedOpcode(Hex("4e 66 fe")));        // after RETURN
+    CHECK(VmScriptRevealsReservedOpcode(Hex("ff00")));            // unassigned pair
+    CHECK(VmScriptRevealsReservedOpcode(Hex("ff ff")));
+    CHECK(!VmScriptRevealsReservedOpcode(Hex("ff")));             // truncated: consensus
+    CHECK(!VmScriptRevealsReservedOpcode(Hex("05 0102")));        // truncated push
+    CHECK(!VmScriptRevealsReservedOpcode(Hex("6c fe")));          // EMITLOG rejects first
+    CHECK(!VmScriptRevealsReservedOpcode(Hex("97 b7 4e")));       // now assigned
     for (unsigned b = 0; b < 255; ++b) { // ff: see Ext2Framing
         const bool success =
             std::find(REGISTRY_SUCCESS_BYTES.begin(),
@@ -526,6 +539,79 @@ void SliceSpliceAndSmtRoot() {
         CHECK(charged.accounting_cost == 522);
         CHECK(charged.invocation.executed_cost == 522);
     }
+}
+// POPCOUNT (97) and KECCAK256 (b7).
+void PopcountAndKeccak() {
+    // The node's limits: 8,192-byte elements.
+    const VmProfile full{10000, 65535, 8192, 1000, 1000, 65536, 64, 1000000};
+    auto run = [&](const VmBytes &script, const std::vector<VmBytes> &args) {
+        return EvaluateVm(script, args, full);
+    };
+    // bytes -> N(count) EQUAL
+    auto popcount_is = [&](const VmBytes &value, int64_t expected) {
+        VmBytes script{0x97, 0x10};
+        VmBytes n(16, 0);
+        for (size_t i = 0; i < 8; ++i) n[i] = uint8_t(uint64_t(expected) >> (8 * i));
+        script.insert(script.end(), n.begin(), n.end());
+        script.push_back(0x91);
+        CHECK(run(script, {value}).status == VmStatus::Success);
+    };
+    popcount_is({}, 0);
+    popcount_is(Hex("00"), 0);
+    popcount_is(Hex("01"), 1);
+    popcount_is(Hex("ff"), 8);
+    popcount_is(Hex("8001"), 2);
+    popcount_is(Hex("0f0f0f0f"), 16);
+    popcount_is(VmBytes(16, 0xff), 128);          // a 16-byte N(-1)
+    popcount_is(VmBytes(8192, 0xff), 65536);      // the element limit
+    popcount_is(VmBytes(8192, 0x00), 0);
+    {
+        VmBytes mixed(1000);
+        int64_t bits = 0;
+        for (size_t i = 0; i < mixed.size(); ++i) {
+            mixed[i] = uint8_t(i * 37 + 11);
+            bits += std::popcount(mixed[i]);
+        }
+        popcount_is(mixed, bits);
+    }
+    // The result is always a 16-byte N.
+    CHECK(run(Hex("97 8c 10 10000000000000000000000000000000 92 79 4e"),
+              {Hex("ff")}).status == VmStatus::Success);
+    CHECK(run(Hex("97"), {}).status == VmStatus::Invalid); // empty stack
+
+    auto keccak_is = [&](const VmBytes &value, const char *digest) {
+        VmBytes script{0xb7, 0x20};
+        const VmBytes d = Hex(digest);
+        script.insert(script.end(), d.begin(), d.end());
+        script.push_back(0x91);
+        CHECK(run(script, {value}).status == VmStatus::Success);
+    };
+    keccak_is({}, "c5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470");
+    keccak_is(Hex("616263"), "4e03657aea45a94fc7d47ba826c8d667c0d1e6e33a64a036ec44f58fa12d6c45");
+    auto pattern = [](size_t n) {
+        VmBytes v(n);
+        for (size_t i = 0; i < n; ++i) v[i] = uint8_t(i * 7 + 3);
+        return v;
+    };
+    keccak_is(pattern(135), "00ef96af9cf4b24c7f269d922294444a197d0a33638c2e56634c57e892103a8f");
+    keccak_is(pattern(136), "742061bcad767ed4c4f5883b1dcb1aad11afdcc140dc469d953759b127b9f9ed");
+    keccak_is(pattern(137), "e3371f61e770abf254c34239c3b0099ad90594507415bc81dd0a10b9692bbf2a");
+    keccak_is(pattern(8192), "b499a8ae22745f96b4c9571c01eafe199d6b9196afb038ebaadd71151ccfc5d7");
+    CHECK(run(Hex("b7"), {}).status == VmStatus::Invalid);
+
+    // Charges under the approved schedule: base plus ceil(per-KiB x bound).
+    const VmCostProfile approved = ApprovedVmCostProfile(1'000'000);
+    auto charge = [&](const VmBytes &script, const std::vector<VmBytes> &args) {
+        const auto charged = EvaluateVmCharged(script, args, full, approved);
+        CHECK(charged.invocation.status == VmStatus::Success && charged.charged);
+        return charged.accounting_cost;
+    };
+    // `97 79 4e` / `b7 79 4e` against `79 79 4e`: the difference is the
+    // opcode's own charge plus its result's DROP over the replaced DROP.
+    const auto popcount_cost = charge(Hex("97794e"), {VmBytes(8192, 0xff)});
+    const auto keccak_cost = charge(Hex("b7794e"), {VmBytes(8192, 0xff)});
+    CHECK(popcount_cost == 3 + (1 + (8192 + 16 + 1023) / 1024) + 2 + 2);
+    CHECK(keccak_cost == 3 + (3 + (16 * 8192 + 1023) / 1024) + 2 + 2);
 }
 void NumericOpcodes() {
     using Signed = __int128_t;
@@ -3835,6 +3921,7 @@ int main() {
     ByteOpcodes();
     SliceSpliceAndSmtRoot();
     WotsPkAndTweakMerkle();
+    PopcountAndKeccak();
     NumericOpcodes();
     BigIntAndZeroPadding();
     MerkleProofBounds();
