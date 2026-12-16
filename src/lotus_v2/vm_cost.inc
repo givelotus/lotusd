@@ -116,7 +116,7 @@ constexpr VmCostUnits APPROVED_BLS_MSM_BASE = 300;
 constexpr VmCostUnits APPROVED_BLS_MSM_TERM = 1'300;
 constexpr VmCostUnits APPROVED_BLS_PAIRING_BASE = 3'500;
 constexpr VmCostUnits APPROVED_BLS_PAIRING_PAIR = 2'500;
-// ML-DSA (profiles 4 and 5) is not batched: both forms check inline and
+// ML-DSA (profiles 4 to 6) is not batched: both forms check inline and
 // cost the same. test_vm_cost_work mldsa, valid and failing signatures of
 // the right size, one and eight per script, three runs (load average
 // 14 to 20, the ratio taken against the hash timed beside each row):
@@ -125,6 +125,12 @@ constexpr VmCostUnits APPROVED_SIG_MLDSA44 = 650;
 constexpr VmCostUnits APPROVED_SIG_MLDSA44_VERIFY = APPROVED_SIG_MLDSA44;
 constexpr VmCostUnits APPROVED_SIG_MLDSA65 = 1'150;
 constexpr VmCostUnits APPROVED_SIG_MLDSA65_VERIFY = APPROVED_SIG_MLDSA65;
+// ML-DSA-87 (profile 6), the same way: rows of 924 to 1,563 outside load
+// spikes over ten runs (load average 52 to 140) and 1,171 to 1,558 over
+// eight more (10 to 18), ML-DSA-87 taking 1.5 to 1.76 times the time of
+// ML-DSA-65 in the same runs; 2,000 is above every row.
+constexpr VmCostUnits APPROVED_SIG_MLDSA87 = 2'000;
+constexpr VmCostUnits APPROVED_SIG_MLDSA87_VERIFY = APPROVED_SIG_MLDSA87;
 // CHECKSHRINCS (fb) and CHECKSHRINCSVERIFY (fc), BIP 363. One formula for
 // both forms (a VERIFY check deferred alone costs what an inline one does):
 //   cost = V + ceil(APPROVED_SHRINCS_MESSAGE_PER_KIB * (m + min(c, 255)) / 1024)
@@ -153,15 +159,17 @@ constexpr size_t WOTS_PK_FALLBACK_STEPS = 34 * 255 + 18;
 // CHECKDATASIG (verify = false) or CHECKDATASIGVERIFY (verify = true).
 VmCostUnits ApprovedCheckDataSigCost(const std::optional<Int> &selector,
                                      bool verify) {
-    constexpr std::array<VmCostUnits, 6> plain{
+    constexpr std::array<VmCostUnits, 7> plain{
         APPROVED_SIG_BIP340, APPROVED_SIG_P256, APPROVED_SIG_ED25519,
-        APPROVED_SIG_ECDSA_K1, APPROVED_SIG_MLDSA44, APPROVED_SIG_MLDSA65};
-    constexpr std::array<VmCostUnits, 6> verifying{
+        APPROVED_SIG_ECDSA_K1, APPROVED_SIG_MLDSA44, APPROVED_SIG_MLDSA65,
+        APPROVED_SIG_MLDSA87};
+    constexpr std::array<VmCostUnits, 7> verifying{
         APPROVED_SIG_BIP340_VERIFY, APPROVED_SIG_P256_VERIFY,
         APPROVED_SIG_ED25519_VERIFY, APPROVED_SIG_ECDSA_K1_VERIFY,
-        APPROVED_SIG_MLDSA44_VERIFY, APPROVED_SIG_MLDSA65_VERIFY};
+        APPROVED_SIG_MLDSA44_VERIFY, APPROVED_SIG_MLDSA65_VERIFY,
+        APPROVED_SIG_MLDSA87_VERIFY};
     const auto &table = verify ? verifying : plain;
-    if (selector && *selector >= 0 && *selector <= 5)
+    if (selector && *selector >= 0 && *selector <= 6)
         return table[size_t(*selector)];
     // A nonconstant selector pays the most expensive profile.
     return *std::max_element(table.begin(), table.end());
@@ -173,12 +181,12 @@ constexpr bool IsCheckDataMultisig(VmOpcode op) {
 }
 // CHECKDATAMULTISIG's price depends on two constants, its algorithm and its
 // signature count m; its selector carries both: 128 x algorithm + m, where
-// an algorithm that is not a known profile (0 to 5) is 6 and an m that is
+// an algorithm that is not a known profile (0 to 6) is 7 and an m that is
 // not a count the opcode accepts (1 to 64) is 0.
 Int DataMultisigSelector(const std::optional<Int> &algorithm,
                          const std::optional<Int> &m) {
-    const Int a = algorithm && *algorithm >= 0 && *algorithm <= 5 ? *algorithm
-                                                                  : 6;
+    const Int a = algorithm && *algorithm >= 0 && *algorithm <= 6 ? *algorithm
+                                                                  : 7;
     const Int count =
         m && *m >= 1 && *m <= Int(VM_CHECKMULTISIG_MAX_KEYS) ? *m : 0;
     return 128 * a + count;
@@ -186,7 +194,7 @@ Int DataMultisigSelector(const std::optional<Int> &algorithm,
 // The profile a selector names, if any, and the signatures it pays for: m,
 // or the most one instruction checks when m is not a constant.
 std::optional<Int> DataMultisigAlgorithm(const std::optional<Int> &selector) {
-    if (!selector || *selector < 0 || *selector / 128 > 5) return std::nullopt;
+    if (!selector || *selector < 0 || *selector / 128 > 6) return std::nullopt;
     return *selector / 128;
 }
 VmCostUnits DataMultisigRepeats(const std::optional<Int> &selector) {

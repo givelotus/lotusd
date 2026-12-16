@@ -2,7 +2,7 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 //
-// ML-DSA (FIPS 204) verification for the CHECKDATASIG profiles 4 and 5,
+// ML-DSA (FIPS 204) verification for the CHECKDATASIG profiles 4, 5 and 6,
 // over the pinned pq-crystals reference code in vendor/mldsa.
 #ifndef LOTUS_V2_MLDSA_H
 #define LOTUS_V2_MLDSA_H
@@ -17,6 +17,7 @@ namespace lotus::v2 {
 enum class MlDsaParams {
     MlDsa44, // FIPS 204 Table 1, category 2
     MlDsa65, // category 3
+    MlDsa87, // category 5
 };
 
 // FIPS 204 Table 2.
@@ -26,6 +27,9 @@ constexpr size_t MLDSA44_SIGNATURE_BYTES = 2420;
 constexpr size_t MLDSA65_PUBLIC_KEY_BYTES = 1952;
 constexpr size_t MLDSA65_SECRET_KEY_BYTES = 4032;
 constexpr size_t MLDSA65_SIGNATURE_BYTES = 3309;
+constexpr size_t MLDSA87_PUBLIC_KEY_BYTES = 2592;
+constexpr size_t MLDSA87_SECRET_KEY_BYTES = 4896;
+constexpr size_t MLDSA87_SIGNATURE_BYTES = 4627;
 
 size_t MlDsaPublicKeyBytes(MlDsaParams);
 size_t MlDsaSecretKeyBytes(MlDsaParams);
