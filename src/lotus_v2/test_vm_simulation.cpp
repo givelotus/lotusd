@@ -131,6 +131,23 @@ bool AllSucceeded(const SimulationResult &r, int line = __builtin_LINE()) {
     return true;
 }
 
+void ReadCoinsInSimulation() {
+    // The RPC resolves the spend first, then the read. Field 1 is value.
+    for (const auto &script : {Hex("4e"), Hex("00 4e 86 4f 92 4e")}) {
+        auto draft = Draft({script});
+        ReadInput read;
+        read.prev_txid = Fill(0x42);
+        read.prev_index = 0;
+        draft.tx.reads.push_back(read);
+        Output coin = *draft.resolved.front();
+        coin.value = 2;
+        draft.resolved.push_back(coin);
+        const auto result = EvaluateVmSimulated(draft, {});
+        CHECK(result.invocations.size() == 1);
+        CHECK(AllSucceeded(result));
+    }
+}
+
 void EmitLogIsSimulationOnly() {
     // "ab" N(1) EMITLOG TRUE.
     const VmBytes script = Hex("01ab 4e 6c 4e");
@@ -393,6 +410,7 @@ void AssumedSignatures() {
 
 int main() {
     try {
+        ReadCoinsInSimulation();
         EmitLogIsSimulationOnly();
         ConstructiveEnforceOutput();
         MintDraft();

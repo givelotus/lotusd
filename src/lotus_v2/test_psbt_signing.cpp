@@ -56,7 +56,8 @@ struct Fixture {
     NativePsbt psbt;
     ChainId chain{};
 
-    explicit Fixture(uint8_t mode = 0, bool keyhash = false) {
+    explicit Fixture(uint8_t mode = 0, bool keyhash = false,
+                     bool with_reads = false) {
         chain.fill(0x42);
         Transaction tx;
         for (size_t i = 0; i < 2; ++i) {
@@ -94,6 +95,12 @@ struct Fixture {
             coin.creation_parent_mtp = 1000;
             coin.fee_per_output = 10;
             coins.push_back(coin);
+        }
+        if (with_reads) {
+            ReadInput read;
+            read.prev_txid.fill(0x33);
+            read.prev_index = 2;
+            tx.reads = {read};
         }
         std::string error;
         CHECK(CreateNativePsbt(tx, chain, psbt, error));
@@ -191,6 +198,37 @@ void TwoSigners(uint8_t mode, bool keyhash) {
     context.chain_id[0] ^= 1;
     CHECK(
         !SignNativePsbt(tampered, context, fixture.Keys(0), aux, slots, error));
+}
+
+// A template's read inputs travel in the template: INPUT_COUNT and the
+// input maps cover the spends, and every mode signs over the reads.
+void ReadsTravelInTheTemplate(uint8_t mode) {
+    Fixture fixture(mode, false, true);
+    auto context = fixture.Context();
+    context.allow_partial_modes = true;
+    std::string error;
+    size_t slots;
+    std::array<uint8_t, 32> aux{}; // Fixed test entropy only.
+    auto first = fixture.psbt;
+    auto second = fixture.psbt;
+    CHECK(first.inputs.size() == 2);
+    CHECK(SignNativePsbt(first, context, fixture.Keys(0), aux, slots, error));
+    CHECK(SignNativePsbt(second, context, fixture.Keys(1), aux, slots, error));
+    CHECK(first.Merge(second, error));
+    Transaction extracted;
+    CHECK(FinalizeNativePsbt(first, context, extracted, error));
+    CHECK(extracted.reads.size() == 1 && extracted.reads[0].prev_index == 2);
+    // The signatures commit to the read: dropping it breaks them.
+    Transaction unread = extracted;
+    unread.reads.clear();
+    ResolvedCoins resolved;
+    for (const auto &coin : fixture.coins) resolved.push_back(coin.output);
+    Hash with{}, without{};
+    CHECK(SigningMessage(extracted, DefaultTxProfile, fixture.chain, resolved,
+                         0, 0, mode, std::nullopt, with, error));
+    CHECK(SigningMessage(unread, DefaultTxProfile, fixture.chain, resolved, 0,
+                         0, mode, std::nullopt, without, error));
+    CHECK(with != without);
 }
 
 void AuthenticationAndFailures() {
@@ -562,6 +600,7 @@ int main() {
         for (uint8_t mode = 0; mode < 3; ++mode) {
             TwoSigners(mode, false);
             TwoSigners(mode, true);
+            ReadsTravelInTheTemplate(mode);
         }
         AuthenticationAndFailures();
         Multisig();
