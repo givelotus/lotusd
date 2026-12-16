@@ -1337,6 +1337,28 @@ bool AreInputsStandardFromResolvedCoins(
     return true;
 }
 
+// Relay and mining policy for version 7 transactions (docs/lotus/scripts.md,
+// "Relay of unassigned opcodes"): refuse a transaction any of whose revealed
+// scripts reaches an unassigned success byte or `ff xx` pair in the success
+// scan, skipped arms included. Such a script succeeds today whatever its
+// arguments, and a later opcode assignment would give it a meaning its coin
+// was never locked under. Blocks holding one stay valid. A coin with an
+// inherited script is spent through the legacy bridge, which runs no VM
+// script, so its input is not scanned. `prev(i)` is the coin input i spends.
+template <typename PrevOut>
+bool RevealsReservedOpcode(const CTransaction &tx, PrevOut &&prev) {
+    for (size_t i = 0; i < tx.vin.size(); ++i) {
+        const CTxIn &in = tx.vin[i];
+        if (in.nFlags == 1 && prev(i).IsLegacy()) continue;
+        for (const auto &witness : in.vWitnesses) {
+            if (lotus::v2::VmScriptRevealsReservedOpcode(witness.script))
+                return true;
+        }
+    }
+    return false;
+}
+constexpr const char *RESERVED_OPCODE_REJECT_REASON = "reserved-opcode";
+
 class MemPoolAccept {
 public:
     MemPoolAccept(CTxMemPool &mempool, Chainstate &active_chainstate)
@@ -1812,6 +1834,15 @@ bool MemPoolAccept::PreChecks(ATMPArgs &args, Workspace &ws,
                 }
             }
         }
+        // The prepared path returns before the standardness checks below,
+        // so it applies the reserved-opcode rule itself.
+        if (all_matched && m_pool.m_opts.require_standard &&
+            RevealsReservedOpcode(tx, [&](size_t i) -> const CTxOut & {
+                return prepared_coins[i].GetTxOut();
+            })) {
+            return state.Invalid(TxValidationResult::TX_NOT_STANDARD,
+                                 RESERVED_OPCODE_REJECT_REASON);
+        }
         if (all_matched) {
             ws.m_has_mempool_parents = has_mempool_parents;
             ws.m_base_fees = native.BaseFee();
@@ -1973,6 +2004,13 @@ bool MemPoolAccept::PreChecks(ATMPArgs &args, Workspace &ws,
         !AreInputsStandard(tx, m_view, ws.m_next_block_script_verify_flags)) {
         return state.Invalid(TxValidationResult::TX_INPUTS_NOT_STANDARD,
                              "bad-txns-nonstandard-inputs");
+    }
+    if (m_pool.m_opts.require_standard && is_v2_native_tx &&
+        RevealsReservedOpcode(tx, [&](size_t i) -> const CTxOut & {
+            return m_view.AccessCoin(tx.vin[i].prevout).GetTxOut();
+        })) {
+        return state.Invalid(TxValidationResult::TX_NOT_STANDARD,
+                             RESERVED_OPCODE_REJECT_REASON);
     }
 
     // ws.m_modified_fess includes any fee deltas from PrioritiseTransaction
@@ -2172,6 +2210,13 @@ bool MemPoolAccept::PreChecksBatch(
         !AreInputsStandardFromResolvedCoins(tx, ws.m_resolved_inputs)) {
         return state.Invalid(TxValidationResult::TX_INPUTS_NOT_STANDARD,
                              "bad-txns-nonstandard-inputs");
+    }
+    if (m_pool.m_opts.require_standard && is_v2_native_tx &&
+        RevealsReservedOpcode(tx, [&](size_t i) -> const CTxOut & {
+            return ws.m_resolved_inputs[i].GetTxOut();
+        })) {
+        return state.Invalid(TxValidationResult::TX_NOT_STANDARD,
+                             RESERVED_OPCODE_REJECT_REASON);
     }
 
     ws.m_modified_fees = ws.m_base_fees;
