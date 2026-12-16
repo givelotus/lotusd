@@ -132,13 +132,10 @@ GroupUtxosQuery::Script(const GroupMemberArg &member,
     } else {
         script_ser = history_reader.MemberSerByMemberHash(member.member_hash);
         if (!script_ser) {
-            // member_hash is the index key, the digest reversed; write
-            // the digest.
-            const auto digest =
-                Hash32::FromBytes(member.member_hash).Reversed();
             throw ChronikError(
                 "404: Script hash " +
-                RustDebugStr(HexEncode(ByteView(digest.data(), digest.size()))) +
+                RustDebugStr(HexEncode(ByteView(member.member_hash.data(),
+                                                member.member_hash.size()))) +
                 " not found");
         }
     }
