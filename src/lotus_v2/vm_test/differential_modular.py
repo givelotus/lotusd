@@ -87,6 +87,13 @@ def check(op, args, expected, width_m):
 
 
 counts = {"MULMOD": 0, "MODEXP": 0, "MODINV": 0}
+# Make the top positive bit significant even at maximum operand width.
+for width in (65, 256, 1024):
+    exponent = (1 << (8 * width - 2)) + 3
+    check(0xf9, (enc(7, 16), enc(101, 16), enc(exponent, width)),
+          pow(7, exponent, 101), 16)
+    counts["MODEXP"] += 1
+
 for i in range(cases):
     wm = rng.choice(WIDTHS)
     m = modulus(wm)
@@ -141,6 +148,6 @@ if len(sys.argv) > 3:
 if failures:
     print("\n".join(failures[:50]))
     raise SystemExit(f"{len(failures)} modular cases diverge")
-print(f"{cases} independent modular vectors agree with native VM: "
+print(f"{sum(counts.values())} independent modular vectors agree with native VM: "
       + ", ".join(f"{k} {v}" for k, v in counts.items())
       + (f"; {vector_rows} shared vectors match the reference charge" if vector_rows else ""))
