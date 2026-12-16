@@ -25,6 +25,7 @@
 #include "transaction.h"
 #include "vm.h"
 
+#include <crypto/sha3.h>
 #include <util/strencodings.h>
 
 #include <openssl/bn.h>
@@ -37,6 +38,7 @@
 #include <secp256k1_extrakeys.h>
 
 #include <algorithm>
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -759,6 +761,47 @@ int main(int argc, char **argv) {
         }
     }
 
+    if (want("primitive")) {
+        // The hash primitives alone, outside the VM, against the reference
+        // hash timed just before each row: the per-KiB coefficient the
+        // calibration method asks is ceil(1.5 x t(1 KiB) / t(H_ref)),
+        // measured on 8,192 bytes. The VM's dispatch is in the base charge.
+        const VmBytes input = Filled(8192, 9);
+        auto per_kib = [&](const char *name, auto &&fn) {
+            const double h = TimeHash();
+            const size_t rounds = 2000;
+            double best = 1e9;
+            for (int attempt = 0; attempt < 5; ++attempt) {
+                const auto start = Clock::now();
+                for (size_t i = 0; i < rounds; ++i) fn();
+                best = std::min(best, Seconds(start, Clock::now()) / rounds);
+            }
+            const double kib = best / 8.0;
+            std::printf("%-40s %8.1f ns/KiB  %6.2f H_ref/KiB  price %3.0f cu/KiB\n",
+                        name, kib * 1e9, kib / h, std::ceil(1.5 * kib / h));
+        };
+        volatile uint8_t sink = 0;
+        per_kib("SHA256 (EVP)", [&] {
+            uint8_t out[32];
+            unsigned int len = 0;
+            EVP_Digest(input.data(), input.size(), out, &len, EVP_sha256(),
+                       nullptr);
+            sink = sink + out[0];
+        });
+        per_kib("KECCAK256", [&] {
+            uint8_t out[32];
+            Keccak256 hasher;
+            hasher.Write(Span<const uint8_t>{input.data(), input.size()});
+            hasher.Finalize(Span<uint8_t>{out, 32});
+            sink = sink + out[0];
+        });
+        per_kib("POPCOUNT", [&] {
+            int64_t count = 0;
+            for (uint8_t byte : input) count += std::popcount(byte);
+            sink = sink + uint8_t(count);
+        });
+    }
+
     if (want("hash")) {
         struct Hasher {
             const char *name;
@@ -767,9 +810,25 @@ int main(int argc, char **argv) {
         for (const Hasher &h : {Hasher{"SHA256 of 8,192 bytes", 0xb8},
                                 Hasher{"HASH256 of 8,192 bytes", 0xb9},
                                 Hasher{"BLAKE3 of 8,192 bytes", 0xba},
-                                Hasher{"LEAFHASH of 8,192 bytes", 0xbe}}) {
+                                Hasher{"LEAFHASH of 8,192 bytes", 0xbe},
+                                Hasher{"KECCAK256 of 8,192 bytes", 0xb7},
+                                Hasher{"POPCOUNT of 8,192 bytes", 0x97}}) {
             Script s;
             s.Push(Filled(8192, 9));
+            Script loop;
+            loop.Num(16).Op(0x69).Num(16).Op(0x69);
+            loop.Num(2).Op(0x7d).Op(h.op).Op(0x79);
+            loop.Op(0x79).Op(0x6a).Op(0x79).Op(0x6a);
+            s.Append(loop).Op(0x79).Op(0x4e);
+            RunCase(h.name, s);
+        }
+        // The base charges: the same opcodes on one byte, where the
+        // dispatch, not the bytes, is the work.
+        for (const Hasher &h : {Hasher{"SHA256 of 1 byte", 0xb8},
+                                Hasher{"KECCAK256 of 1 byte", 0xb7},
+                                Hasher{"POPCOUNT of 1 byte", 0x97}}) {
+            Script s;
+            s.Push(Filled(1, 9));
             Script loop;
             loop.Num(16).Op(0x69).Num(16).Op(0x69);
             loop.Num(2).Op(0x7d).Op(h.op).Op(0x79);

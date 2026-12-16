@@ -131,6 +131,16 @@ cases = [
      (b"\x11" * 16, b"\x22" * 16, b"\x33" * 16, b"\x00" * 22), 0, 0, True),
     ("7900b6", (), 0, 0, True),
     ("79b6", (), 0, 0, True),
+    # POPCOUNT (0x97) pushes a 16-byte number; KECCAK256 (0xb7) a 32-byte digest.
+    ("97", (b"\xff" * 100,), 0, 0, False),
+    ("97b8", (b"\x0f" * 128,), 0, 0, False),
+    ("b7", (b"k" * 137,), 0, 0, False),
+    ("b7b7b8", (b"k" * 64,), 0, 0, False),
+    ("7a88b7", (b"k" * 100,), 0, 0, False),
+    ("97", (b"\xff" * 1024,), 0, 0, True),
+    ("b7", (b"k" * 1024,), 0, 0, True),
+    ("79b7", (), 0, 0, False),
+    ("7997", (), 0, 0, False),
 ]
 rng = random.Random(0x5052026)
 for _ in range(256):
