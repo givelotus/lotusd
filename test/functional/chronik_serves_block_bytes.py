@@ -167,7 +167,7 @@ def served_value(served) -> tuple:
 
 def node_value(value: int, token_id) -> tuple:
     """The same triple from the node's value and token id (None: native)."""
-    return (0, token_id.hex(), value) if token_id else (value, "", 0)
+    return (0, token_id[::-1].hex(), value) if token_id else (value, "", 0)
 
 
 def frame_token_id(script: bytes):
@@ -242,7 +242,7 @@ class ChronikServesBlockBytesTest(BitcoinTestFramework):
         # Core routes.
         self.differ(f"{name} /raw-tx", chronik.raw_tx(txid).ok().raw_tx, wire)
         core = chronik.tx(txid).ok()
-        self.differ(f"{name} /tx txid", core.txid.hex(), txid)
+        self.differ(f"{name} /tx txid", core.txid[::-1].hex(), txid)
         self.differ(f"{name} /tx version", core.version, tx["version"])
         self.differ(f"{name} /tx size", core.size, len(wire))
         # Every input, in the node's order; a mint input is marked and has
@@ -269,7 +269,7 @@ class ChronikServesBlockBytesTest(BitcoinTestFramework):
             self.differ(
                 f"{name} node scriptPubKey {i}", vout[i]["scriptPubKey"]["hex"], (burn + mined["wire"]).hex()
             )
-        block_core = [t for t in chronik.block_txs(block_hash).ok().txs if t.txid.hex() == txid]
+        block_core = [t for t in chronik.block_txs(block_hash).ok().txs if t.txid[::-1].hex() == txid]
         self.differ(f"{name} /block-txs entry", len(block_core), 1)
         if block_core:
             core.ClearField("block")
@@ -296,7 +296,7 @@ class ChronikServesBlockBytesTest(BitcoinTestFramework):
         self.differ(f"{name} explorer inputs count", len(inputs), len(ins))
         for i, (served, mined) in enumerate(zip(inputs, ins)):
             where = f"{name} explorer input {i}"
-            self.differ(f"{where} prev_txid", b64(served["prev_txid"]).hex(), mined["prev_txid"].hex())
+            self.differ(f"{where} prev_txid", b64(served["prev_txid"])[::-1].hex(), mined["prev_txid"].hex())
             self.differ(f"{where} prev_index", served["prev_index"], mined["prev_index"])
             self.differ(f"{where} sequence", served["sequence"], mined["sequence"])
             self.differ(f"{where} kind", served["kind"], KIND[mined["flags"]])
@@ -321,8 +321,8 @@ class ChronikServesBlockBytesTest(BitcoinTestFramework):
             where = f"{name} explorer output {i}"
             self.differ(f"{where} flags", served["flags"], mined["flags"])
             self.differ(f"{where} value", int(served["value"]), mined["value"])
-            self.differ(f"{where} token_id", b64(served["token_id"]), mined["token_id"])
-            self.differ(f"{where} branches", [b64(b) for b in served["branches"]], mined["branches"])
+            self.differ(f"{where} token_id", b64(served["token_id"])[::-1], mined["token_id"])
+            self.differ(f"{where} branches", [b64(b)[::-1] for b in served["branches"]], mined["branches"])
             self.differ(
                 f"{where} paths", [p.get("indices", []) for p in served["paths"]], mined["paths"]
             )
@@ -382,7 +382,7 @@ class ChronikServesBlockBytesTest(BitcoinTestFramework):
             if "coinbase" not in rpc:
                 self.differ(
                     f"{where} node prev_out",
-                    (served.prev_out.txid.hex(), served.prev_out.out_idx),
+                    (served.prev_out.txid[::-1].hex(), served.prev_out.out_idx),
                     (rpc["txid"], rpc["vout"]),
                 )
             self.differ(f"{where} sequence", served.sequence_no, mined["sequence"])
@@ -422,7 +422,7 @@ class ChronikServesBlockBytesTest(BitcoinTestFramework):
 
         def coinbase_coin(height):
             cb = node.getblock(node.getblockhash(height), 2)["tx"][0]
-            return bytes.fromhex(cb["txid"]), int(cb["vout"][0]["value"] * XEC)
+            return bytes.fromhex(cb["txid"])[::-1], int(cb["vout"][0]["value"] * XEC)
 
         self.log.info("A payment, a mint and a token transfer")
         (cb1, v1), (cb2, v2), (cb3, v3) = (coinbase_coin(h) for h in (1, 2, 3))
@@ -456,7 +456,7 @@ class ChronikServesBlockBytesTest(BitcoinTestFramework):
         listed = [
             t
             for t in chronik.script("other", cb2_script.hex()).unconfirmed_txs().ok().txs
-            if t.txid.hex() == mint
+            if t.txid[::-1].hex() == mint
         ]
         assert_equal(len(listed), 1)
         self.check_core_inputs("mempool mint", "history", listed[0], mint_ins, node_vin)
@@ -464,13 +464,13 @@ class ChronikServesBlockBytesTest(BitcoinTestFramework):
         # is a member though a mint input comes before it.
         while True:
             msg = ws.recv()
-            if msg.tx.txid.hex() == mint:
+            if msg.tx.txid[::-1].hex() == mint:
                 assert_equal(msg.tx.msg_type, pb.TX_ADDED_TO_MEMPOOL)
                 break
         ws.close()
         transfer = node.sendrawtransaction(
             v7(
-                [spend_input(cb3, 0, OP_TRUE), spend_input(bytes.fromhex(mint), 1, OP_TRUE)],
+                [spend_input(cb3, 0, OP_TRUE), spend_input(bytes.fromhex(mint)[::-1], 1, OP_TRUE)],
                 [output(v3 - FEE, root), output(1000, root, token_id)],
             )
         )
@@ -483,7 +483,7 @@ class ChronikServesBlockBytesTest(BitcoinTestFramework):
         listed = [
             t
             for t in chronik.script("other", cb2_script.hex()).history(page_size=200).ok().txs
-            if t.txid.hex() == mint
+            if t.txid[::-1].hex() == mint
         ]
         assert_equal(len(listed), 1)
         self.check_core_inputs("mined mint", "history", listed[0], mint_ins, mined_vin)
@@ -499,7 +499,7 @@ class ChronikServesBlockBytesTest(BitcoinTestFramework):
         expiry = node.gettxout(payment, 0)["expiryheight"]
         self.mine(expiry - node.getblockcount() - 1)
         sweep = node.sendrawtransaction(
-            v7([expired_input(bytes.fromhex(payment), 0)], [output(share - SWEEP_FEE, root)]),
+            v7([expired_input(bytes.fromhex(payment)[::-1], 0)], [output(share - SWEEP_FEE, root)]),
             0,
         )
         self.mine(1)
