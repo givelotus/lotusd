@@ -42,6 +42,9 @@
   the detailed note below).
 - Mining pool vardiff tightening allows up to 4x tightening per share on
   non-regtest bursts.
+- Snowstorm read inputs: a transaction reading a coin is accepted while a
+  frozen batch spends that coin, so an oracle coin can be read until the
+  block that replaces it.
 - Mainnet symbolic genesis transactions are restored to Satoshi's 2009
   genesis key (symbolic only, adding nothing to the UTXO set or supply;
   mainnet's genesis nonce and id are still not set, so mainnet cannot be
