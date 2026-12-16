@@ -788,6 +788,138 @@ int main(int argc, char **argv) {
         }
     }
 
+    if (want("pq")) {
+        auto pack_wots = [](uint32_t hash_alg, uint32_t n_code, uint32_t w_code,
+                            uint32_t mode, uint32_t adrs_mode,
+                            uint32_t target_sum = 0) -> __int128_t {
+            return __int128_t(hash_alg | (n_code << 2) | (w_code << 3) |
+                              (mode << 5) | (adrs_mode << 7) |
+                              (target_sum << 9));
+        };
+        // WOTS_PK: WOTS-TW (n=16, b=4, L=35, worst-case msg = 0^16 -> 525 steps, 1074 cu)
+        for (uint32_t alg : {0u, 1u}) {
+            const char *name = alg == 0
+                ? "WOTS_PK WOTS-TW SHA256 n=16 b=4 (525 steps)"
+                : "WOTS_PK WOTS-TW BLAKE3 n=16 b=4 (525 steps)";
+            Script s;
+            s.Push(Filled(35 * 16, 0x55))
+                .Push(Filled(16, 0x00))
+                .Push(Filled(16, 0x44))
+                .Push(Filled(22, 0x00));
+            Script loop;
+            loop.Num(8).Op(0x69).Num(8).Op(0x69);
+            // Stack: sig msg pk_seed adrs_base i j (depth 6; sig is 5, msg 4, pk 3, adrs 2)
+            loop.Num(5).Op(0x7d)
+                .Num(5).Op(0x7d)
+                .Num(5).Op(0x7d)
+                .Num(5).Op(0x7d)
+                .Num(pack_wots(alg, 0, 1, 0, 1, 0))
+                .Op(0xb5)
+                .Op(0x79);
+            loop.Op(0x79).Op(0x6a).Op(0x79).Op(0x6a);
+            s.Append(loop).Op(0x72).Op(0x72).Op(0x4e);
+            RunCase(name, s);
+        }
+        // WOTS_PK: Plain WOTS (n=32, b=4, L=67, worst-case msg = 0^32, 2082 cu)
+        for (uint32_t alg : {0u, 1u}) {
+            const char *name = alg == 0
+                ? "WOTS_PK Plain SHA256 n=32 b=4 (1005 steps)"
+                : "WOTS_PK Plain BLAKE3 n=32 b=4 (1005 steps)";
+            Script s;
+            s.Push(Filled(67 * 32, 0x77))
+                .Push(Filled(32, 0x00))
+                .Push(VmBytes{})
+                .Push(VmBytes{});
+            Script loop;
+            loop.Num(4).Op(0x69).Num(8).Op(0x69);
+            loop.Num(5).Op(0x7d)
+                .Num(5).Op(0x7d)
+                .Num(5).Op(0x7d)
+                .Num(5).Op(0x7d)
+                .Num(pack_wots(alg, 1, 1, 2, 0, 0))
+                .Op(0xb5)
+                .Op(0x79);
+            loop.Op(0x79).Op(0x6a).Op(0x79).Op(0x6a);
+            s.Append(loop).Op(0x72).Op(0x72).Op(0x4e);
+            RunCase(name, s);
+        }
+        // WOTS_PK: Worst-case b=8 (n=32, b=8, L=34, msg=0^32, 17,380 cu)
+        for (uint32_t alg : {0u, 1u}) {
+            const char *name = alg == 0
+                ? "WOTS_PK WOTS-TW SHA256 n=32 b=8 (8670 steps)"
+                : "WOTS_PK WOTS-TW BLAKE3 n=32 b=8 (8670 steps)";
+            Script s;
+            s.Push(Filled(34 * 32, 0x33))
+                .Push(Filled(32, 0x00))
+                .Push(Filled(32, 0x44))
+                .Push(Filled(22, 0x00));
+            Script loop;
+            loop.Num(2).Op(0x69).Num(4).Op(0x69);
+            loop.Num(5).Op(0x7d)
+                .Num(5).Op(0x7d)
+                .Num(5).Op(0x7d)
+                .Num(5).Op(0x7d)
+                .Num(pack_wots(alg, 1, 2, 0, 1, 0))
+                .Op(0xb5)
+                .Op(0x79);
+            loop.Op(0x79).Op(0x6a).Op(0x79).Op(0x6a);
+            s.Append(loop).Op(0x72).Op(0x72).Op(0x4e);
+            RunCase(name, s);
+        }
+        // TWEAK_MERKLE: 255-step FXMSS (n=16: 513 cu, n=32: 1023 cu)
+        for (uint32_t alg : {0u, 1u}) {
+            for (uint32_t n_code : {0u, 1u}) {
+                const size_t n = n_code ? 32 : 16;
+                const char *name =
+                    alg == 0
+                        ? (n_code ? "TWEAK_MERKLE SHA256 n=32 k=255"
+                                  : "TWEAK_MERKLE SHA256 n=16 k=255")
+                        : (n_code ? "TWEAK_MERKLE BLAKE3 n=32 k=255"
+                                  : "TWEAK_MERKLE BLAKE3 n=16 k=255");
+                Script s;
+                s.Push(Filled(n, 0x11))
+                    .Push(Filled(255 * n, 0x22))
+                    .Push(Filled(n, 0x33))
+                    .Push(Filled(22, 0x00));
+                Script loop;
+                loop.Num(8).Op(0x69).Num(8).Op(0x69);
+                loop.Num(5).Op(0x7d)
+                    .Num(5).Op(0x7d)
+                    .Num(5).Op(0x7d)
+                    .Num(5).Op(0x7d)
+                    .Num(__int128_t(alg | (n_code << 2)))
+                    .Op(0xb6)
+                    .Op(0x79);
+                loop.Op(0x79).Op(0x6a).Op(0x79).Op(0x6a);
+                s.Append(loop).Op(0x72).Op(0x72).Op(0x4e);
+                RunCase(name, s);
+            }
+        }
+        // TWEAK_MERKLE: FORS 13-step with hash_leaf=1 (n=16: 31 cu)
+        for (uint32_t alg : {0u, 1u}) {
+            const char *name = alg == 0
+                ? "TWEAK_MERKLE FORS SHA256 n=16 k=13 hash_leaf=1"
+                : "TWEAK_MERKLE FORS BLAKE3 n=16 k=13 hash_leaf=1";
+            Script s;
+            s.Push(Filled(16, 0x11))
+                .Push(Filled(13 * 16, 0x22))
+                .Push(Filled(16, 0x33))
+                .Push(Filled(22, 0x00));
+            Script loop;
+            loop.Num(16).Op(0x69).Num(16).Op(0x69);
+            loop.Num(5).Op(0x7d)
+                .Num(5).Op(0x7d)
+                .Num(5).Op(0x7d)
+                .Num(5).Op(0x7d)
+                .Num(__int128_t(alg | 8u | 16u))
+                .Op(0xb6)
+                .Op(0x79);
+            loop.Op(0x79).Op(0x6a).Op(0x79).Op(0x6a);
+            s.Append(loop).Op(0x72).Op(0x72).Op(0x4e);
+            RunCase(name, s);
+        }
+    }
+
     if (want("sig")) {
         const VmBytes message = Filled(32, 0x33);
         VmBytes key, signature;
