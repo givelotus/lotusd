@@ -116,7 +116,7 @@ BridgeVariants(const admission_test::Wallet &wallet, const admission_test::Spend
 
 /** A version 7 spend of OP_TRUE output `n` of `parent`, to `outputs` OP_TRUE outputs. */
 CTransactionRef OpTrueChild(const CTransactionRef &parent, uint32_t n, uint32_t outputs = 1,
-                            uint32_t salt = 0) {
+                            uint32_t salt = 0, std::vector<COutPoint> reads = {}) {
     CMutableTransaction mtx;
     mtx.nVersion = 7;
     CTxIn in(COutPoint(parent->GetId(), n), CScript(), CTxIn::SEQUENCE_FINAL);
@@ -125,6 +125,7 @@ CTransactionRef OpTrueChild(const CTransactionRef &parent, uint32_t n, uint32_t 
     witness.script = {V2_OP_TRUE};
     in.vWitnesses = {witness};
     mtx.vin.push_back(in);
+    mtx.vread = std::move(reads);
     const Amount each{(parent->vout[n].nValue - (20000 + int64_t(salt)) * SATOSHI) /
                       int64_t(outputs)};
     for (uint32_t i{0}; i < outputs; ++i) mtx.vout.push_back(OpTrueOutput(each));
@@ -5290,6 +5291,177 @@ BOOST_FIXTURE_TEST_CASE(a_kept_layer_is_mined_beside_the_largest_coinbase, Coinb
     while (!CheckProofOfWork(block.GetHash(), block.nBits, m_node.chainman->GetConsensus())) ++block.nNonce;
     BOOST_REQUIRE(m_node.chainman->ProcessNewBlock(std::make_shared<const CBlock>(block), true, true, nullptr));
     BOOST_CHECK(WITH_LOCK(cs_main, return m_node.chainman->ActiveTip()->GetBlockHash()) == block.GetHash());
+}
+
+// A reader of a coin whose spend is already frozen is admitted (both
+// ordinarily and through holding), freezes in a later layer, and is mined in
+// the same block when a template takes both layers. A rival spend of the same
+// coin is still refused as a frozen conflict.
+BOOST_AUTO_TEST_CASE(a_reader_of_a_frozen_spend_is_admitted_and_mined_with_it) {
+    const CScript script{GetScriptForDestination(PKHash(coinbaseKey.GetPubKey()))};
+    const auto bridge{BridgeVariants(wallet, wallet.outputs[next_output++], 8).first};
+    CreateAndProcessBlock(Mutables({bridge}), script);
+    const COutPoint coin(bridge->GetId(), 0);
+
+    StartHost();
+    node::SetSnowstorm(host.get());
+    struct Unset {
+        ~Unset() { node::SetSnowstorm(nullptr); }
+    } unset;
+
+    const auto spend{OpTrueChild(bridge, 0)};
+    const auto rival_spend{OpTrueChild(bridge, 0, 1, 1)};
+    const auto reader{OpTrueChild(bridge, 1, 1, 0, {coin})};
+    const auto base{OpTrueChild(bridge, 2)};
+    const auto held_reader{OpTrueChild(bridge, 2, 1, 1, {coin})};
+    const auto closer{OpTrueChild(bridge, 3)};
+
+    AdmitDirectly(spend);
+    AdmitDirectly(base);
+    AdmitDirectly(closer);
+    Settle();
+    FreezeOn(0, 1, {spend});
+
+    // Spending a frozen input stays a frozen conflict.
+    BOOST_CHECK(host->SpendsFrozenInput(*rival_spend));
+    const auto conflict{FetchAndOutcome(PEER_A, 1, rival_spend)};
+    BOOST_CHECK(conflict.status == ss::BodyStatus::refused);
+    BOOST_CHECK(conflict.refusal == ss::RefusalReason::frozen_conflict);
+
+    // Reading a coin spent by a frozen batch is accepted ordinarily and via holding.
+    const auto admitted{FetchAndOutcome(PEER_A, 2, reader)};
+    BOOST_CHECK(admitted.status == ss::BodyStatus::admitted);
+    BOOST_CHECK(InMempool(reader));
+    const auto held{FetchAndOutcome(PEER_A, 3, held_reader)};
+    BOOST_CHECK(held.status == ss::BodyStatus::held);
+
+    // Layer 2 holds the reader; layer 3 closes so the template takes layers 1..2.
+    FreezeOn(1, 2, {reader});
+    FreezeOn(2, 3, {closer});
+    BOOST_REQUIRE(Overlay());
+
+    const auto counter{[&](const char *name) { return Info()["template"][name].getInt<int64_t>(); }};
+    const int64_t used{counter("frozen")}, invalid{counter("invalid")};
+    auto &active{m_node.chainman->ActiveChainstate()};
+    const auto built{node::BlockAssembler{node::BlockFitter(GetConfig()), active, m_node.mempool.get(),
+                                          node::BlockAssembler::Options{}, nullptr}
+                         .CreateNewBlock(V0LeafOutput(Amount::zero(), script))};
+    BOOST_CHECK_EQUAL(counter("frozen"), used + 1);
+    BOOST_CHECK_EQUAL(counter("invalid"), invalid);
+    CBlock block{built->block};
+    BOOST_REQUIRE_EQUAL(block.vtx.size(), 3U);
+    std::set<TxId> in_block{block.vtx[1]->GetId(), block.vtx[2]->GetId()};
+    BOOST_CHECK(in_block == (std::set<TxId>{spend->GetId(), reader->GetId()}));
+
+    while (!CheckProofOfWork(block.GetHash(), block.nBits, m_node.chainman->GetConsensus())) ++block.nNonce;
+    BOOST_REQUIRE(m_node.chainman->ProcessNewBlock(std::make_shared<const CBlock>(block), true, true, nullptr));
+    BOOST_CHECK(WITH_LOCK(cs_main, return m_node.chainman->ActiveTip()->GetBlockHash()) == block.GetHash());
+    BOOST_CHECK(!InMempool(spend));
+    BOOST_CHECK(!InMempool(reader));
+    BOOST_CHECK(!WITH_LOCK(cs_main, return active.CoinsTip().HaveCoin(coin)));
+}
+
+// A block that mines only up to a read coin's spend evicts the reader before
+// carry-over runs: layers before the reader are kept, the reader's own layer
+// and later layers are not kept, and a template built on the new tip from the
+// carried and re-frozen survivors connects.
+BOOST_AUTO_TEST_CASE(a_block_spending_a_read_coin_stops_carry_at_the_readers_layer) {
+    const CScript script{GetScriptForDestination(PKHash(coinbaseKey.GetPubKey()))};
+    const auto bridge{BridgeVariants(wallet, wallet.outputs[next_output++], 8).first};
+    CreateAndProcessBlock(Mutables({bridge}), script);
+    const COutPoint coin(bridge->GetId(), 0);
+
+    StartHost();
+    node::SetSnowstorm(host.get());
+    struct Unset {
+        ~Unset() { node::SetSnowstorm(nullptr); }
+    } unset;
+
+    const auto spend{OpTrueChild(bridge, 0)};
+    const auto before{OpTrueChild(bridge, 1)};
+    const auto reader{OpTrueChild(bridge, 2, 1, 0, {coin})};
+    const auto companion{OpTrueChild(bridge, 3)};
+    const auto after{OpTrueChild(bridge, 4)};
+    const auto closer{OpTrueChild(bridge, 5)};
+
+    for (const auto &tx : {spend, before, companion, after, closer}) AdmitDirectly(tx);
+    Settle();
+    FreezeOn(0, 1, {spend});
+
+    // Admit the reader after the spend froze, then freeze layers 2..4.
+    const auto admitted{FetchAndOutcome(PEER_A, 1, reader)};
+    BOOST_REQUIRE(admitted.status == ss::BodyStatus::admitted);
+    BOOST_REQUIRE(InMempool(reader));
+    FreezeOn(1, 2, {before});
+    FreezeOn(2, 3, {reader, companion});
+    FreezeOn(3, 4, {after});
+
+    const size_t tips{state->Count(Index<ss::TipChanged>())};
+    CreateAndProcessBlock(Mutables({spend}), script);
+    const auto changed{NextTipChanged(*this, tips)};
+
+    // The dead reader left the mempool before carry-over ran.
+    BOOST_CHECK(!InMempool(spend));
+    BOOST_CHECK(!InMempool(reader));
+    BOOST_CHECK(InMempool(before));
+    BOOST_CHECK(InMempool(companion));
+    BOOST_CHECK(InMempool(after));
+
+    // Layer 1 was consumed, layer 2 kept, layer 3 (with the dead reader) and layer 4 dropped.
+    BOOST_CHECK_EQUAL(changed.consumed_epochs, 1U);
+    BOOST_CHECK_EQUAL(changed.kept_epochs, 1U);
+    std::set<snowstorm::TxId> surviving;
+    for (const auto &entry : changed.surviving) surviving.insert(entry.tx->txid());
+    BOOST_CHECK(surviving.count(Bytes32(spend->GetId())) == 0);
+    BOOST_CHECK(surviving.count(Bytes32(reader->GetId())) == 0);
+    BOOST_CHECK(surviving.count(Bytes32(before->GetId())) == 1);
+    BOOST_CHECK(surviving.count(Bytes32(companion->GetId())) == 1);
+    BOOST_CHECK(surviving.count(Bytes32(after->GetId())) == 1);
+
+    // On the new tip: layer 1 carried ({before}), layer 2 re-frozen ({companion, after}),
+    // layer 3 ({closer}) so the template takes layers 1..2.
+    {
+        ss::Frozen carried;
+        carried.epoch = 1;
+        carried.carried = true;
+        carried.prefix_root = node::MakeSnowstormCommitment()->empty()->root();
+        carried.overlay_root[0] = 1;
+        ss::FrozenEntry entry;
+        entry.key = ss::TxKey{Bytes32(before->GetId()), Bytes32(before->GetHash())};
+        entry.incarnation = 1;
+        entry.tx = std::make_shared<const node::SnowstormTxBody>(before);
+        carried.batch.push_back(std::move(entry));
+        {
+            std::lock_guard lock{state->mutex};
+            state->script.push_back(std::move(carried));
+        }
+        SendCore(PEER_A);
+        Settle();
+    }
+    BOOST_CHECK_EQUAL(FrozenCounter("carried"), 1);
+    FreezeOn(1, 2, {companion, after});
+    FreezeOn(2, 3, {closer});
+    BOOST_REQUIRE(Overlay());
+
+    const auto counter{[&](const char *name) { return Info()["template"][name].getInt<int64_t>(); }};
+    const int64_t used{counter("frozen")}, invalid{counter("invalid")};
+    auto &active{m_node.chainman->ActiveChainstate()};
+    const auto built{node::BlockAssembler{node::BlockFitter(GetConfig()), active, m_node.mempool.get(),
+                                          node::BlockAssembler::Options{}, nullptr}
+                         .CreateNewBlock(V0LeafOutput(Amount::zero(), script))};
+    BOOST_CHECK_EQUAL(counter("frozen"), used + 1);
+    BOOST_CHECK_EQUAL(counter("invalid"), invalid);
+    CBlock block{built->block};
+    BOOST_REQUIRE_EQUAL(block.vtx.size(), 4U);
+    std::set<TxId> in_block{block.vtx[1]->GetId(), block.vtx[2]->GetId(), block.vtx[3]->GetId()};
+    BOOST_CHECK(in_block == (std::set<TxId>{before->GetId(), companion->GetId(), after->GetId()}));
+
+    while (!CheckProofOfWork(block.GetHash(), block.nBits, m_node.chainman->GetConsensus())) ++block.nNonce;
+    BOOST_REQUIRE(m_node.chainman->ProcessNewBlock(std::make_shared<const CBlock>(block), true, true, nullptr));
+    BOOST_CHECK(WITH_LOCK(cs_main, return m_node.chainman->ActiveTip()->GetBlockHash()) == block.GetHash());
+    BOOST_CHECK(!InMempool(before));
+    BOOST_CHECK(!InMempool(companion));
+    BOOST_CHECK(!InMempool(after));
 }
 
 namespace {
