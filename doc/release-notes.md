@@ -1,9 +1,13 @@
-# Lotus 20.0.0-preview.9: before you upgrade
+# Lotus 20.0.0-preview.10: before you upgrade
 
-`preview.8` was tagged but never released: its release qualification caught
-a coherency-check bug in vendored `libmdbx` under concurrent readers on
-layered filesystems. This preview carries everything that was in it, plus
-that fix and the Snowstorm read-input update below.
+`preview.8` and `preview.9` were tagged but never released: `preview.8`
+stopped on a coherency-check bug in vendored `libmdbx` under concurrent
+readers on layered filesystems, and `preview.9` passed all daemon unit and
+functional suites before failing the embedded wallet payment-review browser
+test because its pinned wallet page pre-dated byte-reversed standalone hash
+text. This preview carries everything that was in them, plus the `libmdbx`
+fix, the Snowstorm read-input update below, and the updated embedded wallet
+page.
 
 - Every node must upgrade, and the public testnet resets. Raising the
   BIP340 signature price from 210 to 320 cost units increases the consensus
