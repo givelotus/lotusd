@@ -285,7 +285,8 @@ CSerializedNetMsg VersionMessage(uint64_t services, int32_t height, const std::s
     return NetMsg::Make(NetMsgType::VERSION, PROTOCOL_VERSION, services, int64_t(time(nullptr)),
                         uint64_t(0), WithParams(CNetAddr::V1, CService{}), services,
                         WithParams(CNetAddr::V1, CService{}), FastRandomContext().rand64(), agent,
-                        height, true, FastRandomContext().rand64());
+                        height, true, FastRandomContext().rand64(),
+                        Cfg().GetChainParams().GenesisBlock().GetHash());
 }
 
 /** Writes what it can, then reads what has arrived and hands each message to `on`. */
