@@ -367,8 +367,11 @@ bool IsP2SHTemplate(const CScript &script) {
 //   (CScriptCheck).
 bool CheckReadCoin(const COutPoint &read, const Coin &coin, int nReadHeight,
                    TxValidationState &state) {
+    // Not TX_MISSING_INPUTS: a reader is not an orphan waiting on a parent
+    // (its read coin may be spent, or still waiting), so relay rejects it
+    // until the next block instead of holding it in the orphan pool.
     if (coin.IsSpent() || coin.GetHeight() >= uint32_t(std::max(0, nReadHeight))) {
-        return state.Invalid(TxValidationResult::TX_MISSING_INPUTS,
+        return state.Invalid(TxValidationResult::TX_PREMATURE_SPEND,
                              "bad-txns-read-missing",
                              strprintf("read coin %s is not in the parent's "
                                        "coin set",
