@@ -211,7 +211,7 @@ add_library(lotus_v2_validation STATIC
 target_include_directories(lotus_v2_validation PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}" .. ../leveldb)
 target_link_libraries(lotus_v2_validation PUBLIC
-    lotus_v2_sparse_state lotus_v2_incremental_utxo lotus_v2_mdbx Boost::headers secp256k1 leveldb OpenSSL::Crypto crypto)
+    lotus_v2_sparse_state lotus_v2_incremental_utxo lotus_v2_mdbx Boost::headers secp256k1 leveldb OpenSSL::Crypto crypto lotus_v2_mldsa)
 
 # Wallet interchange only: no transaction or block consensus changes.
 add_library(lotus_v2_psbt STATIC psbt.cpp psbt_signing.cpp)
