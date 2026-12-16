@@ -197,10 +197,11 @@ BOOST_AUTO_TEST_CASE(known_underpriced_scripts_are_now_bounded) {
             case 2: return 32;
             case 4: return 1312; // ML-DSA-44
             case 5: return 1952; // ML-DSA-65
+            case 6: return 2592; // ML-DSA-87
             default: return 33;
         }
     };
-    for (int algorithm = 0; algorithm < 6; ++algorithm) {
+    for (int algorithm = 0; algorithm < 7; ++algorithm) {
         const Outcome sig = check(
             {{0x100, {}},
              {0x100, Bytes(32, 9)},
