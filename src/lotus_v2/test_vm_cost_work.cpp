@@ -867,6 +867,249 @@ int main(int argc, char **argv) {
         }
     }
 
+    if (want("modular")) {
+        // MULMOD (83), MODEXP (f9) and MODINV (fa) at worst-case operands:
+        // odd moduli of every width up to 1,024 bytes, operands as wide as
+        // the modulus, all-ones exponents, and consecutive Fibonacci numbers
+        // for MODINV (the most extended-Euclid steps for their size). Each
+        // row times `iters` executions of the opcode against the same script
+        // with the opcode replaced by drops, and compares the difference,
+        // per execution, with the difference in charge: the price the
+        // calibration rule asks is ceil(1.5 x t / t(H_ref)).
+        auto odd = [](size_t width, uint8_t fill) {
+            VmBytes v = BigPositive(width, fill);
+            v[0] |= 1;
+            return v;
+        };
+        // A positive N of `bits` one bits.
+        auto ones = [](size_t bits) {
+            VmBytes v(std::max<size_t>(16, bits / 8 + 1), 0);
+            for (size_t i = 0; i < bits; ++i) v[i / 8] |= uint8_t(1u << (i % 8));
+            return v;
+        };
+        // F(n-1), F(n) with F(n) at most `width` bytes as a positive N.
+        auto fibonacci = [](size_t width) {
+            std::vector<uint8_t> a(width + 1, 0), b(width + 1, 0);
+            b[0] = 1;
+            while (true) {
+                std::vector<uint8_t> c(width + 1, 0);
+                unsigned carry = 0;
+                for (size_t i = 0; i <= width; ++i) {
+                    unsigned t = unsigned(a[i]) + b[i] + carry;
+                    c[i] = uint8_t(t);
+                    carry = t >> 8;
+                }
+                if (carry || c[width] || (c[width - 1] & 0x80)) break;
+                a = b;
+                b = c;
+            }
+            a.resize(width);
+            b.resize(width);
+            return std::pair<VmBytes, VmBytes>{VmBytes(a.begin(), a.end()),
+                                                VmBytes(b.begin(), b.end())};
+        };
+        struct Mod {
+            std::string name;
+            std::vector<VmBytes> operands; // bottom to top
+            uint8_t op;
+            size_t iters;
+            bool literal_exponent = false;
+            int64_t exponent = 65537; // the constant pushed when literal_exponent
+        };
+        std::vector<Mod> rows;
+        for (size_t w : {16, 32, 48, 64, 128, 256, 512, 1024}) {
+            const VmBytes m = odd(w, 0xc3);
+            rows.push_back({"MULMOD " + std::to_string(w) + " bytes",
+                            {BigPositive(w, 0x5a), BigPositive(w, 0x3c), m}, 0x83,
+                            size_t(w >= 512 ? 16 : 128)});
+            auto [f0, f1] = fibonacci(w);
+            rows.push_back({"MODINV " + std::to_string(w) + " bytes (Fibonacci)",
+                            {f0, f1}, 0xfa, size_t(w >= 512 ? 2 : 16)});
+            // An odd a under a power of two always has an inverse.
+            VmBytes pow2(w, 0);
+            pow2[w - 1] = 0x40;
+            rows.push_back({"MODINV " + std::to_string(w) + " bytes (random)",
+                            {odd(w, 0x5a), pow2}, 0xfa, size_t(w >= 512 ? 2 : 16)});
+        }
+        for (size_t w : {16, 32, 48, 64, 128, 256, 512, 1024}) {
+            const VmBytes m = odd(w, 0xc3);
+            for (size_t bits : {size_t(17), size_t(128), 8 * w - 1}) {
+                if (bits > 8 * w - 1) continue;
+                // A full exponent at 512 bytes or more is charged over the
+                // invocation cap, so it never runs.
+                if (w >= 512 && bits == 8 * w - 1) continue;
+                rows.push_back({"MODEXP " + std::to_string(w) + " bytes, " +
+                                    std::to_string(bits) + "-bit exponent",
+                                {BigPositive(w, 0x5a), m, ones(bits)}, 0xf9,
+                                size_t(w >= 256 ? 1 : 8)});
+            }
+        }
+        // 65537 as a constant just before the opcode: priced at 17 bits.
+        rows.push_back({"MODEXP 256 bytes, constant exponent 65537",
+                        {BigPositive(256, 0x5a), odd(256, 0xc3)}, 0xf9, 8, true});
+        // Wide operands under a small modulus: the reduction divides by m
+        // once per quotient limb, so its cost follows the operand's width,
+        // not the modulus's.
+        for (size_t wm : {16, 32, 64}) {
+            const VmBytes m = odd(wm, 0xc3);
+            const std::string mod = ", m " + std::to_string(wm) + " bytes";
+            for (size_t wa : {256, 1024}) {
+                const std::string a = std::to_string(wa) + " bytes";
+                rows.push_back({"MULMOD a " + a + ", b 16" + mod,
+                                {BigPositive(wa, 0x5a), BigPositive(16, 0x3c), m},
+                                0x83, 128});
+                rows.push_back({"MULMOD a, b " + a + mod,
+                                {BigPositive(wa, 0x5a), BigPositive(wa, 0x3c), m},
+                                0x83, 128});
+                rows.push_back({"MODEXP base " + a + ", e = 0" + mod,
+                                {BigPositive(wa, 0x5a), m, ones(0)}, 0xf9, 128});
+                rows.push_back({"MODEXP base " + a + ", 17-bit e" + mod,
+                                {BigPositive(wa, 0x5a), m, ones(17)}, 0xf9, 64});
+                rows.push_back({"MODINV a " + a + mod,
+                                {BigPositive(wa, 0x5a), m}, 0xfa, 16});
+                // A constant exponent prices MODEXP at its bit length, so
+                // the base's reduction is most of what a small one pays.
+                for (int64_t e : {int64_t(0), int64_t(3)}) {
+                    rows.push_back({"MODEXP base " + a + ", constant e = " +
+                                        std::to_string(e) + mod,
+                                    {BigPositive(wa, 0x5a), m}, 0xf9, 128, true, e});
+                }
+            }
+        }
+        {
+            // Shapes an independent review tried against the pricing:
+            // negative operands under wide moduli, small moduli in wide
+            // containers, m = 1, moduli whose top limb maximises Knuth
+            // normalisation, wide exponents, and e = 0 at small sizes.
+            auto neg = [](size_t width, uint8_t low) { // -low as width bytes
+                VmBytes v(width, 0xff);
+                v[0] = uint8_t(0x100 - low);
+                return v;
+            };
+            // small value `val` in a `width`-byte container
+            auto smallv = [](size_t width, uint64_t lo, uint64_t hi) {
+                VmBytes v(width, 0);
+                for (int i = 0; i < 8; ++i) v[i] = uint8_t(lo >> (8 * i));
+                for (int i = 0; i < 8; ++i) v[8 + i] = uint8_t(hi >> (8 * i));
+                return v;
+            };
+            // modulus with top machine limb = 1 (shift 63), width bytes
+            auto toplimb1 = [&](size_t width) {
+                VmBytes v = odd(width, 0xff);
+                for (size_t i = width - 8; i < width; ++i) v[i] = 0;
+                v[width - 8] = 1;
+                return v;
+            };
+            for (size_t w : {128, 256, 512, 768, 1024}) {
+                const std::string ws = std::to_string(w);
+                rows.push_back({"NEG MULMOD -1,-1 m " + ws, {neg(16, 1), neg(16, 1), odd(w, 0xc3)}, 0x83, size_t(w >= 512 ? 16 : 64)});
+                rows.push_back({"NEG MULMOD -1,-1 m " + ws + " top1", {neg(16, 1), neg(16, 1), toplimb1(w)}, 0x83, size_t(w >= 512 ? 16 : 64)});
+                rows.push_back({"NEG MULMOD -1,-1 m " + ws + " 0x80..", {neg(16, 1), neg(16, 1), odd(w, 0xff)}, 0x83, size_t(w >= 512 ? 16 : 64)});
+                rows.push_back({"NEG MULMOD -1, b w, m " + ws, {neg(16, 1), BigPositive(w, 0x5a), odd(w, 0xc3)}, 0x83, size_t(w >= 512 ? 16 : 64)});
+                rows.push_back({"REF MULMOD w,w m " + ws, {BigPositive(w, 0x5a), BigPositive(w, 0x3c), odd(w, 0xc3)}, 0x83, size_t(w >= 512 ? 16 : 64)});
+            }
+            // wide operands, moduli in between
+            for (size_t wm : {128, 512, 768, 1000})
+                rows.push_back({"MID MULMOD 1024,1024 m " + std::to_string(wm), {BigPositive(1024, 0x5a), BigPositive(1024, 0x3c), odd(wm, 0xc3)}, 0x83, 16});
+            for (size_t wm : {128, 512, 768, 1000})
+                rows.push_back({"MID MODINV 1024 m " + std::to_string(wm), {BigPositive(1024, 0x5a), odd(wm, 0xc3)}, 0xfa, 4});
+            // wide exponents, small moduli
+            rows.push_back({"WIDE MODEXP m16 e8191", {BigPositive(16, 0x5a), odd(16, 0xc3), ones(8191)}, 0xf9, 2});
+            rows.push_back({"WIDE MODEXP m16 top1 e8191", {BigPositive(16, 0x5a), smallv(16, 0xfffffffffffffff1ull, 1), ones(8191)}, 0xf9, 2});
+            rows.push_back({"WIDE MODEXP m16 1limb e8191", {BigPositive(16, 0x5a), smallv(16, 0xfffffffffffffff1ull, 0), ones(8191)}, 0xf9, 2});
+            rows.push_back({"WIDE MODEXP m16=1 e8191 base1024", {BigPositive(1024, 0x5a), smallv(16, 1, 0), ones(8191)}, 0xf9, 2});
+            rows.push_back({"WIDE MODEXP m32 e8191", {BigPositive(32, 0x5a), odd(32, 0xc3), ones(8191)}, 0xf9, 1});
+            rows.push_back({"WIDE MODEXP m32 top1 e8191", {BigPositive(32, 0x5a), toplimb1(32), ones(8191)}, 0xf9, 1});
+            rows.push_back({"WIDE MODEXP m48 e4000", {BigPositive(48, 0x5a), odd(48, 0xc3), ones(4000)}, 0xf9, 1});
+            rows.push_back({"MODEXP m16 e127 neg base", {neg(16, 1), odd(16, 0xc3), ones(127)}, 0xf9, 8});
+            // padded moduli: small value in a wide container
+            for (size_t wb : {64, 128, 192, 256}) {
+                for (size_t wm : {64, 128, 192, 256}) {
+                    if (wm > wb) continue;
+                    rows.push_back({"PAD MODEXP base " + std::to_string(wb) + " m(2limb) in " + std::to_string(wm) + " e=0", {BigPositive(wb, 0x5a), smallv(wm, 0xfffffffffffffff1ull, 1)}, 0xf9, 128, true, 0});
+                    rows.push_back({"PAD MODEXP base " + std::to_string(wb) + " m(1limb) in " + std::to_string(wm) + " e=0", {BigPositive(wb, 0x5a), smallv(wm, 0xfffffffffffffff1ull, 0)}, 0xf9, 128, true, 0});
+                }
+            }
+            // m = 1
+            rows.push_back({"M1 MULMOD 1024,1024 m=1", {BigPositive(1024, 0x5a), BigPositive(1024, 0x3c), smallv(16, 1, 0)}, 0x83, 16});
+            rows.push_back({"M1 MODINV 1024 m=1", {BigPositive(1024, 0x5a), smallv(16, 1, 0)}, 0xfa, 16});
+            rows.push_back({"SMALLM MULMOD 1024,1024 m=3", {BigPositive(1024, 0x5a), BigPositive(1024, 0x3c), smallv(16, 3, 0)}, 0x83, 16});
+            rows.push_back({"SMALLM MULMOD 1024,16 m=1limb", {BigPositive(1024, 0x5a), BigPositive(16, 0x3c), smallv(16, 0xfffffffffffffff1ull, 0)}, 0x83, 32});
+            rows.push_back({"SMALLM MULMOD 1024,16 m top1", {BigPositive(1024, 0x5a), BigPositive(16, 0x3c), smallv(16, 0xfffffffffffffff1ull, 1)}, 0x83, 32});
+            rows.push_back({"SMALLM MODINV 1024 m 1limb", {BigPositive(1024, 0x5a), smallv(16, 0xfffffffffffffff1ull, 0)}, 0xfa, 16});
+            rows.push_back({"SMALLM MODEXP base1024 const0 m 1limb", {BigPositive(1024, 0x5a), smallv(16, 0xfffffffffffffff1ull, 0)}, 0xf9, 64, true, 0});
+            rows.push_back({"SMALLM MODEXP base1024 const0 m top1", {BigPositive(1024, 0x5a), smallv(16, 0xfffffffffffffff1ull, 1)}, 0xf9, 64, true, 0});
+            rows.push_back({"SMALLM MODEXP base1024 const0 m32 top1", {BigPositive(1024, 0x5a), toplimb1(32)}, 0xf9, 64, true, 0});
+            for (size_t w : {16, 32, 64}) {
+                auto [f0, f1] = fibonacci(w);
+                rows.push_back({"FIB MODINV " + std::to_string(w), {f0, f1}, 0xfa, 16});
+            }
+            rows.push_back({"CTRL MODEXP base 64 m 64 odd e=0", {BigPositive(64, 0x5a), odd(64, 0xc3)}, 0xf9, 128, true, 0});
+            rows.push_back({"CTRL MODEXP base 128 m 128 odd e=0", {BigPositive(128, 0x5a), odd(128, 0xc3)}, 0xf9, 128, true, 0});
+            rows.push_back({"CTRL MODEXP base 16 m 16 odd e=0", {BigPositive(16, 0x5a), odd(16, 0xc3)}, 0xf9, 128, true, 0});
+            rows.push_back({"CTRL MULMOD 16 16 16", {BigPositive(16, 0x5a), BigPositive(16, 0x3c), odd(16, 0xc3)}, 0x83, 128});
+            rows.push_back({"PAD MULMOD 128,128 m(2limb) in 128", {BigPositive(128, 0x5a), BigPositive(128, 0x3c), smallv(128, 0xfffffffffffffff1ull, 1)}, 0x83, 128});
+            rows.push_back({"PAD MODINV 128 m(2limb) in 128", {BigPositive(128, 0x5a), smallv(128, 0xfffffffffffffff1ull, 1)}, 0xfa, 32});
+        }
+        const VmCostProfile cost = ApprovedVmCostProfile(NODE_INVOCATION_CAP);
+        for (const Mod &row : rows) {
+            const size_t n = row.operands.size() + (row.literal_exponent ? 1 : 0);
+            auto build = [&](bool with_op) {
+                Script s;
+                for (const auto &o : row.operands) s.Push(o);
+                s.Num(int64_t(row.iters)).Op(0x69);
+                // Copy the operands from under the loop index.
+                for (size_t i = 0; i < row.operands.size(); ++i)
+                    s.Num(int64_t(row.operands.size())).Op(0x7d);
+                if (row.literal_exponent) s.Num(row.exponent);
+                if (with_op) {
+                    s.Op(row.op).Op(0x79);
+                } else {
+                    s.Ops(0x79, n);
+                }
+                s.Op(0x79).Op(0x6a).Ops(0x79, row.operands.size()).Op(0x4e);
+                return s;
+            };
+            auto run = [&](const Script &s, size_t &charged) {
+                double best = 1e9;
+                VmChargedResult result;
+                for (int i = 0; i < 3; ++i) {
+                    const auto start = Clock::now();
+                    result = EvaluateVmCharged(s.bytes, {}, NODE_PROFILE, cost);
+                    best = std::min(best, Seconds(start, Clock::now()));
+                }
+                if (result.invocation.status != VmStatus::Success || !result.charged) {
+                    std::printf("%-52s NOT RUN: %s\n", row.name.c_str(),
+                                result.invocation.error.c_str());
+                    ++g_failures;
+                    return -1.0;
+                }
+                charged = result.accounting_cost;
+                return best;
+            };
+            size_t with_cost = 0, without_cost = 0;
+            const double t_with = run(build(true), with_cost);
+            const double t_without = run(build(false), without_cost);
+            if (t_with < 0 || t_without < 0) continue;
+            const double t = std::max(0.0, t_with - t_without) / double(row.iters);
+            // The opcode's own charge: the difference plus the drops it
+            // replaced, each charged 1.
+            const double charged =
+                (double(with_cost) - double(without_cost)) / double(row.iters) +
+                double(n) - 1.0;
+            const double hash = TimeHash();
+            PriceRow(row.name, t, charged, hash);
+            // The calibration rule itself: the charge must cover 1.5 times
+            // the time in hash units, on every row.
+            if (std::ceil(1.5 * t / hash) > charged) {
+                std::printf("%-52s UNDER-CHARGED: needs %.0f, charged %.1f\n",
+                            row.name.c_str(), std::ceil(1.5 * t / hash),
+                            charged);
+                ++g_failures;
+            }
+        }
+    }
+
     if (want("primitive")) {
         // The hash primitives alone, outside the VM, against the reference
         // hash timed just before each row: the per-KiB coefficient the
