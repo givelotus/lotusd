@@ -41,6 +41,7 @@ from test_framework.util import (
     assert_equal,
     assert_greater_than,
     chronikelectrum_port,
+    hex_to_be_bytes,
 )
 from test_framework.wallet import SCRIPTSIG_OP_TRUE, MiniWallet
 
