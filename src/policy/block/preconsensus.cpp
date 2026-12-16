@@ -11,7 +11,9 @@
 #include <kernel/disconnected_transactions.h>
 #include <util/hasher.h>
 
+#include <optional>
 #include <unordered_map>
+#include <unordered_set>
 #include <stdexcept>
 
 bool PreConsensusPolicy::operator()(BlockPolicyValidationState &state) {
@@ -85,6 +87,8 @@ bool PreConsensusPolicy::operator()(BlockPolicyValidationState &state) {
                 continue;
             }
             for (const CTxIn &txin : tx->vin) {
+                // Mint inputs identify tokens, not spent coins.
+                if (txin.nFlags == 3) continue;
                 finalizedDisconnectedSpends.emplace(txin.prevout, txid);
             }
         }
@@ -104,6 +108,7 @@ bool PreConsensusPolicy::operator()(BlockPolicyValidationState &state) {
     for (const auto &tx : m_block.vtx) {
         const TxId txid = tx->GetId();
         for (const auto &txin : tx->vin) {
+            if (txin.nFlags == 3) continue;
             const CTransactionRef ptxConflicting =
                 m_mempool->GetConflictTx(txin.prevout);
 
@@ -117,6 +122,32 @@ bool PreConsensusPolicy::operator()(BlockPolicyValidationState &state) {
             auto it = finalizedDisconnectedSpends.find(txin.prevout);
             if (it != finalizedDisconnectedSpends.end() && it->second != txid) {
                 return rejectConflict(txid, it->second);
+            }
+        }
+    }
+
+    // A finalized reader of a coin that this block spends must be in this
+    // block: the block after it has no such coin to read, so leaving the
+    // reader out would invalidate it.
+    if (m_mempool->HasReaders()) {
+        std::optional<std::unordered_set<TxId, SaltedTxIdHasher>> in_block;
+        for (const auto &tx : m_block.vtx) {
+            for (const auto &txin : tx->vin) {
+                if (txin.nFlags == 3) continue;
+                for (const TxId &reader : m_mempool->GetReaders(txin.prevout)) {
+                    if (!m_mempool->isAvalancheFinalizedPreConsensus(reader)) {
+                        continue;
+                    }
+                    if (!in_block) {
+                        in_block.emplace();
+                        for (const auto &btx : m_block.vtx) {
+                            in_block->insert(btx->GetId());
+                        }
+                    }
+                    if (!in_block->count(reader)) {
+                        return rejectConflict(tx->GetId(), reader);
+                    }
+                }
             }
         }
     }
