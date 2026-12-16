@@ -119,38 +119,33 @@ def ser_string(s: bytes) -> bytes:
     return ser_compact_size(len(s)) + s
 
 
-# A 32-byte hash is held as the integer whose big-endian bytes are the digest,
-# so its hex (uint256_hex, int(hex, 16)) is the digest's bytes in order: the
-# way the node prints and parses every hash. This integer is a name for the
-# bytes, not a quantity. Where a hash is compared as a number (proof of work,
-# transaction order in a block) use hash_as_number.
 def deser_uint256(f):
-    return int.from_bytes(f.read(32), "big")
+    return int.from_bytes(f.read(32), "little")
 
 
 def ser_uint256(u):
-    return u.to_bytes(32, "big")
+    return u.to_bytes(32, "little")
 
 
 def uint256_from_str(s: bytes):
-    return int.from_bytes(s[:32], "big")
+    return int.from_bytes(s[:32], "little")
 
 
 def hash_as_number(digest: bytes) -> int:
-    """The number consensus reads from a 32-byte hash: least significant
-    byte first."""
+    """A 32-byte digest as a little-endian integer (as proof of work and the
+    node's id ordering compare hashes)."""
     return int.from_bytes(digest[:32], "little")
 
 
 def id_order(h) -> int:
     """Sort key for the order the node keeps ids in: each id read as a
-    number, least significant byte first. Takes an id as hex, as bytes or
-    as the framework's integer."""
+    number, least significant byte first. Takes an id as reversed hex, as
+    raw digest bytes or as the framework's integer."""
     if isinstance(h, str):
-        h = bytes.fromhex(h)
-    elif isinstance(h, int):
-        h = h.to_bytes(32, "big")
-    return hash_as_number(h)
+        return int(h, 16)
+    if isinstance(h, bytes):
+        return hash_as_number(h)
+    return h
 
 
 def uint256_from_compact(c):
@@ -666,7 +661,7 @@ class CTransaction:
     def txid_hex(self) -> str:
         """Return txid as hex string."""
         txid_b, _ = lotus_v2_compute_tx_identities(self)
-        return txid_b.hex()
+        return txid_b[::-1].hex()
 
     @property
     def txid_int(self) -> int:
@@ -678,7 +673,7 @@ class CTransaction:
     def txhash_hex(self) -> str:
         """Return txhash as hex string."""
         _, txhash_b = lotus_v2_compute_tx_identities(self)
-        return txhash_b.hex()
+        return txhash_b[::-1].hex()
 
     @property
     def txhash_int(self) -> int:
@@ -1328,11 +1323,11 @@ class CBlockHeader:
     @property
     def hash_hex(self) -> str:
         """Return block header hash as hex string."""
-        return self._hash_bytes().hex()
+        return self._hash_bytes()[::-1].hex()
 
     def hash_hex_for_chain(self, chain_id: bytes) -> str:
         """Return the header hash as hex on the network with this chain id."""
-        return self._hash_bytes(chain_id).hex()
+        return self._hash_bytes(chain_id)[::-1].hex()
 
     @property
     def hash_int(self) -> int:
@@ -1343,7 +1338,7 @@ class CBlockHeader:
     def pow_int(self) -> int:
         """The header hash as the number proof of work compares with the
         target."""
-        return hash_as_number(self._hash_bytes())
+        return self.hash_int
 
     @property
     def sha256(self) -> int:
@@ -1424,7 +1419,7 @@ class CBlock(CBlockHeader):
 
     def is_valid(self):
         target = uint256_from_compact(self.nBits)
-        if self.pow_int > target:
+        if self.hash_int > target:
             return False
         for tx in self.vtx:
             if not tx.is_valid():
@@ -1443,7 +1438,7 @@ class CBlock(CBlockHeader):
         if self.nSize == getattr(self, "_auto_size", 0):
             self.update_size()
         target = uint256_from_compact(self.nBits)
-        while self.pow_int > target:
+        while self.hash_int > target:
             self.nNonce += 1
 
     def __repr__(self):
@@ -1528,8 +1523,7 @@ class P2PHeaderAndShortIDs:
 def calculate_shortid(k0, k1, tx_hash):
     """Calculate the BIP 152-compact blocks shortid for a given
     transaction hash"""
-    # SipHash reads the hash's bytes as little-endian words.
-    expected_shortid = siphash256(k0, k1, hash_as_number(ser_uint256(tx_hash)))
+    expected_shortid = siphash256(k0, k1, tx_hash)
     expected_shortid &= 0x0000FFFFFFFFFFFF
     return expected_shortid
 
@@ -3473,11 +3467,11 @@ class TestFrameworkMessages(unittest.TestCase):
     def test_native_batch_blake3_identifier_and_wire_round_trip(self):
         batch = msg_avabatch(
             prev_block_hash=int(
-                "201f1e1d1c1b1a191817161514131211100f0e0d0c0b0a090807060504030201", 16
+                "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20", 16
             ),
             epoch_seq=42,
             parent_batch_id=int("11" * 32, 16),
-            subtree_a_root=int("efbeadde" * 8, 16),
+            subtree_a_root=int("deadbeef" * 8, 16),
             utxo_root=int("aa" * 32, 16),
             tx_count=128,
             short_ids_hash=int("bb" * 32, 16),
@@ -3486,7 +3480,7 @@ class TestFrameworkMessages(unittest.TestCase):
         self.assertEqual(len(batch.serialize()), 168)
         self.assertEqual(
             f"{batch.batch_id():064x}",
-            "d3cc9c2ae4131a49a6aff1aafbd98f4fa0620a09c751196ac3888d4b260c833c",
+            "3c830c264b8d88c36a1951c7090a62a04f8fd9fbaaf1afa6491a13e42a9cccd3",
         )
         restored = msg_avabatch()
         restored.deserialize(BytesIO(batch.serialize()))
@@ -3518,7 +3512,7 @@ class TestFrameworkMessages(unittest.TestCase):
 
         self.assertEqual(
             uint256_hex(avaproof.proofid),
-            "6ddbe74aaa74e933ac84145b035316db1b4828071c07309679b0008aeb345f45",
+            "455f34eb8a00b0799630071c0728481bdb1653035b1484ac33e974aa4ae7db6d",
         )
         self.assertEqual(avaproof.sequence, 6296457553413371353)
         self.assertEqual(avaproof.expiration, -4129334692075929194)
@@ -3553,7 +3547,7 @@ class TestFrameworkMessages(unittest.TestCase):
         )
         self.assertEqual(
             f"{avaproof.stakes[0].stake.utxo.txid:x}",
-            "69a79ff23e1d58c64afad42ad81cffe53967e16beb692fc5776bb442c79c5d91",
+            "915d9cc742b46b77c52f69eb6be16739e5ff1cd82ad4fa4ac6581d3ef29fa769",
         )
         self.assertEqual(avaproof.stakes[0].stake.utxo.n, 567214302)
         self.assertEqual(avaproof.stakes[0].stake.amount, 444638638000000)
