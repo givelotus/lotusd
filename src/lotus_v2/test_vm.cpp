@@ -69,7 +69,7 @@ void FramingAndSuccess() {
 void Ext2Framing() {
     for (const auto &success :
          {"ff00", "ff4c", "ffff", "ff4e", "4eff00", "0061ff0064", "66ff4c",
-          "fe ff", "ff004cfd"}) {
+          "87 ff", "ff004cfd"}) {
         std::string hex(success);
         hex.erase(std::remove(hex.begin(), hex.end(), ' '), hex.end());
         Expect(hex, VmStatus::AutomaticSuccess);
@@ -99,22 +99,22 @@ void Ext2Framing() {
     CHECK(VmExt2(0x12) == 0xff12 && IsVmExt2(VmExt2(0)) && !IsVmExt2(0xff));
 }
 // The P03 registry (docs/lotus/tools/opcodes.json) leaves exactly these
-// 11 single-byte OP_SUCCESS_N; check_opcode_coverage.py checks the registry
+// 9 single-byte OP_SUCCESS_N; check_opcode_coverage.py checks the registry
 // itself against vm_test/opcode_coverage.json. 0x6d is COND_BREAK, not one
 // of them.
 const std::vector<uint8_t> REGISTRY_SUCCESS_BYTES{
     0x5e, 0x5f, 0x67, 0x68, 0x6e, 0x6f, 0x82, 0x84,
-    0x87, 0xfd, 0xfe};
+    0x87};
 void RegistryAllocation() {
-    CHECK(REGISTRY_SUCCESS_BYTES.size() == 11);
+    CHECK(REGISTRY_SUCCESS_BYTES.size() == 9);
     // Relay policy: the scan reports a reserved byte wherever an instruction
     // starts, skipped arms included, and never inside a push payload.
     for (uint8_t b : REGISTRY_SUCCESS_BYTES)
         CHECK(VmScriptRevealsReservedOpcode(VmBytes{0x4e, b}));
     CHECK(!VmScriptRevealsReservedOpcode(Hex("4e")));
     CHECK(!VmScriptRevealsReservedOpcode(Hex("01fe 79 4e")));     // payload
-    CHECK(VmScriptRevealsReservedOpcode(Hex("00 61 fe 64 4e")));  // skipped arm
-    CHECK(VmScriptRevealsReservedOpcode(Hex("4e 66 fe")));        // after RETURN
+    CHECK(VmScriptRevealsReservedOpcode(Hex("00 61 87 64 4e")));  // skipped arm
+    CHECK(VmScriptRevealsReservedOpcode(Hex("4e 66 87")));        // after RETURN
     CHECK(VmScriptRevealsReservedOpcode(Hex("ff00")));            // unassigned pair
     CHECK(VmScriptRevealsReservedOpcode(Hex("ff ff")));
     CHECK(!VmScriptRevealsReservedOpcode(Hex("ff")));             // truncated: consensus
@@ -142,7 +142,7 @@ void RegistryAllocation() {
         CHECK(result.status == VmStatus::Invalid &&
               result.error == "EMITLOG is invalid on-chain");
     }
-    Expect("fe6c", VmStatus::AutomaticSuccess); // success scanned first
+    Expect("876c", VmStatus::AutomaticSuccess); // success scanned first
     Expect("ff006c", VmStatus::AutomaticSuccess);
     Expect("016c794e", VmStatus::Success);     // push payload is data
     // Newly registered bytes are assigned: never success. Without an
@@ -3404,6 +3404,232 @@ void MlDsaProfiles() {
     CHECK(unknown.status == VmStatus::Invalid &&
           unknown.error == "CHECKDATASIG algorithm");
 }
+// CHECKDATAMULTISIG (fd) and CHECKDATAMULTISIGVERIFY (fe): bitfield
+// sig_1..sig_m message key_1..key_n N(m) N(n) N(algorithm). CHECKMULTISIG's
+// counts and bitfield over one CHECKDATASIG profile; an unselected key is
+// only checked for the profile's key size, a selected one through
+// CHECKDATASIG's key check; a signature that does not verify is false. Only
+// the VERIFY form defers, as CHECKDATASIGVERIFY does. The shared vectors
+// (differential_data_multisig.py) cover every profile with distinct keys.
+void DataMultisig() {
+    const VmProfile launch{10000, 65535, 8192, 1000, 1000, 65536, 64, 1000000};
+    std::array<uint8_t, 32> secret{};
+    secret[31] = 3; // x-only key f9308a01...
+    std::array<uint8_t, 32> secret5{};
+    secret5[31] = 5; // x-only key 2f8bde4d...
+    lotus::v2::Hash digest{};
+    digest.fill(0x5c);
+    const VmBytes message(digest.begin(), digest.end());
+    std::vector<uint8_t> bip340, bip340_5;
+    std::string error;
+    CHECK(SignBip340Message(secret, digest, 0, {}, bip340, error));
+    CHECK(SignBip340Message(secret5, digest, 0, {}, bip340_5, error));
+    const VmBytes key3 = Hex(
+        "f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9");
+    const VmBytes key5 = Hex(
+        "2f8bde4d1a07209355b4a7250a5c5128e88b84bddc619ab7cba8d569b240efe4");
+    // args: bitfield, signatures, message, keys, then N(m) N(n) N(alg).
+    auto args = [](VmBytes field, std::vector<VmBytes> sigs, VmBytes msg,
+                   std::vector<VmBytes> keys, uint8_t m, uint8_t n,
+                   uint8_t alg) {
+        std::vector<VmBytes> out{std::move(field)};
+        for (auto &sig : sigs) out.push_back(std::move(sig));
+        out.push_back(std::move(msg));
+        for (auto &key : keys) out.push_back(std::move(key));
+        out.push_back(Number(m));
+        out.push_back(Number(n));
+        out.push_back(Number(alg));
+        return out;
+    };
+    auto run = [&](const char *script, const std::vector<VmBytes> &a,
+                   BatchSigCollector *batch = nullptr) {
+        return EvaluateVm(Hex(script), a, launch, 0, 0, batch);
+    };
+    auto fails = [&](const char *script, const std::vector<VmBytes> &a,
+                     const std::string &why) {
+        const auto result = run(script, a);
+        if (!(result.status == VmStatus::Invalid && result.error == why))
+            throw std::runtime_error(std::string(script) + ": " + result.error +
+                                     " (expected " + why + ")");
+    };
+    // 2-of-3 BIP340, keys 1 and 3; the middle key is not a point, which
+    // only the size check sees.
+    const VmBytes off_curve = Hex(
+        "eefdea4cdb677750a420fee807eacf21eb9898ae79b9768766e4faa04a2d4a34");
+    const auto two_of_three =
+        args(VmBytes{0x05}, {bip340, bip340_5}, message,
+             {key3, off_curve, key5}, 2, 3, 0);
+    CHECK(run("fd", two_of_three).status == VmStatus::Success);
+    CHECK(run("fe4e", two_of_three).status == VmStatus::Success);
+    // Swapped signatures, a signature of the wrong size, the empty one:
+    // false in the plain form, a failure in the VERIFY form.
+    for (const auto &bad : std::vector<std::vector<VmBytes>>{
+             {bip340_5, bip340}, {bip340, VmBytes{}},
+             {bip340, VmBytes(65, 1)}}) {
+        const auto a = args(VmBytes{0x05}, bad, message,
+                            {key3, off_curve, key5}, 2, 3, 0);
+        CHECK(run("fd9c", a).status == VmStatus::Success);
+        fails("fe4e", a, "CHECKDATAMULTISIGVERIFY false");
+    }
+    // Duplicate keys: the same key and signature twice.
+    CHECK(run("fd", args(VmBytes{0x03}, {bip340, bip340}, message,
+                         {key3, key3}, 2, 2, 0))
+              .status == VmStatus::Success);
+    // The malformed key selected: a script error, also after a failure.
+    fails("fd", args(VmBytes{0x03}, {bip340, bip340}, message,
+                     {key3, off_curve, key5}, 2, 3, 0),
+          "CHECKDATASIG x-only key encoding");
+    fails("fd", args(VmBytes{0x03}, {VmBytes{}, bip340}, message,
+                     {key3, off_curve, key5}, 2, 3, 0),
+          "CHECKDATASIG x-only key encoding");
+    // Operand errors, in both forms.
+    for (const char *script : {"fd", "fe"}) {
+        fails(script, args(VmBytes{0x00}, {}, message, {key3}, 0, 1, 0),
+              "CHECKDATAMULTISIG counts");
+        fails(script, args(VmBytes{0x01}, {bip340, bip340}, message, {key3}, 2,
+                           1, 0),
+              "CHECKDATAMULTISIG counts");
+        fails(script, args(VmBytes{0x01}, {bip340}, message, {key3}, 1, 65, 0),
+              "CHECKDATAMULTISIG counts");
+        fails(script, args(VmBytes{0x01}, {bip340}, message, {key3}, 1, 1, 6),
+              "CHECKDATAMULTISIG algorithm");
+        fails(script, args(VmBytes{0x01}, {bip340}, VmBytes(31, 0x5c), {key3},
+                           1, 1, 0),
+              "CHECKDATAMULTISIG message width");
+        // An unselected key of the wrong size; a P-256 key under BIP340.
+        fails(script, args(VmBytes{0x01}, {bip340}, message,
+                           {key3, VmBytes(33, 2)}, 1, 2, 0),
+              "CHECKDATAMULTISIG key width");
+        fails(script, args(VmBytes{0x01, 0x00}, {bip340}, message,
+                           {key3, key5}, 1, 2, 0),
+              "CHECKDATAMULTISIG bitfield width");
+        fails(script, args(VmBytes{}, {bip340}, message, {key3}, 1, 1, 0),
+              "CHECKDATAMULTISIG bitfield width");
+        fails(script, args(VmBytes{0x05}, {bip340, bip340}, message,
+                           {key3, key5}, 2, 2, 0),
+              "CHECKDATAMULTISIG bitfield range");
+        fails(script, args(VmBytes{0x01}, {bip340, bip340}, message,
+                           {key3, key5}, 2, 2, 0),
+              "CHECKDATAMULTISIG bitfield count");
+        fails(script, args(VmBytes{0x03}, {bip340}, message, {key3, key5}, 1,
+                           2, 0),
+              "CHECKDATAMULTISIG bitfield count");
+        // Too few operands for the counts.
+        fails(script, {Number(1), Number(2), Number(0)}, "stack underflow");
+    }
+    // One fixed valid signature per profile, selected among keys of the
+    // right size (each a junk key for its profile, never selected).
+    const auto &ed = ED25519_BATCH_VECTORS[0];
+    struct Fixed {
+        uint8_t algorithm;
+        VmBytes signature, message, key;
+    };
+    SetMlDsaRandomSource(MlDsaTestRandom);
+    std::vector<uint8_t> pk44, sk44;
+    MlDsaKeypair(MlDsaParams::MlDsa44, pk44, sk44);
+    const VmBytes mldsa = MlDsaSign(MlDsaParams::MlDsa44, sk44, message, {});
+    std::vector<uint8_t> pk65, sk65;
+    MlDsaKeypair(MlDsaParams::MlDsa65, pk65, sk65);
+    const VmBytes mldsa65 = MlDsaSign(MlDsaParams::MlDsa65, sk65, message, {});
+    const std::vector<Fixed> fixed{
+        {0, bip340, message, key3},
+        {1,
+         Hex("f1abb023518351cd71d881567b1ea663ed3efcf6c5132b354f28d3b0b7d38367"
+             "019f4113742a2b14bd25926b49c649155f267e60d3814b4c0cc84250e46f0083"),
+         Hex("9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"),
+         Hex("0360fed4ba255a9d31c961eb74c6356d68c049b8923b61fa6ce669622e60f29fb6")},
+        {2, Hex(ed.signature), Hex(ed.message), Hex(ed.key)},
+        {3,
+         Hex("5610d8e794eff759418a2b35ced2142befa58012425a89cecf8cc96426ac88c9"
+             "57a8e69a7d78ddadbeb207f9668815832b98657bed41d621453fc95502c3dd86"),
+         Hex("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"),
+         Hex("025cbdf0646e5db4eaa398f365f2ea7a0e3d419b7e0330e39ce92bddedcac4f9bc")},
+        {4, mldsa, message, VmBytes(pk44.begin(), pk44.end())},
+        {5, mldsa65, message, VmBytes(pk65.begin(), pk65.end())},
+    };
+    const std::array<size_t, 6> key_bytes{32, 33, 32, 33, 1312, 1952};
+    for (const auto &f : fixed) {
+        CHECK(f.key.size() == key_bytes[f.algorithm]);
+        const VmBytes junk(key_bytes[f.algorithm], 0x07);
+        // 1-of-3, the middle key selected; then 2-of-2 with it twice.
+        const auto one = args(VmBytes{0x02}, {f.signature}, f.message,
+                              {junk, f.key, junk}, 1, 3, f.algorithm);
+        CHECK(run("fd", one).status == VmStatus::Success);
+        CHECK(run("fe4e", one).status == VmStatus::Success);
+        CHECK(run("fd", args(VmBytes{0x03}, {f.signature, f.signature},
+                             f.message, {f.key, f.key}, 2, 2, f.algorithm))
+                  .status == VmStatus::Success);
+        // Another message: false, or a VERIFY failure.
+        auto other = f.message;
+        other[0] ^= 1;
+        const auto wrong = args(VmBytes{0x02}, {f.signature}, other,
+                                {junk, f.key, junk}, 1, 3, f.algorithm);
+        CHECK(run("fd9c", wrong).status == VmStatus::Success);
+        fails("fe4e", wrong, "CHECKDATAMULTISIGVERIFY false");
+        // The signature of another profile's size is false.
+        const VmBytes resized(f.algorithm == 4 ? 3309 : 2420, 1);
+        CHECK(run("fd9c", args(VmBytes{0x02}, {resized}, f.message,
+                               {junk, f.key, junk}, 1, 3, f.algorithm))
+                  .status == VmStatus::Success);
+        // Deferral: the VERIFY form leaves profiles 0 to 3 to the collector
+        // and checks ML-DSA inline; the plain form never defers.
+        BatchSigCollector batch;
+        CHECK(run("fe4e", one, &batch).status == VmStatus::Success);
+        CHECK(batch.Empty() == (f.algorithm >= 4));
+        if (f.algorithm < 4) CHECK(batch.VerifyAll(1));
+        BatchSigCollector deferred_wrong;
+        if (f.algorithm < 4) {
+            CHECK(run("fe4e", wrong, &deferred_wrong).status ==
+                  VmStatus::Success);
+            CHECK(!deferred_wrong.VerifyAll(1));
+        } else {
+            CHECK(run("fe4e", wrong, &deferred_wrong).status ==
+                      VmStatus::Invalid &&
+                  deferred_wrong.Empty());
+        }
+        BatchSigCollector unused;
+        CHECK(run("fd", one, &unused).status == VmStatus::Success &&
+              unused.Empty());
+    }
+    // Static and executed charges on the approved schedule: CHECKDATASIG's
+    // price for the algorithm times m when `<m> <n> <alg>` are constants
+    // pushed just before; 64 signatures when m is not; the dearest profile
+    // when the algorithm is not.
+    const VmCostProfile approved = ApprovedVmCostProfile(10'000'000);
+    const std::array<VmCostUnits, 6> plain{210, 720, 49'400, 210, 650, 1'150};
+    const std::array<VmCostUnits, 6> verify{210, 720, 41'000, 210, 650, 1'150};
+    for (uint8_t alg = 0; alg <= 5; ++alg)
+        for (const uint8_t op : {uint8_t(0xfd), uint8_t(0xfe)}) {
+            // <bitfield> args: sig_1 sig_2 message key key; script pushes
+            // 2 2 <alg> op, then DROP ONE (a plain result) or nothing.
+            VmBytes script{0x4f, 0x4f, uint8_t(alg ? 0x4d + alg : 0x00), op};
+            const auto charged = EvaluateVmCharged(
+                script, {VmBytes{0x03}, VmBytes{}, VmBytes{}, message,
+                         VmBytes(key_bytes[alg], 0x07),
+                         VmBytes(key_bytes[alg], 0x07)},
+                launch, approved);
+            const VmCostUnits price = (op == 0xfd ? plain : verify)[alg];
+            // 4 script bytes and three constants at 2 each.
+            CHECK(charged.accounting_cost == 4 + 6 + 2 * price);
+        }
+    // m computed: 2 = 1 ADD1 (3 units), then 64 signatures of P-256.
+    const auto computed = EvaluateVmCharged(
+        Hex("4e 98 50 4e fd"),
+        {VmBytes{0x05}, VmBytes{}, VmBytes{}, message, VmBytes(33, 7),
+         VmBytes(33, 7), VmBytes(33, 7)},
+        launch, approved);
+    CHECK(computed.accounting_cost == 5 + 2 + 3 + 2 + 2 + 64 * 720);
+    // The algorithm computed: 64 of the dearest, over the node's cap.
+    const auto dearest = EvaluateVmCharged(
+        Hex("4f 50 00 98 fd"),
+        {VmBytes{0x05}, VmBytes{}, VmBytes{}, message, VmBytes(33, 7),
+         VmBytes(33, 7), VmBytes(33, 7)},
+        launch, approved);
+    CHECK(dearest.accounting_cost == 5 + 2 + 2 + 2 + 3 + 64 * 49'400);
+    CHECK(EvaluateVmCharged(Hex("4f 50 00 98 fd"), {}, launch,
+                            ApprovedVmCostProfile(1'000'000))
+              .invocation.status == VmStatus::Invalid);
+}
 void P256KeyOffTheCurve() {
     const auto off_curve = Hex(
         "020000000000000000000000000000000000000000000000000000000000000001");
@@ -4605,6 +4831,7 @@ int main() {
     Ed25519BatchEquivalence();
     DeferredDataSignaturesEveryProfile();
     MlDsaProfiles();
+    DataMultisig();
 #ifdef LOTUS_V2_VM_TEST_INSTRUMENTATION
     TypedCryptoFailures();
     SizeBoundsHoldAtEveryStep();
