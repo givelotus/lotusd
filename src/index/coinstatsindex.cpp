@@ -210,12 +210,12 @@ bool CoinStatsIndex::WriteBlock(const CBlock &block,
         bool is_bip30_block{
             (pindex->nHeight == 91722 &&
              pindex->GetBlockHash() ==
-                 BlockHash{uint256S("0x8ed04d57f2f3cdc6a6e55569dc1654e1f219847f"
-                                    "66e726dca271020000000000")}) ||
+                 BlockHash{uint256S("0x00000000000271a2dc26e7667f8419f2e15416dc"
+                                    "6955e5a6c6cdf3f2574dd08e")}) ||
             (pindex->nHeight == 91812 &&
              pindex->GetBlockHash() ==
-                 BlockHash{uint256S("0x2f6f30f9d683deb85d9314ef5dcf36af66d9e3ce"
-                                    "1a2b79d4aef00a0000000000")})};
+                 BlockHash{uint256S("0x00000000000af0aed4792b1acee3d966af36cf5d"
+                                    "ef14935db8de83d6f9306f2f")})};
 
         // Add the new utxos created from the block
         for (size_t i = 0; i < block.vtx.size(); ++i) {

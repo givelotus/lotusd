@@ -68,7 +68,8 @@ std::string HexStr(const Hash &hash) {
     static constexpr char DIGITS[] = "0123456789abcdef";
     std::string out;
     out.reserve(2 * hash.size());
-    for (const uint8_t byte : hash) {
+    for (size_t i = hash.size(); i-- > 0;) {
+        const uint8_t byte = hash[i];
         out.push_back(DIGITS[byte >> 4]);
         out.push_back(DIGITS[byte & 15]);
     }
