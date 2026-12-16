@@ -686,9 +686,14 @@ void MiningPoolManager::UpdateVarDiffLocked(PoolWorker &worker, int64_t now_ms,
     }
 
     if (avg_ms < (target_ms * 4) / 5) {
-        // Shares arriving faster than target spacing -> tighten target (higher diff)
+        // Shares arriving faster than target spacing -> tighten target (higher diff).
+        // On real networks, allow up to 4x tightening per share on rapid bursts
+        // so fast GPUs converge in a few shares rather than tripping HTTP rate
+        // limits. Keep the gentler 85% floor on regtest so 0ms test bursts stay
+        // fast to mine.
+        const int64_t min_factor = params.fPowNoRetargeting ? 85 : 25;
         const int64_t factor_num =
-            std::clamp<int64_t>((avg_ms * 100) / target_ms, 85, 95);
+            std::clamp<int64_t>((avg_ms * 100) / target_ms, min_factor, 95);
         bn_target = (bn_target / 100) * static_cast<uint32_t>(factor_num);
         if (bn_target < bn_min_target) {
             bn_target = bn_min_target;
