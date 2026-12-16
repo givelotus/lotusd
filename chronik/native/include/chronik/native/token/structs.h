@@ -51,11 +51,7 @@ inline constexpr uint8_t STANDARD_TOKEN_TYPE = 0;
 inline constexpr size_t MAX_TX_INPUTS = 32767;
 } // namespace alp_consts
 
-/**
- * Token ID: the txid of the GENESIS tx, in digest order. ToBeBytes and
- * FromBeBytes give the reversed bytes an SLP message carries; that is the
- * SLP payload format and is not used to display an id.
- */
+/** Token ID: the txid of the GENESIS tx (internal digest byte order). */
 struct TokenId {
     TxId txid;
 
@@ -63,7 +59,7 @@ struct TokenId {
         return TokenId{Hash32::FromReversed(be)};
     }
     std::array<uint8_t, 32> ToBeBytes() const { return txid.Reversed(); }
-    /** Hex of the id's bytes in digest order, as every id is written. */
+    /** Hex in byte-reversed (display) order, like RPC and Rust's Display. */
     std::string ToString() const;
     auto operator<=>(const TokenId &) const = default;
     bool operator==(const TokenId &) const = default;

@@ -153,14 +153,15 @@ HttpResponse Response(int status, const google::protobuf::Message &msg,
     return WireResponse(status, std::move(bytes), format);
 }
 
-/** Lowercase-only 64-digit hash. */
+/** Lowercase-only 64-digit byte-reversed hash from a URL path. */
 Hash32 ParseHash(std::string_view s) {
     if (s.size() != 64 || !IsLowerHex(s)) {
         throw Invalid();
     }
     Hash32 h;
     for (size_t i = 0; i < 32; ++i) {
-        h.b[i] = uint8_t(HexDigit(s[2 * i]) * 16 + HexDigit(s[2 * i + 1]));
+        h.b[31 - i] =
+            uint8_t(HexDigit(s[2 * i]) * 16 + HexDigit(s[2 * i + 1]));
     }
     return h;
 }
