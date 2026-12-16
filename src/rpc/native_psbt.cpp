@@ -149,6 +149,11 @@ namespace {
         return result;
     }
 
+    std::string ReversedHashHex(const Hash32 &hash) {
+        PsbtBytes rev(hash.rbegin(), hash.rend());
+        return HexStr(rev);
+    }
+
     UniValue NativeTransactionJSON(const Transaction &tx) {
         UniValue result(UniValue::VOBJ), inputs(UniValue::VARR),
             outputs(UniValue::VARR);
@@ -156,8 +161,7 @@ namespace {
         result.pushKV("lock", std::to_string(tx.lock));
         for (const auto &input : tx.inputs) {
             UniValue item(UniValue::VOBJ), witnesses(UniValue::VARR);
-            // A hash is written as its bytes in digest order.
-            item.pushKV("txid", HexStr(input.prev_txid));
+            item.pushKV("txid", ReversedHashHex(input.prev_txid));
             item.pushKV("vout", input.prev_index);
             item.pushKV("sequence", input.sequence);
             item.pushKV("path_index", input.path_index);
@@ -165,7 +169,7 @@ namespace {
                 UniValue branch(UniValue::VOBJ), siblings(UniValue::VARR);
                 branch.pushKV("script", HexStr(witness.script));
                 for (const auto &hash : witness.siblings)
-                    siblings.push_back(HexStr(hash));
+                    siblings.push_back(ReversedHashHex(hash));
                 branch.pushKV("siblings", std::move(siblings));
                 witnesses.push_back(std::move(branch));
             }
@@ -180,11 +184,11 @@ namespace {
             item.pushKV("value_atoms", std::to_string(output.value));
             item.pushKV("flags", output.flags);
             if (output.HasToken())
-                item.pushKV("token_id", HexStr(output.token_id));
+                item.pushKV("token_id", ReversedHashHex(output.token_id));
             if (output.HasState())
-                item.pushKV("state_root", HexStr(output.state_root));
+                item.pushKV("state_root", ReversedHashHex(output.state_root));
             for (const auto &branch : output.branches)
-                branches.push_back(HexStr(branch));
+                branches.push_back(ReversedHashHex(branch));
             for (const auto &path : output.paths) {
                 UniValue indices(UniValue::VARR);
                 for (uint8_t index : path)
@@ -378,8 +382,8 @@ UniValue DecodeNativePsbtRPC(const JSONRPCRequest &request) {
     if (!ComputeIdentities(data.tx_template, DefaultTxProfile, data.chain_id,
                            identities, error))
         DecodeError(error);
-    tx.pushKV("txid", HexStr(identities.txid));
-    tx.pushKV("hash", HexStr(identities.txhash));
+    tx.pushKV("txid", ReversedHashHex(identities.txid));
+    tx.pushKV("hash", ReversedHashHex(identities.txhash));
     tx.pushKV("hex", HexStr(psbt.global.at(NativePsbtKey(2))));
     result.pushKV("tx", std::move(tx));
     result.pushKV("psbt_version", NATIVE_PSBT_VERSION);
