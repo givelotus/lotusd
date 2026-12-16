@@ -215,7 +215,8 @@ static RPCHelpMan getrawtransaction() {
             const CBlockIndex *blockindex = nullptr;
 
             const CChainParams &params = config.GetChainParams();
-            if (txid == params.GenesisBlock().hashMerkleRoot) {
+            const CBlock &genesis = params.GenesisBlock();
+            if (!genesis.vtx.empty() && txid == genesis.vtx[0]->GetId()) {
                 // Special exception for the genesis block coinbase transaction
                 throw JSONRPCError(
                     RPC_INVALID_ADDRESS_OR_KEY,
