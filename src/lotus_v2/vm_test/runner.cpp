@@ -155,8 +155,11 @@ int main(int argc, char **argv) {
     if (argc < 4) return 2;
     try {
         const std::string mode = argv[1];
+        // --charge-approved-wide: the approved schedule with the node's
+        // element and script limits, for ML-DSA keys and signatures.
+        const bool wide = mode == "--charge-approved-wide";
         const bool approved = mode == "--charge-approved" ||
-                              mode == "--charge-approved-fields";
+                              mode == "--charge-approved-fields" || wide;
         const bool charged = mode == "--charge" || mode == "--charge-fields" ||
                              mode == "--charge-bigint" || approved;
         const bool fields = mode == "--charge-fields" ||
@@ -165,7 +168,8 @@ int main(int argc, char **argv) {
         const int offset = (charged || bigint) ? 1 : 0;
         if (argc < 4 + offset) return 2;
         const VmProfile profile =
-            bigint ? VmProfile{8192, 16, 2048, 32, 16, 16384, 8, 10000000}
+            wide     ? VmProfile{10000, 64, 8192, 1000, 1000, 65536, 64, 10000000}
+            : bigint ? VmProfile{8192, 16, 2048, 32, 16, 16384, 8, 10000000}
                    : VmProfile{512, 8,     fields ? 1024u : 128u,
                                16,  8,     fields ? 2048u : 256u,
                                8,   100000};

@@ -169,38 +169,23 @@ add_custom_target(check-lotus-v2-incremental-utxo
     DEPENDS test_lotus_v2_incremental_utxo
 )
 
-# Complete development validation boundary, available to the daemon integration.
-# Linking/building this target alone does not enable a chain or network profile.
-find_package(OpenSSL REQUIRED COMPONENTS Crypto)
-
-
 # ML-DSA (FIPS 204), the pinned pq-crystals reference code (vendor/mldsa,
 # README.lotus there). Each parameter set is the same sources compiled with
 # its DILITHIUM_MODE, which puts every symbol in that mode's namespace; the
 # SHAKE code is shared. randombytes() is renamed to the node's hook in
-# mldsa.cpp: verification never calls it.
-set(_lotus_mldsa_ref "${CMAKE_CURRENT_SOURCE_DIR}/vendor/mldsa/ref")
-set(_lotus_mldsa_mode_sources
-    ${_lotus_mldsa_ref}/sign.c ${_lotus_mldsa_ref}/packing.c
-    ${_lotus_mldsa_ref}/polyvec.c ${_lotus_mldsa_ref}/poly.c
-    ${_lotus_mldsa_ref}/ntt.c ${_lotus_mldsa_ref}/reduce.c
-    ${_lotus_mldsa_ref}/rounding.c ${_lotus_mldsa_ref}/symmetric-shake.c)
-add_library(lotus_v2_mldsa STATIC mldsa.cpp ${_lotus_mldsa_ref}/fips202.c)
-foreach(_lotus_mldsa_mode 2 3)
-    add_library(lotus_v2_mldsa${_lotus_mldsa_mode} OBJECT ${_lotus_mldsa_mode_sources})
-    target_compile_definitions(lotus_v2_mldsa${_lotus_mldsa_mode} PRIVATE
-        DILITHIUM_MODE=${_lotus_mldsa_mode} randombytes=lotus_mldsa_randombytes)
-    set_target_properties(lotus_v2_mldsa${_lotus_mldsa_mode} PROPERTIES
-        POSITION_INDEPENDENT_CODE ON)
-    target_sources(lotus_v2_mldsa PRIVATE
-        $<TARGET_OBJECTS:lotus_v2_mldsa${_lotus_mldsa_mode}>)
-endforeach()
-target_compile_definitions(lotus_v2_mldsa PRIVATE randombytes=lotus_mldsa_randombytes)
+# mldsa.cpp: verification never calls it. The rest is in mldsa.cmake.
+include("${CMAKE_CURRENT_SOURCE_DIR}/mldsa.cmake")
+lotus_add_mldsa(lotus_mldsa)
 
-add_executable(test_lotus_v2_mldsa test_mldsa.cpp)
-target_link_libraries(test_lotus_v2_mldsa PRIVATE lotus_v2_mldsa univalue)
-add_test(NAME lotus_v2_mldsa
-    COMMAND test_lotus_v2_mldsa ${CMAKE_CURRENT_SOURCE_DIR}/mldsa_test)
+add_executable(test_lotus_mldsa test_mldsa.cpp)
+target_link_libraries(test_lotus_mldsa PRIVATE lotus_mldsa univalue)
+add_test(NAME mldsa
+    COMMAND test_lotus_mldsa ${CMAKE_CURRENT_SOURCE_DIR}/mldsa_test)
+
+# Complete development validation boundary, available to the daemon integration.
+# Linking/building this target alone does not enable a chain or network profile.
+find_package(OpenSSL REQUIRED COMPONENTS Crypto)
+
 
 add_library(lotus_v2_validation STATIC
     transaction.cpp signing.cpp vm.cpp vm_simulation.cpp field_size.cpp
@@ -211,7 +196,7 @@ add_library(lotus_v2_validation STATIC
 target_include_directories(lotus_v2_validation PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}" .. ../leveldb)
 target_link_libraries(lotus_v2_validation PUBLIC
-    lotus_v2_sparse_state lotus_v2_incremental_utxo lotus_v2_mdbx Boost::headers secp256k1 leveldb OpenSSL::Crypto crypto lotus_v2_mldsa)
+    lotus_v2_sparse_state lotus_v2_incremental_utxo lotus_v2_mdbx Boost::headers secp256k1 leveldb OpenSSL::Crypto crypto lotus_mldsa)
 
 # Wallet interchange only: no transaction or block consensus changes.
 add_library(lotus_v2_psbt STATIC psbt.cpp psbt_signing.cpp)

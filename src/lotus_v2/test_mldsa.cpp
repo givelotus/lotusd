@@ -5,9 +5,13 @@
 // ML-DSA verification (mldsa.h) against the NIST ACVP sigVer vectors in
 // mldsa_test/acvp_sigver_pure.json, and against signatures made here and
 // then damaged in every way FIPS 204's decoding must refuse.
-// Usage: test_lotus_v2_mldsa <directory holding acvp_sigver_pure.json>
+// Usage: test_lotus_mldsa <directory holding acvp_sigver_pure.json>
 
 #include "mldsa.h"
+
+extern "C" void pqcrystals_dilithium_fips202_ref_shake256(uint8_t *out, size_t outlen,
+                                                        const uint8_t *in,
+                                                        size_t inlen);
 
 #include <univalue.h>
 
@@ -85,6 +89,63 @@ void Acvp(const std::string &dir) {
         valid += expected;
     }
     Check(count == 30 && valid == 6, "ACVP case count");
+}
+
+// Keys and signatures made by the independent Python ML-DSA
+// (mldsa_test/gen_reference_vectors.py) from a seed xi and signing
+// randomness rnd: the C code given the same xi and rnd makes the same key
+// and the same signature, and each verifies.
+std::vector<uint8_t> replay;
+size_t replay_pos = 0;
+void ReplayRandom(uint8_t *out, size_t len) {
+    for (size_t i = 0; i < len; ++i)
+        out[i] = replay_pos < replay.size() ? replay[replay_pos++] : 0;
+}
+std::string Shake32Hex(const std::vector<uint8_t> &data) {
+    uint8_t digest[32];
+    pqcrystals_dilithium_fips202_ref_shake256(digest, 32, data.data(),
+                                              data.size());
+    static const char *digits = "0123456789abcdef";
+    std::string hex;
+    for (uint8_t b : digest) {
+        hex.push_back(digits[b >> 4]);
+        hex.push_back(digits[b & 15]);
+    }
+    return hex;
+}
+void Reference(const std::string &dir) {
+    std::ifstream file(dir + "/reference_sign.json");
+    const std::string text((std::istreambuf_iterator<char>(file)),
+                           std::istreambuf_iterator<char>());
+    UniValue root;
+    Check(root.read(text), "parse reference_sign.json");
+    const UniValue &tests = root["tests"];
+    for (size_t i = 0; i < tests.size(); ++i) {
+        const UniValue &t = tests[i];
+        const std::string name = t["parameterSet"].get_str();
+        const MlDsaParams p =
+            name == "ML-DSA-44" ? MlDsaParams::MlDsa44 : MlDsaParams::MlDsa65;
+        const std::string what = "reference " + name + " case " +
+                                 std::to_string(i);
+        const auto message = FromHex(t["message"].get_str());
+        const auto expected = FromHex(t["signature"].get_str());
+        replay = FromHex(t["xi"].get_str());
+        replay_pos = 0;
+        SetMlDsaRandomSource(ReplayRandom);
+        std::vector<uint8_t> pk, sk;
+        MlDsaKeypair(p, pk, sk);
+        Check(replay_pos == 32, what + " keygen draws xi");
+        Check(Shake32Hex(pk) == t["pk"].get_str(), what + " public key");
+        Check(Shake32Hex(sk) == t["sk"].get_str(), what + " secret key");
+        replay = FromHex(t["rnd"].get_str());
+        replay_pos = 0;
+        const auto sig = MlDsaSign(p, sk, message, {});
+        Check(replay_pos == 32, what + " signing draws rnd");
+        Check(sig == expected, what + " signature");
+        Check(MlDsaVerify(p, pk, message, {}, expected), what + " verifies");
+    }
+    Check(tests.size() == 8, "reference case count");
+    SetMlDsaRandomSource(TestRandom);
 }
 
 void Generated(const Shape &s) {
@@ -214,6 +275,7 @@ int main(int argc, char **argv) {
     }
     SetMlDsaRandomSource(TestRandom);
     Acvp(argv[1]);
+    Reference(argv[1]);
     for (const auto &shape : SHAPES)
         for (int i = 0; i < 8; ++i) Generated(shape);
     if (failures) {
