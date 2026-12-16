@@ -39,7 +39,8 @@ static bool CheckTransactionCommon(const CTransaction &tx,
 
     // The V2 input and output caps apply to every transaction version, so
     // block cost and memory bounds are the same for legacy transactions.
-    if (tx.vin.size() > MAX_V2_TX_INPUTS) {
+    // Read inputs count toward the cap: input_count covers them on the wire.
+    if (tx.vin.size() + tx.vread.size() > MAX_V2_TX_INPUTS) {
         return state.Invalid(TxValidationResult::TX_CONSENSUS,
                              "bad-txns-too-many-inputs");
     }
@@ -127,6 +128,13 @@ static bool CheckRegularTransactionRules(const CTransaction &tx,
     if (!CheckTransactionCommon(tx, state)) {
         // CheckTransactionCommon fill in the state.
         return false;
+    }
+
+    for (const auto &read : tx.vread) {
+        if (read.IsNull()) {
+            return state.Invalid(TxValidationResult::TX_CONSENSUS,
+                                 "bad-txns-prevout-null");
+        }
     }
 
     if (tx.vin.size() <= 8) {

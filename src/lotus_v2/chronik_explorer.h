@@ -17,8 +17,10 @@ struct ChronikWitness {
 // The selector an input has in Chronik's index: 1 spend, 2 coinbase and 3
 // mint as on the wire; 4 and 5 are the spend and the coinbase of a legacy
 // (version 1 or 2) transaction; 6 is an expired spend, which is kind 4 on
-// the wire.
+// the wire; 7 is a read input, which is kind 5 on the wire and consumes
+// nothing.
 inline constexpr uint8_t CHRONIK_EXPIRED_SPEND = 6;
+inline constexpr uint8_t CHRONIK_READ = 7;
 struct ChronikFullInput {
     Hash32 prev_txid{};
     uint32_t prev_index{}, sequence{};
