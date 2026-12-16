@@ -479,6 +479,7 @@ struct CryptoTest : BasicTestingSetup {
     }
 
     void TestSHA3_256(const std::string &input, const std::string &output);
+    void TestKeccak256(const std::string &input, const std::string &output);
 }; // struct CryptoTests
 } // namespace crypto_tests
 
@@ -1413,6 +1414,54 @@ BOOST_AUTO_TEST_CASE(keccak_tests) {
     BOOST_CHECK_EQUAL(
         out.ToString(),
         "5f4a7f2eca7d57740ef9f1a077b4fc67328092ec62620447fe27ad8ed5f7e34f");
+}
+
+void CryptoTest::TestKeccak256(const std::string &input,
+                               const std::string &output) {
+    const auto in_bytes = ParseHex(input);
+    const auto out_bytes = ParseHex(output);
+    Keccak256 hasher;
+    uint8_t out[Keccak256::OUTPUT_SIZE];
+    hasher.Write(in_bytes).Finalize(out);
+    BOOST_CHECK(std::equal(std::begin(out_bytes), std::end(out_bytes), out));
+    hasher.Reset();
+    int s1 = m_rng.randrange(in_bytes.size() + 1);
+    int s2 = m_rng.randrange(in_bytes.size() + 1 - s1);
+    int s3 = in_bytes.size() - s1 - s2;
+    hasher.Write(Span{in_bytes}.first(s1)).Write(Span{in_bytes}.subspan(s1, s2));
+    hasher.Write(Span{in_bytes}.last(s3)).Finalize(out);
+    BOOST_CHECK(std::equal(std::begin(out_bytes), std::end(out_bytes), out));
+}
+
+// Keccak-256 with the original padding, as Ethereum uses it. The empty and
+// "abc" digests are Ethereum's well-known values; the patterned inputs
+// (byte i = 7i + 3 mod 256) sit on each side of the 136-byte rate and reach
+// the 8,192-byte element limit; their digests come from @noble/hashes
+// keccak_256, an independent implementation.
+BOOST_AUTO_TEST_CASE(keccak256_tests) {
+    TestKeccak256("", "c5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470");
+    TestKeccak256("616263", "4e03657aea45a94fc7d47ba826c8d667c0d1e6e33a64a036ec44f58fa12d6c45");
+    const std::pair<size_t, const char *> patterned[] = {
+        {1, "69c322e3248a5dfc29d73c5b0553b0185a35cd5bb6386747517ef7e53b15e287"},
+        {55, "152cc5298108a3ec3a26e0c5aead9c2770c184a6bdf87eb087716b185c8e2238"},
+        {56, "515efa1a7d43f655443dff20ec3f7e75e2af9ec2415ca813d21d0918a0e70fa2"},
+        {135, "00ef96af9cf4b24c7f269d922294444a197d0a33638c2e56634c57e892103a8f"},
+        {136, "742061bcad767ed4c4f5883b1dcb1aad11afdcc140dc469d953759b127b9f9ed"},
+        {137, "e3371f61e770abf254c34239c3b0099ad90594507415bc81dd0a10b9692bbf2a"},
+        {271, "4401c4afbe16ff911bdbf2d38e556e5b861f3fdf0f9d4306b1c46f6ae4f73584"},
+        {272, "ac141fd7b0a0ffcd2e967254d508da3ec616596493c36fa304425647d90e6de5"},
+        {273, "16192ea86793083e47731cb3c970600f04768414d92bc0540e54ce8607a0fce0"},
+        {1000, "80cdc8dd52cbb3dbaea8f383209893fa2bb52efbd5aedbb4b26dcfe307fcdc9b"},
+        {8192, "b499a8ae22745f96b4c9571c01eafe199d6b9196afb038ebaadd71151ccfc5d7"},
+    };
+    for (const auto &[size, digest] : patterned) {
+        std::vector<uint8_t> input(size);
+        for (size_t i = 0; i < size; ++i) input[i] = uint8_t(i * 7 + 3);
+        TestKeccak256(HexStr(input), digest);
+    }
+    // SHA3-256 of the empty string differs: the padding byte is the only
+    // difference between the two.
+    TestSHA3_256("", "a7ffc6f8bf1ed76651c14756a061d662f580ff4de43b49fa82d80a4b80f8434a");
 }
 
 BOOST_AUTO_TEST_CASE(sha3_256_tests) {
