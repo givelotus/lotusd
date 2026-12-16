@@ -154,10 +154,12 @@ class CheckMultisigTest(BitcoinTestFramework):
         assert_equal(classes["85"], "assigned")
         assert_equal(classes["86"], "assigned")
         assert_equal(
-            sum(1 for value in classes.values() if value == "success"), 13
+            sum(1 for value in classes.values() if value == "success"), 11
         )
         assert_equal(classes["f7"], "assigned")
         assert_equal(classes["f8"], "assigned")
+        assert_equal(classes["fd"], "assigned")
+        assert_equal(classes["fe"], "assigned")
 
         self.mine(102)
 

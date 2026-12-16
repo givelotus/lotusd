@@ -706,6 +706,133 @@ int main(int argc, char **argv) {
             }
         }
     }
+    if (want("datamultisig")) {
+        // CHECKDATAMULTISIG (fd) and CHECKDATAMULTISIGVERIFY (fe) over every
+        // profile, at m = n = 1 and 16, and ML-DSA also at the largest m = n
+        // whose keys and signatures fit the stack (17 of ML-DSA-44, 12 of
+        // ML-DSA-65). The operands are arguments, every signature valid (the
+        // accepting path does every step). Each row times the script
+        // `<m> <n> <alg> op [DROP] ONE` over its arguments, as a node runs
+        // it; the VERIFY form of profiles 0 to 3 is run into a collector of
+        // its own, which is then checked on one thread (a batch of m, as a
+        // block holding the script alone would check it). The row fails
+        // unless ceil(1.5 x t / t(H_ref)) <= the script's charge, which is
+        // CHECKDATASIG(VERIFY)'s price times m and 13 to 48 units more.
+        SetMlDsaRandomSource(MlDsaTimingRandom);
+        const VmBytes message = Filled(32, 0x33);
+        struct Profile {
+            int algorithm;
+            const char *name;
+            VmBytes key, signature;
+            uint64_t plain, verify;
+            bool ok = false;
+        };
+        std::vector<Profile> profiles{
+            {0, "BIP340", {}, {}, 210, 210},
+            {1, "P-256", {}, {}, 720, 720},
+            {2, "Ed25519", {}, {}, 49'400, 41'000},
+            {3, "secp256k1 ECDSA", {}, {}, 210, 210},
+            {4, "ML-DSA-44", {}, {}, 650, 650},
+            {5, "ML-DSA-65", {}, {}, 1'150, 1'150}};
+        profiles[0].ok = Secp256k1Sign(message, true, profiles[0].key,
+                                       profiles[0].signature);
+        profiles[1].ok =
+            P256Sign(message, profiles[1].key, profiles[1].signature);
+        profiles[2].ok =
+            Ed25519Sign(message, profiles[2].key, profiles[2].signature);
+        profiles[3].ok = Secp256k1Sign(message, false, profiles[3].key,
+                                       profiles[3].signature);
+        for (const int a : {4, 5}) {
+            const MlDsaParams params =
+                a == 4 ? MlDsaParams::MlDsa44 : MlDsaParams::MlDsa65;
+            std::vector<uint8_t> pk, sk;
+            MlDsaKeypair(params, pk, sk);
+            profiles[a].key.assign(pk.begin(), pk.end());
+            profiles[a].signature = MlDsaSign(params, sk, message, {});
+            profiles[a].ok = true;
+        }
+        const VmCostProfile cost = ApprovedVmCostProfile(NODE_INVOCATION_CAP);
+        for (const Profile &p : profiles) {
+            if (!p.ok) {
+                std::printf("%-52s NOT RUN: no key\n", p.name);
+                ++g_failures;
+                continue;
+            }
+            // 16 ML-DSA-65 keys and signatures do not fit the stack.
+            std::vector<size_t> sizes{1};
+            if (p.algorithm != 5) sizes.push_back(16);
+            if (p.algorithm == 4) sizes.push_back(17);
+            if (p.algorithm == 5) sizes.push_back(12);
+            for (const size_t m : sizes)
+                for (const uint8_t op : {uint8_t(0xfd), uint8_t(0xfe)}) {
+                    const bool deferred = op == 0xfe && p.algorithm <= 3;
+                    std::vector<VmBytes> args;
+                    VmBytes field((m + 7) / 8, 0);
+                    for (size_t k = 0; k < m; ++k)
+                        field[k / 8] |= uint8_t(1u << (k % 8));
+                    args.push_back(field);
+                    for (size_t k = 0; k < m; ++k) args.push_back(p.signature);
+                    args.push_back(message);
+                    for (size_t k = 0; k < m; ++k) args.push_back(p.key);
+                    Script script;
+                    script.Num(int64_t(m)).Num(int64_t(m)).Num(p.algorithm);
+                    script.Op(op);
+                    if (op == 0xfd) script.Op(0x79);
+                    script.Op(0x4e);
+                    const size_t runs = std::max<size_t>(1, 32 / m);
+                    double charged = 0;
+                    auto run = [&](const Script &s, bool collect) {
+                        double best = 1e9;
+                        for (int attempt = 0; attempt < 5; ++attempt) {
+                            const auto start = Clock::now();
+                            for (size_t r = 0; r < runs; ++r) {
+                                BatchSigCollector batch;
+                                const auto result = EvaluateVmCharged(
+                                    s.bytes, args, NODE_PROFILE, cost, 0, 0,
+                                    nullptr, collect ? &batch : nullptr);
+                                if (result.invocation.status !=
+                                        VmStatus::Success ||
+                                    (collect && (batch.Size() != m ||
+                                                 !batch.VerifyAll(1))))
+                                    return -1.0;
+                                charged = double(result.accounting_cost);
+                            }
+                            best = std::min(best, Seconds(start, Clock::now()));
+                        }
+                        return best / double(runs);
+                    };
+                    const std::string name =
+                        std::string(op == 0xfd ? "CHECKDATAMULTISIG "
+                                               : "CHECKDATAMULTISIGVERIFY ") +
+                        p.name + " " + std::to_string(m) + "-of-" +
+                        std::to_string(m);
+                    const double t = run(script, deferred);
+                    if (t < 0) {
+                        std::printf("%-52s NOT RUN\n", name.c_str());
+                        ++g_failures;
+                        continue;
+                    }
+                    // The script around the opcode: its bytes, three
+                    // constants, DROP and ONE, under 64 units.
+                    const double price =
+                        double(m) * double(op == 0xfd ? p.plain : p.verify);
+                    if (charged < price || charged > price + 64) {
+                        std::printf("%-52s WRONG CHARGE %.0f\n", name.c_str(),
+                                    charged);
+                        ++g_failures;
+                    }
+                    const double hash = TimeHash();
+                    PriceRow(name, t, charged, hash);
+                    if (std::ceil(1.5 * t / hash) > charged) {
+                        std::printf("%-52s UNDER-CHARGED: needs %.0f, charged "
+                                    "%.1f\n",
+                                    name.c_str(), std::ceil(1.5 * t / hash),
+                                    charged);
+                        ++g_failures;
+                    }
+                }
+        }
+    }
     if (want("static")) {
         // Pricing must take time linear in the script, as its charge does.
         // These scripts made it quadratic while the size pass copied its
