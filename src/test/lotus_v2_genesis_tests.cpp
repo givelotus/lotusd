@@ -176,7 +176,7 @@ BOOST_AUTO_TEST_CASE(mainnet_genesis_transactions_and_empty_state) {
                          "de5c384df7ba0b8d578a4c702b6bf11d5f")
                   << OP_CHECKSIG;
     const BlockHash legacy_genesis = *BlockHash::FromHex(
-        "70f458d989ac4e4bd1d51fdd4a84e683e14d3d9d917eee58de0cbc0a00000000");
+        "000000000abc0cde58ee7e919d3d4de183e6844add1fd5d14b4eac89d958f470");
     const CScript expected_coinbase_script =
         CScript() << 486604799 << CScriptNum(4)
                   << bytes("In the beginning was the Logos")
@@ -207,7 +207,7 @@ BOOST_AUTO_TEST_CASE(mainnet_genesis_transactions_and_empty_state) {
     BOOST_CHECK(!returned.IsCoinBase());
     BOOST_REQUIRE_EQUAL(returned.vin.size(), 1U);
     const TxId btc_genesis_txid = *TxId::FromHex(
-        "3ba3edfd7a7b12b27ac72c3e67768f617fc81bc3888a51323a9fb8aa4b1e5e4a");
+        "4a5e1e4baab89f3a32518a88c31bc87f618f76673e2cc77ab2127b7afdeda33b");
     BOOST_CHECK(returned.vin[0].prevout == COutPoint(btc_genesis_txid, 0));
     const CScript expected_return_script_sig =
         CScript() << bytes(
@@ -416,9 +416,10 @@ BOOST_AUTO_TEST_CASE(find_genesis_nonces, *boost::unit_test::disabled()) {
 //   test_bitcoin --run_test=lotus_v2_genesis_tests/mainnet_genesis_work
 // and, for the ids of some nonces and the best of them,
 //   LOTUS_GENESIS_NONCE="<decimal> <decimal> ..." test_bitcoin --run_test=...
-// The best nonce is the one whose id is the lowest little-endian number (the
-// lowest number, not the lowest printed string); it and its id are then set
-// as MAINNET_GENESIS_NONCE and MAINNET_GENESIS_ID in kernel/chainparams.cpp.
+// The best nonce is the one whose id is the lowest little-endian number (so
+// its reversed text form starts with the most leading zeros); it and its id are
+// then set as MAINNET_GENESIS_NONCE and MAINNET_GENESIS_ID in
+// kernel/chainparams.cpp.
 // Everything printed comes from the node's own header serializer and hashes.
 // The printed steps are also followed here with plain BLAKE3 and must give
 // the id the node computes, so an implementation that reproduces the test
@@ -514,11 +515,11 @@ BOOST_AUTO_TEST_CASE(mainnet_genesis_work, *boost::unit_test::disabled()) {
            "input), 32 bytes\n"
         << "block id  = BLAKE3(\"Lotus/blockid\" || 0x00 || header bytes "
            "0..31 || work hash), 32 bytes\n"
-        << "The id is printed as its bytes in order, as the node's RPC "
-           "prints hashes. As a number\nit is little-endian: its last byte "
-           "is the most significant, so a good id ends in\nzeros. The best "
-           "id is the lowest number, not the lowest string; given several\n"
-           "nonces in LOTUS_GENESIS_NONCE, this test names the best.\n"
+        << "The id is printed byte-reversed, as the node's RPC prints hashes.\n"
+           "As a number it is little-endian: its last raw byte is the most\n"
+           "significant, so a good id starts with leading zeros in text form.\n"
+           "Given several nonces in LOTUS_GENESIS_NONCE, this test names the\n"
+           "best.\n"
         << "test vectors:\n";
     for (const uint64_t nonce :
          {uint64_t{0}, uint64_t{1}, uint64_t{0x0123456789abcdef},
