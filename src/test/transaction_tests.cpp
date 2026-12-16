@@ -506,8 +506,8 @@ BOOST_AUTO_TEST_CASE(test_big_transaction) {
 
     for (size_t ij = 0; ij < OUTPUT_COUNT; ij++) {
         size_t i = mtx.vin.size();
-        TxId prevId(uint256S("0001000000000000000000000000000000000000000000000"
-                             "000000000000000"));
+        TxId prevId(uint256S("0000000000000000000000000000000000000000000000000"
+                             "000000000000100"));
         COutPoint outpoint(prevId, i);
 
         mtx.vin.resize(mtx.vin.size() + 1);

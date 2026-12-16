@@ -86,14 +86,14 @@ class SnowstormMintTest(SnowstormMesh, BitcoinTestFramework):
         cb = node.getblock(node.getblockhash(height), 2)["tx"][0]
         value = int(cb["vout"][0]["value"] * XEC)
         return v7(
-            [spend_input(bytes.fromhex(cb["txid"]), 0, OP_TRUE),
+            [spend_input(bytes.fromhex(cb["txid"])[::-1], 0, OP_TRUE),
              mint_input(self.token_id, MINT_SCRIPT)],
             [output(value - FEE, self.root), output(MINT_AMOUNT, self.root, self.token_id)])
 
     def coinbase_value(self, height):
         node = self.nodes[0]
         cb = node.getblock(node.getblockhash(height), 2)["tx"][0]
-        return bytes.fromhex(cb["txid"]), int(cb["vout"][0]["value"] * XEC)
+        return bytes.fromhex(cb["txid"])[::-1], int(cb["vout"][0]["value"] * XEC)
 
     def spend(self, height):
         """Spend the coinbase of the block at `height`"""
@@ -103,7 +103,7 @@ class SnowstormMintTest(SnowstormMesh, BitcoinTestFramework):
     def child_of(self, raw, txid):
         """Spend the first output of the mint `raw`, whose txid is `txid`"""
         value = self.nodes[0].decoderawtransaction(raw)["vout"][0]["value"]
-        return v7([spend_input(bytes.fromhex(txid), 0, OP_TRUE)],
+        return v7([spend_input(bytes.fromhex(txid)[::-1], 0, OP_TRUE)],
                   [output(int(value * XEC) - FEE, self.root)])
 
     def mine_frozen_through_overlay(self, raws, closer_height):
