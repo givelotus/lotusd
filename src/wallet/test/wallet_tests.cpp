@@ -952,7 +952,7 @@ BOOST_FIXTURE_TEST_CASE(wallet_pays_the_indexed_relay_fee,
     // check for each coin it spends.
     const auto asked = [&](size_t bytes) {
         return lotus::v2::IndexedRelayFee(
-            2 * bytes + 210 * tx.vin.size(), rate.atoms_per_kcu,
+            2 * bytes + 320 * tx.vin.size(), rate.atoms_per_kcu,
             rate.floor_atoms_per_kcu, /*token_burn=*/0, CoinsRemoved(tx),
             rate.dust_limit_atoms);
     };
