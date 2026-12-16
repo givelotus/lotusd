@@ -74,6 +74,17 @@ bool MakeChronikExplorerFacts(const Transaction &tx, const TxProfile &profile,
         }
         facts.push_back(std::move(fact));
     }
+    // Read inputs follow the other inputs: an outpoint, a final sequence and
+    // the flags byte.
+    for (const auto &read : tx.reads) {
+        ChronikFullInput fact;
+        fact.prev_txid = read.prev_txid;
+        fact.prev_index = read.prev_index;
+        fact.sequence = UINT32_MAX;
+        fact.flags = CHRONIK_READ;
+        if (!advance(READ_INPUT_BYTES)) goto bounds;
+        facts.push_back(std::move(fact));
+    }
     // Independently account for the output tail, retaining native branch/path
     // order in the output wires produced by the existing converter.
     for (const auto &output : tx.outputs) {
