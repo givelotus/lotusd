@@ -200,6 +200,16 @@ namespace {
             outputs.push_back(std::move(item));
         }
         result.pushKV("vin", std::move(inputs));
+        if (!tx.reads.empty()) {
+            UniValue reads(UniValue::VARR);
+            for (const auto &read : tx.reads) {
+                UniValue item(UniValue::VOBJ);
+                item.pushKV("txid", ReversedHashHex(read.prev_txid));
+                item.pushKV("vout", read.prev_index);
+                reads.push_back(std::move(item));
+            }
+            result.pushKV("reads", std::move(reads));
+        }
         result.pushKV("vout", std::move(outputs));
         return result;
     }
@@ -221,7 +231,7 @@ static RPCResult NativePsbtDecodeResult() {
           "tx",
           "Native template; unsigned atom amounts and lock are decimal strings",
           {{RPCResult::Type::ELISION, "",
-            "Version, lock, txid, hash, hex, vin and native vout policies"}}},
+            "Version, lock, txid, hash, hex, vin, optional reads and native vout policies"}}},
          {RPCResult::Type::NUM, "psbt_version", "Explicit native PSBT version"},
          {RPCResult::Type::STR_HEX, "chain_id", "Raw ChainID bytes"},
          {RPCResult::Type::OBJ_DYN,
