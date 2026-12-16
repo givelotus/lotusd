@@ -783,10 +783,11 @@ def blake3_single_chunk(data: bytes) -> bytes:
                 flags |= 8
             cv = _blake3_compress(cv, words, c, blk_len, flags)
         cvs.append(cv)
+        if c == num_chunks - 1:
+            break
+        # Merge the subtrees this chunk completes; the root is merged below.
         total = c + 1
-        while (
-            (total & 1) == 0 and len(cvs) >= 2 and (total < num_chunks or len(cvs) > 2)
-        ):
+        while (total & 1) == 0:
             right = cvs.pop()
             left = cvs.pop()
             cvs.append(_blake3_compress(list(_BLAKE3_IV), left + right, 0, 64, 4))
