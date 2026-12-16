@@ -446,7 +446,8 @@ bool DecodeTransaction(const std::vector<uint8_t> &frame,
     if (!r.Integer(2, input_count) || !r.Integer(2, output_count) ||
         input_count == 0 || input_count > profile.max_inputs ||
         output_count > profile.max_outputs ||
-        input_count > r.Remaining() / 42) {
+        // The smallest input (a read, or an expired spend) is 41 bytes.
+        input_count > r.Remaining() / 41) {
         error = "transaction count";
         return false;
     }
