@@ -83,10 +83,11 @@ done work: when there is no room for it, the request is answered
 
 A share is judged against the share target the job was handed out with, not
 the worker's target when the share arrives, and weighs what that target
-says. Variable difficulty moves a worker's target with every share, so a
-share already in flight when the reply to the one before it tightened the
-target is still a share. A job's share target is never harder than its
-network target, so a hash that is a block is always a share.
+says. Only shares at the worker's current target can adjust difficulty;
+shares already in flight when the reply to an earlier share changed the
+target still earn credit at their job's target. A job's share target is
+never harder than its network target, so a hash that is a block is always
+a share.
 
 An easier target that was handed out stays good for the two minutes its job
 is kept, and for its 64 shares. That gains a miner nothing: a share's weight is its difficulty,
