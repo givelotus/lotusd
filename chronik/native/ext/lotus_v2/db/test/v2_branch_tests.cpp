@@ -293,11 +293,20 @@ BOOST_AUTO_TEST_CASE(explicit_genesis_history_and_coins) {
     db->InitializeGenesis(FixtureGenesis({tx}));
     BOOST_CHECK(db->Snapshot().NextPosting(Fill(6), std::nullopt,
                                            std::nullopt) == Op(20, 1));
+    BOOST_CHECK(db->Snapshot().GetOutput(Op(20, 0)).has_value());
+    BOOST_CHECK(!db->Snapshot().Utxo(Op(20, 0)));
     BOOST_CHECK(!db->Snapshot().Utxo(Op(20, 1)));
-    const CommittedBlock child = TestBlock(genesis, 11, 22, {}, {Op(20, 0)});
-    db->Connect(child);
-    db->Disconnect(child.anchor);
-    BOOST_CHECK(db->Snapshot().Utxo(Op(20, 0)));
+    const CommittedBlock block1 =
+        TestBlock(genesis, 11, 21, {TestOutput(5, false)}, {});
+    db->Connect(block1);
+    BOOST_CHECK(db->Snapshot().Utxo(Op(21, 0)));
+    const CommittedBlock block2 =
+        TestBlock(block1.anchor, 12, 22, {}, {Op(21, 0)});
+    db->Connect(block2);
+    BOOST_CHECK(!db->Snapshot().Utxo(Op(21, 0)));
+    db->Disconnect(block2.anchor);
+    BOOST_CHECK(db->Snapshot().Utxo(Op(21, 0)));
+    db->Disconnect(block1.anchor);
     BOOST_CHECK(ThrowsV2([&] { db->Disconnect(genesis); }));
     db.reset();
     BOOST_CHECK(V2Db(dir.path, TestBinding(), TestBounds()).Checkpoint() ==
