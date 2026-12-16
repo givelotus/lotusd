@@ -158,6 +158,8 @@ class CheckMultisigTest(BitcoinTestFramework):
         )
         assert_equal(classes["f7"], "assigned")
         assert_equal(classes["f8"], "assigned")
+        assert_equal(classes["fd"], "assigned")
+        assert_equal(classes["fe"], "assigned")
 
         self.mine(102)
 
