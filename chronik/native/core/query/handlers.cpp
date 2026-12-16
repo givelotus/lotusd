@@ -115,7 +115,7 @@ PageParams GetPageParams(const QueryParamMap &params) {
 
 /** TxId::from_str wrapped as "400: Not a txid: {txid}" */
 TxId ParseTxId(const std::string &txid) {
-    if (std::optional<Hash32> hash = query::ParseHashHex(txid)) {
+    if (std::optional<Hash32> hash = query::ParseHashBeHex(txid)) {
         return *hash;
     }
     throw ChronikError("400: Not a txid: " + txid);
@@ -132,7 +132,7 @@ TxId ParseTokenId(const std::string &token_id_hex) {
             script::DataError::InvalidLength(32, bytes.value().size())
                 .ToString());
     }
-    const TxId token_id = Hash32::FromBytes(bytes.value());
+    const TxId token_id = Hash32::FromReversed(bytes.value());
     if (token_id == TxId{}) {
         throw ChronikError("400: Invalid Token ID " + HashToHex(token_id));
     }
@@ -181,11 +181,7 @@ GroupMemberArg GetGroupMember(std::string_view script_type,
             throw ChronikError("400: Unable to parse script hash " +
                                RustDebugStr(payload));
         }
-        // The hex is the SHA-256 digest in order. The index on disk keys a
-        // script by its digest reversed, so reverse it here, once, on the
-        // way in.
-        std::reverse_copy(bytes->begin(), bytes->end(),
-                          member.member_hash.begin());
+        std::copy(bytes->begin(), bytes->end(), member.member_hash.begin());
         return member;
     }
     member.member = ParseScriptVariantHex(script_type, payload);
@@ -297,9 +293,26 @@ struct ExtScriptMember {
 };
 
 /**
- * The extension group serving script type `script_type` with this payload
- * size (e.g. Lotus "branch", a 32-byte branch root): the same registry the
- * WebSocket script subscriptions read. nullopt for the core script types.
+ * The extension group serving script type `script_type` with raw binary
+ * payload bytes (e.g. from binary protobuf batch routes).
+ */
+std::optional<ExtScriptMember> FindExtScriptBytes(const Ctx &ctx,
+                                                  std::string_view script_type,
+                                                  ByteView payload) {
+    const WsScriptType *type = ctx.indexer.Subs().FindWsScriptType(
+        std::string(script_type), payload.size());
+    if (!type || !type->indexed_group) {
+        return std::nullopt;
+    }
+    return ExtScriptMember{*type->indexed_group,
+                           Bytes(payload.begin(), payload.end())};
+}
+
+/**
+ * The extension group serving script type `script_type` with this hex URL
+ * payload (e.g. Lotus "branch", "taproot", or "asset"): 32-byte standalone
+ * hashes in URL paths arrive byte-reversed and are reversed back to internal
+ * digest order. nullopt for the core script types.
  */
 std::optional<ExtScriptMember> FindExtScript(const Ctx &ctx,
                                              std::string_view script_type,
@@ -312,6 +325,9 @@ std::optional<ExtScriptMember> FindExtScript(const Ctx &ctx,
         std::string(script_type), payload->size());
     if (!type || !type->indexed_group) {
         return std::nullopt;
+    }
+    if (payload->size() == 32) {
+        std::reverse(payload->begin(), payload->end());
     }
     return ExtScriptMember{*type->indexed_group, std::move(*payload)};
 }
@@ -449,12 +465,25 @@ proto::ScriptUtxos MakeScriptUtxos(const Bytes &script,
     return result;
 }
 
-/** The script a batch row names, as the single /script routes find it. */
+/**
+ * The script a batch row names, carrying raw binary protobuf payload bytes
+ * (extension 32-byte hashes stay in internal digest order without reversal).
+ */
 ScriptTarget BatchTarget(const Ctx &ctx, const proto::ScriptRef &script_req) {
-    const std::string payload_hex = HexEncode(
-        ByteView(reinterpret_cast<const uint8_t *>(script_req.payload().data()),
-                 script_req.payload().size()));
-    return ScriptTarget::Find(ctx, script_req.script_type(), payload_hex);
+    const ByteView payload(
+        reinterpret_cast<const uint8_t *>(script_req.payload().data()),
+        script_req.payload().size());
+    if (std::optional<ExtScriptMember> ext =
+            FindExtScriptBytes(ctx, script_req.script_type(), payload)) {
+        ScriptTarget target;
+        target.ext_group = &ext->group;
+        target.member.member = std::move(ext->member);
+        return target;
+    }
+    ScriptTarget target;
+    target.member =
+        GetGroupMember(script_req.script_type(), HexEncode(payload));
+    return target;
 }
 
 HttpResponse ScriptBatchUtxos(const Ctx &ctx, const HttpRequest &req) {
