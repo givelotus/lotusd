@@ -633,10 +633,11 @@ struct V2FastPathShape {
 std::optional<V2FastPathShape>
 GetV2FastPathShape(const CTransaction &tx,
                    const std::vector<Coin> &resolved_inputs) {
-    // A transaction with read inputs commits to them in its signatures
-    // (ReadsRoot) and may read their coins: it takes the VM path.
+    // The scripts below never read a read coin, and a mode 00 signature
+    // covers the reads through the TxID; a transaction with reads signed in
+    // mode 01 or 02 commits to ReadsRoot too and takes the VM path.
     if (tx.nVersion != 7 || tx.vin.empty() || tx.vin.size() > 16 ||
-        tx.vout.empty() || !tx.vread.empty()) {
+        tx.vout.empty()) {
         return std::nullopt;
     }
     static const lotus::v2::Hash kOpTrueBranchLeaf =
@@ -695,9 +696,11 @@ GetV2FastPathShape(const CTransaction &tx,
                 if (sig_arg.size() == 64) {
                     mode = 0;
                     shape.has_mode0 = true;
-                } else if (sig_arg.size() == 65 && sig_arg[64] == 1) {
+                } else if (sig_arg.size() == 65 && sig_arg[64] == 1 &&
+                           tx.vread.empty()) {
                     mode = 1;
                 } else if (sig_arg.size() == 65 && sig_arg[64] == 2 &&
+                           tx.vread.empty() &&
                            i < tx.vout.size() &&
                            (tx.vout[i].nFlags & 0x02U) == 0 &&
                            tx.vout[i].scriptPubKey.size() < 253) {
