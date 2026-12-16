@@ -116,7 +116,7 @@ constexpr VmCostUnits APPROVED_BLS_MSM_BASE = 300;
 constexpr VmCostUnits APPROVED_BLS_MSM_TERM = 1'300;
 constexpr VmCostUnits APPROVED_BLS_PAIRING_BASE = 3'500;
 constexpr VmCostUnits APPROVED_BLS_PAIRING_PAIR = 2'500;
-// ML-DSA (profiles 4 and 5) is not batched: both forms check inline and
+// ML-DSA (profiles 4 to 6) is not batched: both forms check inline and
 // cost the same. test_vm_cost_work mldsa, valid and failing signatures of
 // the right size, one and eight per script, three runs (load average
 // 14 to 20, the ratio taken against the hash timed beside each row):
@@ -125,23 +125,70 @@ constexpr VmCostUnits APPROVED_SIG_MLDSA44 = 650;
 constexpr VmCostUnits APPROVED_SIG_MLDSA44_VERIFY = APPROVED_SIG_MLDSA44;
 constexpr VmCostUnits APPROVED_SIG_MLDSA65 = 1'150;
 constexpr VmCostUnits APPROVED_SIG_MLDSA65_VERIFY = APPROVED_SIG_MLDSA65;
+// ML-DSA-87 (profile 6), the same way: rows of 924 to 1,563 outside load
+// spikes over ten runs (load average 52 to 140) and 1,171 to 1,558 over
+// eight more (10 to 18), ML-DSA-87 taking 1.5 to 1.76 times the time of
+// ML-DSA-65 in the same runs; 2,000 is above every row.
+constexpr VmCostUnits APPROVED_SIG_MLDSA87 = 2'000;
+constexpr VmCostUnits APPROVED_SIG_MLDSA87_VERIFY = APPROVED_SIG_MLDSA87;
+// SHRINCS verification pricing constants for CHECKDATASIG(VERIFY) and
+// CHECKDATAMULTISIG(VERIFY) algorithms 7..9 (BIP 363, empty context).
+// Calibrated with test_vm_cost_work shrincs (stateless 2,292..3,190,
+// projected worst digits 4,336..6,035; stateful depth 255 785..937).
+constexpr VmCostUnits APPROVED_SHRINCS_STATELESS = 8'000;
+constexpr VmCostUnits APPROVED_SHRINCS_STATEFUL = 800;
+constexpr VmCostUnits APPROVED_SHRINCS_LEVEL = 2;
+constexpr VmCostUnits APPROVED_SHRINCS_MESSAGE_PER_KIB = 5;
 constexpr VmCostUnits APPROVED_MERKLE_BASE = 3;
 constexpr std::array<VmCostUnits, 4> APPROVED_MERKLE_STEP{2, 2, 2, 4};
 constexpr VmCostUnits APPROVED_WOTS_PK_BASE = 4;
 constexpr size_t WOTS_PK_FALLBACK_STEPS = 34 * 255 + 18;
+// Per-signature SHRINCS cost (algorithms 7 either, 8 stateful only, 9
+// stateless only; BIP 363 context fixed to empty):
+//   V + ceil(5 * m / 1024)
+// where V = 8,000 when alg is 7 or 9 and signature bound L >= 5,777, else
+// 800 + 2 * min(255, (L - 532) / 16) (0 below 532).
+VmCostUnits ApprovedShrincsUnitCost(Int algorithm, size_t sig_bound,
+                                    size_t msg_bound) {
+    const bool stateless =
+        algorithm != 8 && sig_bound >= SHRINCS_SL_SIG_SIZE;
+    VmCostUnits cost;
+    if (stateless) {
+        cost = APPROVED_SHRINCS_STATELESS;
+    } else {
+        const size_t depth =
+            std::min<size_t>(255, sig_bound >= 532 ? (sig_bound - 532) / 16 : 0);
+        cost = APPROVED_SHRINCS_STATEFUL +
+               APPROVED_SHRINCS_LEVEL * VmCostUnits(depth);
+    }
+    const VmCostUnits hashed =
+        APPROVED_SHRINCS_MESSAGE_PER_KIB * VmCostUnits(msg_bound);
+    return cost + hashed / 1024 + (hashed % 1024 != 0);
+}
 // CHECKDATASIG (verify = false) or CHECKDATASIGVERIFY (verify = true).
+// `operands` are byte bounds in pop order: algorithm, key, message, signature.
 VmCostUnits ApprovedCheckDataSigCost(const std::optional<Int> &selector,
-                                     bool verify) {
-    constexpr std::array<VmCostUnits, 6> plain{
+                                     bool verify,
+                                     std::span<const size_t> operands = {}) {
+    constexpr std::array<VmCostUnits, 7> plain{
         APPROVED_SIG_BIP340, APPROVED_SIG_P256, APPROVED_SIG_ED25519,
-        APPROVED_SIG_ECDSA_K1, APPROVED_SIG_MLDSA44, APPROVED_SIG_MLDSA65};
-    constexpr std::array<VmCostUnits, 6> verifying{
+        APPROVED_SIG_ECDSA_K1, APPROVED_SIG_MLDSA44, APPROVED_SIG_MLDSA65,
+        APPROVED_SIG_MLDSA87};
+    constexpr std::array<VmCostUnits, 7> verifying{
         APPROVED_SIG_BIP340_VERIFY, APPROVED_SIG_P256_VERIFY,
         APPROVED_SIG_ED25519_VERIFY, APPROVED_SIG_ECDSA_K1_VERIFY,
-        APPROVED_SIG_MLDSA44_VERIFY, APPROVED_SIG_MLDSA65_VERIFY};
+        APPROVED_SIG_MLDSA44_VERIFY, APPROVED_SIG_MLDSA65_VERIFY,
+        APPROVED_SIG_MLDSA87_VERIFY};
     const auto &table = verify ? verifying : plain;
-    if (selector && *selector >= 0 && *selector <= 5)
+    if (selector && *selector >= 0 && *selector <= 6)
         return table[size_t(*selector)];
+    if (selector && *selector >= 7 && *selector <= 9) {
+        const size_t msg =
+            operands.size() > 2 ? operands[2] : VM_HARD_ELEMENT_BYTES;
+        const size_t sig =
+            operands.size() > 3 ? operands[3] : VM_HARD_ELEMENT_BYTES;
+        return ApprovedShrincsUnitCost(*selector, sig, msg);
+    }
     // A nonconstant selector pays the most expensive profile.
     return *std::max_element(table.begin(), table.end());
 }
@@ -152,12 +199,12 @@ constexpr bool IsCheckDataMultisig(VmOpcode op) {
 }
 // CHECKDATAMULTISIG's price depends on two constants, its algorithm and its
 // signature count m; its selector carries both: 128 x algorithm + m, where
-// an algorithm that is not a known profile (0 to 5) is 6 and an m that is
+// an algorithm that is not a known profile (0 to 9) is 10 and an m that is
 // not a count the opcode accepts (1 to 64) is 0.
 Int DataMultisigSelector(const std::optional<Int> &algorithm,
                          const std::optional<Int> &m) {
-    const Int a = algorithm && *algorithm >= 0 && *algorithm <= 5 ? *algorithm
-                                                                  : 6;
+    const Int a = algorithm && *algorithm >= 0 && *algorithm <= 9 ? *algorithm
+                                                                  : 10;
     const Int count =
         m && *m >= 1 && *m <= Int(VM_CHECKMULTISIG_MAX_KEYS) ? *m : 0;
     return 128 * a + count;
@@ -165,7 +212,7 @@ Int DataMultisigSelector(const std::optional<Int> &algorithm,
 // The profile a selector names, if any, and the signatures it pays for: m,
 // or the most one instruction checks when m is not a constant.
 std::optional<Int> DataMultisigAlgorithm(const std::optional<Int> &selector) {
-    if (!selector || *selector < 0 || *selector / 128 > 5) return std::nullopt;
+    if (!selector || *selector < 0 || *selector / 128 > 9) return std::nullopt;
     return *selector / 128;
 }
 VmCostUnits DataMultisigRepeats(const std::optional<Int> &selector) {
@@ -173,6 +220,32 @@ VmCostUnits DataMultisigRepeats(const std::optional<Int> &selector) {
     return m >= 1 && m <= Int(VM_CHECKMULTISIG_MAX_KEYS)
                ? VmCostUnits(m)
                : VmCostUnits(VM_CHECKMULTISIG_MAX_KEYS);
+}
+// CHECKDATAMULTISIG(VERIFY): CHECKDATASIG(VERIFY)'s price for the algorithm,
+// once per signature. For SHRINCS (algorithms 7 to 9), uses max_i bound(sig_i)
+// across the m signatures (or VM_HARD_ELEMENT_BYTES when unknown).
+// Pop order in `operands` is: alg, n, m, key_n..key_1, message, sig_m..sig_1,
+// bitfield (length n + m + 5), so bitfield is at len-1, sigs at
+// [len-1-m .. len-2], and message at len-2-m.
+VmCostUnits ApprovedCheckDataMultisigCost(const std::optional<Int> &selector,
+                                          bool verify,
+                                          std::span<const size_t> operands) {
+    const auto alg = DataMultisigAlgorithm(selector);
+    const VmCostUnits m = DataMultisigRepeats(selector);
+    if (alg && *alg >= 7 && *alg <= 9) {
+        size_t msg = VM_HARD_ELEMENT_BYTES;
+        size_t max_sig = VM_HARD_ELEMENT_BYTES;
+        if (operands.size() >= size_t(m) + 5) {
+            msg = operands[operands.size() - 2 - size_t(m)];
+            max_sig = 0;
+            for (size_t i = operands.size() - 1 - size_t(m);
+                 i < operands.size() - 1; ++i) {
+                max_sig = std::max(max_sig, operands[i]);
+            }
+        }
+        return RawMul(ApprovedShrincsUnitCost(*alg, max_sig, msg), m);
+    }
+    return RawMul(ApprovedCheckDataSigCost(alg, verify), m);
 }
 constexpr bool IsBlsCounted(VmOpcode op) { return op == 0xf7 || op == 0xf8; }
 // The term or pair count that prices a BLS opcode: the constant when it is
@@ -192,14 +265,12 @@ VmCostUnits OpCost(VmOpcode op, std::span<const size_t> operands,
                                        : profile.opcode[op & 0xff];
     if (profile.approved_pricing && !IsVmExt2(op)) {
         if (IsCheckDataSig(op))
-            return ApprovedCheckDataSigCost(selector, op == 0xc6);
+            return ApprovedCheckDataSigCost(selector, op == 0xc6, operands);
         // CHECKDATAMULTISIG(VERIFY): CHECKDATASIG(VERIFY)'s price for the
         // algorithm, once per signature.
         if (IsCheckDataMultisig(op))
-            return RawMul(ApprovedCheckDataSigCost(
-                              DataMultisigAlgorithm(selector),
-                              op == VM_CHECKDATAMULTISIGVERIFY),
-                          DataMultisigRepeats(selector));
+            return ApprovedCheckDataMultisigCost(
+                selector, op == VM_CHECKDATAMULTISIGVERIFY, operands);
         if (op == 0xb5) return APPROVED_WOTS_PK_BASE;
         if (op == 0xb6 || op == 0xc0 || op == 0xc1) return APPROVED_MERKLE_BASE;
         if (op == 0xf7)
@@ -1011,7 +1082,7 @@ class SizePass {
                    IsCheckDataSig(op) || IsCheckMultisig(op) ||
                            IsCheckDataMultisig(op) || IsBlsCounted(op)
                        ? PriceSelector(op, previous)
-                                            : std::nullopt),
+                       : std::nullopt),
             ScanCost(op), schedule);
         if (op == 0xb5) {
             const auto lit = LiteralValue(previous);

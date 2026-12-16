@@ -610,9 +610,10 @@ RPCHelpMan simulatevmtransaction() {
                    "",
                    {{RPCResult::Type::NUM, "input", ""},
                     {RPCResult::Type::NUM, "witness", ""},
-                    {RPCResult::Type::STR, "kind", "transaction or data"},
+                    {RPCResult::Type::STR, "kind",
+                     "transaction or data"},
                     {RPCResult::Type::NUM, "mode",
-                     "Sighash mode, or CHECKDATASIG algorithm"},
+                     "Sighash mode or CHECKDATASIG algorithm"},
                     {RPCResult::Type::STR_HEX, "key", ""},
                     {RPCResult::Type::STR_HEX, "message",
                      "The message to sign"}}}}},
@@ -703,7 +704,9 @@ RPCHelpMan simulatevmtransaction() {
                 entry.pushKV("kind", r.data ? "data" : "transaction");
                 entry.pushKV("mode", r.mode);
                 entry.pushKV("key", HexStr(r.key));
-                entry.pushKV("message", HexStr(r.message));
+                entry.pushKV(
+                    "message",
+                    r.raw_message ? HexStr(*r.raw_message) : HexStr(r.message));
                 requests.push_back(entry);
             }
             bool post_ok = false;

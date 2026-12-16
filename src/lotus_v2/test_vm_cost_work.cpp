@@ -21,6 +21,7 @@
 // 1,000,000 units per invocation) unless its name says otherwise.
 #include "commitment.h"
 #include "mldsa.h"
+#include "shrincs.h"
 #include "output.h"
 #include "signing.h"
 #include "transaction.h"
@@ -28,6 +29,10 @@
 
 #include <crypto/sha3.h>
 #include <util/strencodings.h>
+#include <univalue.h>
+
+#include <fstream>
+#include <sstream>
 
 #include <openssl/bn.h>
 #include <openssl/core_names.h>
@@ -626,6 +631,72 @@ void MlDsaTimingRandom(uint8_t *out, size_t len) {
         out[i] = uint8_t(g_mldsa_rng);
     }
 }
+// SHRINCS (CHECKDATASIG / CHECKDATAMULTISIG algorithms 7..9). The signatures are the
+// shared vectors (vm_test/shrincs_vectors.json), made by the BIP 363
+// reference. A stateful check's work is fixed by its depth (the constant
+// sum fixes 240 chain steps). A stateless one's varies with the digits the
+// hypertree's messages give: `steps` is what this signature took, and the
+// projection scales the time to the worst case, 5 layers of 510 steps (all
+// 32 message digits 0, checksum 1e0), keeping the rest of the work, about
+// SHRINCS_FIXED_HASHES compressions, fixed.
+constexpr double SHRINCS_WORST_STEPS = 5 * 510;
+constexpr double SHRINCS_FIXED_HASHES = 250;
+struct ShrincsVector {
+    std::string name;
+    int algorithm;
+    VmBytes pk, msg, sig;
+};
+std::vector<ShrincsVector> LoadShrincsVectors(const char *path) {
+    std::ifstream in(path);
+    std::stringstream ss;
+    ss << in.rdbuf();
+    UniValue root;
+    std::vector<ShrincsVector> out;
+    if (!root.read(ss.str())) return out;
+    const UniValue &valid = root["valid"];
+    for (size_t i = 0; i < valid.size(); ++i) {
+        const UniValue &v = valid[i];
+        out.push_back({v["name"].get_str(), v["algorithm"].getInt<int>(),
+                       ParseHex(v["pubkey"].get_str()),
+                       ParseHex(v["msg"].get_str()),
+                       ParseHex(v["sig"].get_str())});
+    }
+    return out;
+}
+// The opcode alone: the operands are the invocation's arguments, so the
+// charge is the opcode's own price and two pushes and bytes of script.
+Script ShrincsScript(const ShrincsVector &v, uint8_t op) {
+    Script s;
+    s.Num(v.algorithm).Op(op);
+    if (op == 0xbd) s.Op(0x79);
+    s.Op(0x4e);
+    return s;
+}
+// Time per check: `runs` evaluations; the VERIFY form's collector, holding
+// that one check, is verified after each (a batch of one).
+double ShrincsSeconds(const ShrincsVector &v, uint8_t op, size_t runs,
+                      double &charged) {
+    const VmCostProfile cost = ApprovedVmCostProfile(NODE_INVOCATION_CAP);
+    const Script script = ShrincsScript(v, op);
+    const std::vector<VmBytes> args{v.sig, v.msg, v.pk};
+    double best = 1e9;
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        const auto start = Clock::now();
+        for (size_t r = 0; r < runs; ++r) {
+            BatchSigCollector batch;
+            const auto result =
+                EvaluateVmCharged(script.bytes, args, NODE_PROFILE, cost, 0, 0,
+                                  nullptr, op == 0xc6 ? &batch : nullptr);
+            if (result.invocation.status != VmStatus::Success) return -1;
+            if (op == 0xc6 && (batch.Size() != 1 || !batch.VerifyAll(1)))
+                return -1;
+            charged = double(result.accounting_cost);
+        }
+        best = std::min(best, Seconds(start, Clock::now()));
+    }
+    return best / double(runs);
+}
+
 void PriceRow(const std::string &name, double seconds, double charged,
               double hash) {
     if (seconds < 0) {
@@ -665,16 +736,19 @@ int main(int argc, char **argv) {
     }
 
     if (want("batch") || want("mldsa")) {
-        // ML-DSA (profiles 4 and 5) is checked inline in both forms, so its
+        // ML-DSA (profiles 4 to 6) is checked inline in both forms, so its
         // VERIFY form is the plain one: timed as a one-signature script and
         // as a loop of eight, on valid signatures (the accepting path does
         // every step of verification).
         SetMlDsaRandomSource(MlDsaTimingRandom);
         const VmBytes message = Filled(32, 0x33);
-        for (const uint8_t algorithm : {uint8_t(4), uint8_t(5)}) {
-            const MlDsaParams params = algorithm == 4 ? MlDsaParams::MlDsa44
-                                                      : MlDsaParams::MlDsa65;
-            const char *name = algorithm == 4 ? "ML-DSA-44" : "ML-DSA-65";
+        for (const uint8_t algorithm : {uint8_t(4), uint8_t(5), uint8_t(6)}) {
+            const MlDsaParams params = algorithm == 4   ? MlDsaParams::MlDsa44
+                                       : algorithm == 5 ? MlDsaParams::MlDsa65
+                                                        : MlDsaParams::MlDsa87;
+            const char *name = algorithm == 4   ? "ML-DSA-44"
+                               : algorithm == 5 ? "ML-DSA-65"
+                                                : "ML-DSA-87";
             std::vector<uint8_t> pk, sk;
             MlDsaKeypair(params, pk, sk);
             const VmBytes key(pk.begin(), pk.end());
@@ -692,9 +766,10 @@ int main(int argc, char **argv) {
                     DataSigLoop(2, 4, signature, message, key, algorithm, op);
                 PriceRow(std::string(name) + form + ", eight per script",
                          PlainSeconds(loop, 8, 256, charged), charged, hash);
-                // A wrong signature of the right size does as much work.
+                // A wrong signature of the right size does as much work: a
+                // byte of z flipped, past the 32-, 48- or 64-byte challenge.
                 VmBytes wrong = signature;
-                wrong[algorithm == 4 ? 40 : 56] ^= 1;
+                wrong[algorithm == 4 ? 40 : algorithm == 5 ? 56 : 72] ^= 1;
                 if (op == 0xbd) {
                     hash = TimeHash();
                     const Script bad = DataSigLoop(1, 1, wrong, message, key,
@@ -706,11 +781,52 @@ int main(int argc, char **argv) {
             }
         }
     }
+    if (want("shrincs")) {
+        const auto vectors = LoadShrincsVectors(
+            std::getenv("SHRINCS_VECTORS") ? std::getenv("SHRINCS_VECTORS")
+                                           : LOTUS_SHRINCS_VECTORS);
+        if (vectors.empty()) {
+            std::printf("shrincs: no vectors at %s\n", LOTUS_SHRINCS_VECTORS);
+            ++g_failures;
+        }
+        for (const auto &v : vectors) {
+            size_t steps = 0;
+            if (!VerifyShrincsSignature(v.msg, v.sig, {}, v.pk,
+                                        uint8_t(v.algorithm - 7), &steps)) {
+                std::printf("%s does not verify\n", v.name.c_str());
+                ++g_failures;
+                continue;
+            }
+            const bool stateless = v.sig[0] == 0xff;
+            const size_t depth = stateless ? 0 : 255 - v.sig[0];
+            for (const uint8_t op : {uint8_t(0xbd), uint8_t(0xc6)}) {
+                double charged = 0;
+                double hash = TimeHash();
+                const double seconds = ShrincsSeconds(v, op, 64, charged);
+                char label[160];
+                std::snprintf(label, sizeof(label), "%s %s (%s, msg %zu)",
+                              v.name.c_str(), op == 0xbd ? "plain" : "VERIFY",
+                              stateless ? "stateless"
+                                        : ("depth " + std::to_string(depth)).c_str(),
+                              v.msg.size());
+                PriceRow(label, seconds, charged, hash);
+                if (stateless && seconds > 0) {
+                    const double worst =
+                        seconds * (SHRINCS_FIXED_HASHES + SHRINCS_WORST_STEPS) /
+                        (SHRINCS_FIXED_HASHES + double(steps));
+                    std::snprintf(label, sizeof(label),
+                                  "  projected worst case (%zu -> %.0f steps)",
+                                  steps, SHRINCS_WORST_STEPS);
+                    PriceRow(label, worst, charged, hash);
+                }
+            }
+        }
+    }
     if (want("datamultisig")) {
         // CHECKDATAMULTISIG (fd) and CHECKDATAMULTISIGVERIFY (fe) over every
         // profile, at m = n = 1 and 16, and ML-DSA also at the largest m = n
         // whose keys and signatures fit the stack (17 of ML-DSA-44, 12 of
-        // ML-DSA-65). The operands are arguments, every signature valid (the
+        // ML-DSA-65, 9 of ML-DSA-87). The operands are arguments, every signature valid (the
         // accepting path does every step). Each row times the script
         // `<m> <n> <alg> op [DROP] ONE` over its arguments, as a node runs
         // it; the VERIFY form of profiles 0 to 3 is run into a collector of
@@ -733,7 +849,8 @@ int main(int argc, char **argv) {
             {2, "Ed25519", {}, {}, 49'400, 41'000},
             {3, "secp256k1 ECDSA", {}, {}, 210, 210},
             {4, "ML-DSA-44", {}, {}, 650, 650},
-            {5, "ML-DSA-65", {}, {}, 1'150, 1'150}};
+            {5, "ML-DSA-65", {}, {}, 1'150, 1'150},
+            {6, "ML-DSA-87", {}, {}, 2'000, 2'000}};
         profiles[0].ok = Secp256k1Sign(message, true, profiles[0].key,
                                        profiles[0].signature);
         profiles[1].ok =
@@ -742,9 +859,10 @@ int main(int argc, char **argv) {
             Ed25519Sign(message, profiles[2].key, profiles[2].signature);
         profiles[3].ok = Secp256k1Sign(message, false, profiles[3].key,
                                        profiles[3].signature);
-        for (const int a : {4, 5}) {
-            const MlDsaParams params =
-                a == 4 ? MlDsaParams::MlDsa44 : MlDsaParams::MlDsa65;
+        for (const int a : {4, 5, 6}) {
+            const MlDsaParams params = a == 4   ? MlDsaParams::MlDsa44
+                                       : a == 5 ? MlDsaParams::MlDsa65
+                                                : MlDsaParams::MlDsa87;
             std::vector<uint8_t> pk, sk;
             MlDsaKeypair(params, pk, sk);
             profiles[a].key.assign(pk.begin(), pk.end());
@@ -758,11 +876,13 @@ int main(int argc, char **argv) {
                 ++g_failures;
                 continue;
             }
-            // 16 ML-DSA-65 keys and signatures do not fit the stack.
+            // 16 ML-DSA-65 or ML-DSA-87 keys and signatures do not fit the
+            // stack.
             std::vector<size_t> sizes{1};
-            if (p.algorithm != 5) sizes.push_back(16);
+            if (p.algorithm < 5) sizes.push_back(16);
             if (p.algorithm == 4) sizes.push_back(17);
             if (p.algorithm == 5) sizes.push_back(12);
+            if (p.algorithm == 6) sizes.push_back(9);
             for (const size_t m : sizes)
                 for (const uint8_t op : {uint8_t(0xfd), uint8_t(0xfe)}) {
                     const bool deferred = op == 0xfe && p.algorithm <= 3;
