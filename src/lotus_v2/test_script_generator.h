@@ -78,9 +78,10 @@ inline const uint8_t kTyped[] = {
     0x98, 0x99, 0x9a, 0x9b, 0x9d, 0xb3, 0xb4, 0x8b, 0x9c, 0x9e, 0x9f, 0xa0,
     0xa0, 0xa0, 0xa1, 0xa2, 0xa3, 0xa6, 0xa8, 0xa9, 0xaa, 0xab, 0xac, 0xad,
     0xae, 0xa4, 0xa5, 0xaf, 0xb0, 0xb1, 0xb2, 0x88, 0x89, 0x8a, 0x8c, 0x8d,
-    0x8e, 0x8f, 0x90, 0x91, 0x93, 0x94, 0xb8, 0xb9, 0xba, 0xbe, 0xc3, 0x7a,
-    0x7c, 0x80, 0x7f, 0x81, 0x73, 0x74, 0x7d, 0x7e, 0x70, 0x78, 0x7b, 0x79,
-    0xc0, 0xc1, 0xbd, 0xc6, 0xc4, 0xc5, 0x61, 0x69, 0x6d, 0x6b, 0x65, 0x92,
+    0x8e, 0x8f, 0x90, 0x91, 0x93, 0x94, 0x95, 0x96, 0xb8, 0xb9, 0xba, 0xbe,
+    0xc3, 0x7a, 0x7c, 0x80, 0x7f, 0x81, 0x73, 0x74, 0x7d, 0x7e, 0x70, 0x78,
+    0x7b, 0x79, 0xc0, 0xc1, 0xc7, 0xbd, 0xc6, 0xc4, 0xc5, 0x61, 0x69, 0x6d,
+    0x6b, 0x65, 0x92,
     0xa7, 0x75, 0x76, 0x77, 0x72, 0xc9, 0xca,
     // Reads of the transaction and of the coins it spends.
     0xdb, 0xdc, 0xe6, 0xe7, 0xdf, 0xf0, 0xec, 0xc8, 0xcb, 0xcc, 0xcd, 0xd0,
@@ -269,6 +270,24 @@ struct Generator {
             case 0x94:
                 Need({BYTES}); Small(-20, 20); Emit(op);
                 stack.push_back(BYTES); break;
+            case 0x95:
+                Need({BYTES}); Small(0, 4);
+                if (Pick(2)) {
+                    Small(0, 16);
+                } else {
+                    Small(0, 16);
+                    Emit(0x60);
+                }
+                Emit(op); stack.push_back(BYTES); break;
+            case 0x96:
+                Need({BYTES, BYTES}); Small(0, 4);
+                if (Pick(2)) {
+                    Small(0, 16);
+                } else {
+                    Small(0, 16);
+                    Emit(0x60);
+                }
+                Emit(op); stack.push_back(BYTES); break;
             case 0xb8: case 0xb9: case 0xba: case 0xbe:
                 Need({BYTES}); Emit(op); stack.push_back(BYTES); break;
             case 0xc3: { // STATEHASH over k items
@@ -395,6 +414,24 @@ struct Generator {
                     Small(0, 3);
                     Emit(0x60);
                 }
+                Emit(op); stack.push_back(BYTES); break;
+            }
+            case 0xc7: { // SMT_ROOT
+                Data(Bytes(32, uint8_t(rng())));
+                Data(Bytes(32, uint8_t(rng())));
+                Bytes mask(32, 0);
+                const size_t bits = Pick(5);
+                size_t count = 0;
+                for (size_t k = 0; k < bits; ++k) {
+                    const size_t bit = Pick(256);
+                    if (!((mask[bit / 8] >> (bit % 8)) & 1)) {
+                        mask[bit / 8] |= uint8_t(1u << (bit % 8));
+                        ++count;
+                    }
+                }
+                Data(std::move(mask));
+                Bytes siblings(32 * count, 0x42);
+                Data(std::move(siblings));
                 Emit(op); stack.push_back(BYTES); break;
             }
             case 0xbd:   // CHECKDATASIG under each of its four algorithms
