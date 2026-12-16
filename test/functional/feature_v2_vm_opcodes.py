@@ -186,6 +186,8 @@ def approved_opcode_costs():
             0x8A: (2, 25, 4, 0),  # NUM2BIN
             0x8B: (2, 17, 17, 0),  # BIN2NUM
             0x94: (1, 11, 1, 0),  # RAWLEFTBITSHIFT
+            0x95: (1, 0, 1, 0),  # SLICE
+            0x96: (1, 0, 1, 0),  # SPLICE
             0xA0: (2, 7, 7, 0),  # MUL
             0xA1: (2, 24, 24, 0),  # DIV
             0xA2: (2, 24, 24, 0),  # MOD
@@ -217,6 +219,7 @@ def approved_opcode_costs():
             # hold the base charge of 3.
             0xC0: (3, 0, 0, 0),
             0xC1: (3, 0, 0, 0),
+            0xC7: (515, 0, 0, 0),  # SMT_ROOT (3 + 2 * 256)
         }
     )
     return costs
