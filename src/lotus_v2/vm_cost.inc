@@ -583,6 +583,9 @@ class SizePass {
             } else if (op == 0x94) {
                 pop();
                 push(pop());
+            } else if (op == 0x97) { // POPCOUNT: bytes -> N(count)
+                pop();
+                push(VM_MIN_NUMERIC_BYTES);
             } else if (op == 0x95) { // SLICE: bytes N(off) N(len) -> bytes[off:off+len]
                 pop(); // len
                 pop(); // off
@@ -685,7 +688,7 @@ class SizePass {
                 const auto p =
                     lit ? DecodeTweakMerkleParams(*lit) : std::nullopt;
                 push(p ? p->n : 32);
-            } else if ((op >= 0xb8 && op <= 0xba) ||
+            } else if ((op >= 0xb7 && op <= 0xba) ||
                        (op >= 0xbe && op <= 0xc2) || op == 0xc7 || op == 0xce ||
                        op == 0xcf || op == 0xd2 || op == 0xd7 || op == 0xd9 ||
                        op == 0xe2 || op == 0xe4 || op == 0xee || op == 0xef ||
