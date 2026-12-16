@@ -64,7 +64,7 @@ namespace {
 
     // Genesis allocation for C_account, byte for byte the P03 registry
     // (docs/lotus/tools/opcodes.json, sha256 recorded in
-    // vm_test/opcode_coverage.json): 238 assigned bytes, 18 OP_SUCCESS_N.
+    // vm_test/opcode_coverage.json): 241 assigned bytes, 15 OP_SUCCESS_N.
     // This is a pre-genesis reallocation (67/68 retired, new bytes added);
     // after genesis, only unassigned bytes may become assigned (soft fork).
     // 0x6c (EMITLOG) counts as assigned but the scan rejects it on-chain, and
@@ -72,9 +72,9 @@ namespace {
     bool GenesisAssigned(uint8_t op) {
         return op <= 0x5d || (op >= 0x60 && op <= 0x66) ||
                (op >= 0x69 && op <= 0x6d) || (op >= 0x70 && op <= 0x81) ||
-               (op >= 0x88 && op <= 0x97) || (op >= 0x98 && op <= 0xb6) ||
-               (op >= 0xb7 && op <= 0xdf) || (op >= 0xe0 && op <= 0xef) ||
-               (op >= 0xf0 && op <= 0xf8) || op == 0xff;
+               op == 0x83 || (op >= 0x88 && op <= 0x97) ||
+               (op >= 0x98 && op <= 0xdf) || (op >= 0xe0 && op <= 0xef) ||
+               (op >= 0xf0 && op <= 0xfa) || op == 0xff;
     }
     constexpr uint8_t OP_EMITLOG = 0x6c;
     // Current enforcement allocation. A future activated view may add bytes.
@@ -622,6 +622,62 @@ namespace {
 
     Int Numeric(const VmBytes &bytes) {
         return NumericBig(bytes).ToClampedInt128();
+    }
+
+    // Modular arithmetic: MULMOD (83) a b m, MODEXP (f9) base m e and
+    // MODINV (fa) a m. The modulus is a positive N; every result is the
+    // residue in [0, m), whatever the operands' signs, at the modulus's
+    // width.
+    constexpr uint8_t VM_MULMOD = 0x83, VM_MODEXP = 0xf9, VM_MODINV = 0xfa;
+    // 16-byte limbs, as MUL's surcharge counts them.
+    size_t NumericLimbs(size_t bytes) {
+        return std::max<size_t>(
+            1, (std::min<size_t>(bytes, VM_MAX_NUMERIC_BYTES) + 15) / 16);
+    }
+    // Each surcharge is an operand of 16 bytes per limb product of work.
+    // Reducing x by m divides once per quotient limb, and each of those
+    // costs about 16 limb products on its own (a 128-bit division and its
+    // correction), so a wide operand under a small modulus pays for its
+    // quotient limbs: QuotientLimbs(lx, lm) = max(1, lx - lm + 1).
+    size_t QuotientLimbs(size_t lx, size_t lm) {
+        return lx >= lm ? lx - lm + 1 : 1;
+    }
+    // MULMOD: reducing a and b, their product, and its division by m, plus
+    // 80 per limb of m for the reductions' own work.
+    size_t MulModSurcharge(size_t la, size_t lb, size_t lm) {
+        return (la * lb + (la + lb) * lm +
+                16 * (QuotientLimbs(la, lm) + QuotientLimbs(lb, lm)) +
+                80 * lm) *
+               16;
+    }
+    // MODEXP: reducing the base, then for each exponent bit one squaring
+    // and at most one multiply, each a product of two m-wide residues and
+    // its division by m (6 limb products per m limb squared), plus a fixed
+    // 96 for the step's own work.
+    size_t ModExpSurcharge(size_t lb, size_t lm, size_t exponent_bits) {
+        return (lb * lm + 16 * QuotientLimbs(lb, lm) +
+                exponent_bits * (96 + 6 * lm * lm)) *
+               16;
+    }
+    // MODINV: reducing a, then extended Euclid. Its steps number at most
+    // about 1.44 x 128 per limb of m, each a division and a multiply of
+    // m-wide numbers: 4,800 per limb for the steps and 320 per limb squared
+    // for their arithmetic (test_vm_cost_work modular, Fibonacci operands).
+    size_t ModInvSurcharge(size_t la, size_t lm) {
+        return (la * lm + 4800 * lm + 320 * lm * lm) * 16;
+    }
+    Mag ModulusMag(const BigInt &m) {
+        if (m.neg || m.IsZero()) throw VmFailure("modulus must be positive");
+        return m.limbs;
+    }
+    Mag ResidueMag(const BigInt &x, const Mag &m) {
+        Mag r = DivModMag(x.limbs, m).second;
+        if (x.neg && !r.empty()) r = SubMag(m, r);
+        return r;
+    }
+    Mag MulModMag(const Mag &a, const Mag &b, const Mag &m) {
+        if (a.empty() || b.empty()) return {};
+        return DivModMag(MulMag(a, b), m).second;
     }
     constexpr size_t VM_STATEHASH_MAX_ITEMS = 64;
     // CHECKMULTISIG (c4): the most public keys one instruction names. The
@@ -2230,6 +2286,69 @@ namespace {
                         if (op == 0x9a) out = NegBig(a);
                         if (op == 0x9b) out = a.neg ? NegBig(a) : a;
                         Push(out.ToSignedBytes(width));
+                        break;
+                    }
+                    case 0x83: { // MULMOD
+                        const auto raw_m = Pop(), raw_b = Pop(), raw_a = Pop();
+                        step_operands.push_back(MulModSurcharge(
+                            NumericLimbs(raw_a.size()), NumericLimbs(raw_b.size()),
+                            NumericLimbs(raw_m.size())));
+                        const BigInt m = NumericBig(raw_m), b = NumericBig(raw_b),
+                                     a = NumericBig(raw_a);
+                        const Mag mod = ModulusMag(m);
+                        BigInt out{false, MulModMag(ResidueMag(a, mod),
+                                                    ResidueMag(b, mod), mod)};
+                        out.Normalize();
+                        Push(out.ToSignedBytes(raw_m.size()));
+                        break;
+                    }
+                    case 0xf9: { // MODEXP
+                        const auto raw_e = Pop(), raw_m = Pop(), raw_b = Pop();
+                        const BigInt e = NumericBig(raw_e), m = NumericBig(raw_m),
+                                     b = NumericBig(raw_b);
+                        if (e.neg) throw VmFailure("negative exponent");
+                        const size_t bits = BitLengthMag(e.limbs);
+                        step_operands.push_back(ModExpSurcharge(
+                            NumericLimbs(raw_b.size()), NumericLimbs(raw_m.size()),
+                            bits));
+                        const Mag mod = ModulusMag(m);
+                        const Mag base = ResidueMag(b, mod);
+                        // 1 mod m, which is 0 when m is 1: 0^0 mod m is 1 mod m.
+                        Mag acc = DivModMag(Mag{1}, mod).second;
+                        for (size_t i = bits; i > 0; --i) {
+                            acc = MulModMag(acc, acc, mod);
+                            if ((e.limbs[(i - 1) / 64] >> ((i - 1) % 64)) & 1)
+                                acc = MulModMag(acc, base, mod);
+                        }
+                        BigInt out{false, std::move(acc)};
+                        out.Normalize();
+                        Push(out.ToSignedBytes(raw_m.size()));
+                        break;
+                    }
+                    case 0xfa: { // MODINV
+                        const auto raw_m = Pop(), raw_a = Pop();
+                        step_operands.push_back(ModInvSurcharge(
+                            NumericLimbs(raw_a.size()), NumericLimbs(raw_m.size())));
+                        const BigInt m = NumericBig(raw_m), a = NumericBig(raw_a);
+                        const Mag mod = ModulusMag(m);
+                        // Extended Euclid on (m, a mod m); t is the
+                        // coefficient of a.
+                        BigInt r{false, mod}, next_r{false, ResidueMag(a, mod)};
+                        BigInt t, next_t = BigInt::FromInt(1);
+                        next_r.Normalize();
+                        while (!next_r.IsZero()) {
+                            auto [q, rem] = DivModBig(r, next_r);
+                            BigInt new_t = SubBig(t, MulBig(q, next_t));
+                            t = std::move(next_t);
+                            next_t = std::move(new_t);
+                            r = std::move(next_r);
+                            next_r = std::move(rem);
+                        }
+                        if (CompareMag(r.limbs, Mag{1}) > 0)
+                            throw VmFailure("no modular inverse");
+                        BigInt out{false, ResidueMag(t, mod)};
+                        out.Normalize();
+                        Push(out.ToSignedBytes(raw_m.size()));
                         break;
                     }
                     case 0x9e:
@@ -4063,6 +4182,9 @@ VmCostProfile ApprovedVmCostProfile(VmCostUnits max_invocation_cost) {
     // 2026-12-15 (test_vm_cost_work primitive, under load); the base covers
     // the one permutation of a message shorter than the 136-byte rate.
     c.opcode[0xb7] = {3, 16, 0};   // KECCAK256
+    c.opcode[0x83] = {3, 3, 1};    // MULMOD (operands include the surcharge)
+    c.opcode[0xf9] = {3, 3, 1};    // MODEXP (operands include the surcharge)
+    c.opcode[0xfa] = {3, 4, 1};    // MODINV (operands include the surcharge)
     c.opcode[0xa0] = {2, 7, 7};    // MUL (operands include the limb surcharge)
     c.opcode[0xa1] = {2, 24, 24};  // DIV
     c.opcode[0xa2] = {2, 24, 24};  // MOD
