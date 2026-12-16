@@ -53,8 +53,8 @@ BOOST_FIXTURE_TEST_SUITE(outside_mempool_tests, OutsideSetup)
 
 BOOST_AUTO_TEST_CASE(a_body_validates_whatever_it_conflicts_with_in_the_pool) {
     const auto coinbase{m_coinbase_txns[0]};
-    const auto in_pool{Spend(coinbase, 10000 * SATOSHI, /*submit=*/true)};
-    const auto rival{Spend(coinbase, 20000 * SATOSHI, /*submit=*/false)};
+    const auto in_pool{Spend(coinbase, 15000 * SATOSHI, /*submit=*/true)};
+    const auto rival{Spend(coinbase, 25000 * SATOSHI, /*submit=*/false)};
     BOOST_REQUIRE(in_pool->GetId() != rival->GetId());
 
     const auto ordinary{Accept(rival)};
@@ -66,7 +66,7 @@ BOOST_AUTO_TEST_CASE(a_body_validates_whatever_it_conflicts_with_in_the_pool) {
     const auto outside{Outside(rival)};
     BOOST_CHECK_MESSAGE(outside.m_result_type == Result::VALID,
                         outside.m_state.GetRejectReason());
-    BOOST_CHECK(outside.m_base_fees == 20000 * SATOSHI);
+    BOOST_CHECK(outside.m_base_fees == 25000 * SATOSHI);
     // It is added nowhere.
     BOOST_CHECK_EQUAL(PoolSize(), before);
     LOCK(m_node.mempool->cs);
@@ -76,8 +76,8 @@ BOOST_AUTO_TEST_CASE(a_body_validates_whatever_it_conflicts_with_in_the_pool) {
 
 BOOST_AUTO_TEST_CASE(inputs_resolve_to_the_chain_and_the_given_ancestors) {
     // A parent nowhere in the pool resolves only when it is given.
-    const auto parent{Spend(m_coinbase_txns[1], 10000 * SATOSHI, false)};
-    const auto child{Spend(parent, 10000 * SATOSHI, false)};
+    const auto parent{Spend(m_coinbase_txns[1], 15000 * SATOSHI, false)};
+    const auto child{Spend(parent, 15000 * SATOSHI, false)};
     BOOST_CHECK(Outside(child).m_result_type == Result::INVALID);
     OutsideMempoolArgs args;
     args.ancestors = {parent};
@@ -86,8 +86,8 @@ BOOST_AUTO_TEST_CASE(inputs_resolve_to_the_chain_and_the_given_ancestors) {
                         with_parent.m_state.GetRejectReason());
 
     // A parent in the mempool isn't seen unless it is given too.
-    const auto pool_parent{Spend(m_coinbase_txns[2], 10000 * SATOSHI, true)};
-    const auto pool_child{Spend(pool_parent, 10000 * SATOSHI, false)};
+    const auto pool_parent{Spend(m_coinbase_txns[2], 15000 * SATOSHI, true)};
+    const auto pool_child{Spend(pool_parent, 15000 * SATOSHI, false)};
     BOOST_CHECK(Accept(pool_child).m_result_type == Result::VALID);
     BOOST_CHECK(Outside(pool_child).m_result_type == Result::INVALID);
     args.ancestors = {pool_parent};
@@ -95,7 +95,7 @@ BOOST_AUTO_TEST_CASE(inputs_resolve_to_the_chain_and_the_given_ancestors) {
 }
 
 BOOST_AUTO_TEST_CASE(the_caller_is_asked_to_pay_before_any_script_runs) {
-    const auto tx{Spend(m_coinbase_txns[3], 10000 * SATOSHI, false)};
+    const auto tx{Spend(m_coinbase_txns[3], 15000 * SATOSHI, false)};
     std::optional<Amount> asked_fee;
     size_t asked_size{0};
     OutsideMempoolArgs args;
@@ -109,7 +109,7 @@ BOOST_AUTO_TEST_CASE(the_caller_is_asked_to_pay_before_any_script_runs) {
     BOOST_CHECK_EQUAL(refused.m_state.GetRejectReason(),
                       SCRIPT_CHARGE_REJECT_REASON);
     BOOST_REQUIRE(asked_fee);
-    BOOST_CHECK(*asked_fee == 10000 * SATOSHI);
+    BOOST_CHECK(*asked_fee == 15000 * SATOSHI);
     BOOST_CHECK_EQUAL(asked_size, tx->GetTotalSize());
 
     int sig_checks{-1};
@@ -143,13 +143,13 @@ BOOST_AUTO_TEST_CASE(a_stale_ancestor_cant_revive_a_coin_the_chain_spent) {
     // the parent as an ancestor must not find that output unspent.
     const auto parent{CreateValidMempoolTransaction(
         m_coinbase_txns[6], 0, 1, coinbaseKey, Script(),
-        m_coinbase_txns[6]->vout[0].nValue - 10000 * SATOSHI, /*submit=*/false)};
+        m_coinbase_txns[6]->vout[0].nValue - 15000 * SATOSHI, /*submit=*/false)};
     const auto parent_ref{MakeTransactionRef(parent)};
     const auto mined_spend{CreateValidMempoolTransaction(
         parent_ref, 0, 1, coinbaseKey, Script(),
-        parent.vout[0].nValue - 10000 * SATOSHI, /*submit=*/false)};
+        parent.vout[0].nValue - 15000 * SATOSHI, /*submit=*/false)};
     CreateAndProcessBlock({parent, mined_spend}, Script());
-    const auto rival{Spend(parent_ref, 20000 * SATOSHI, /*submit=*/false)};
+    const auto rival{Spend(parent_ref, 25000 * SATOSHI, /*submit=*/false)};
     OutsideMempoolArgs args;
     args.ancestors = {parent_ref};
     const auto stale{Outside(rival, args)};
@@ -160,16 +160,16 @@ BOOST_AUTO_TEST_CASE(a_stale_ancestor_cant_revive_a_coin_the_chain_spent) {
     // chain's coin is what resolves.
     const auto unspent_parent{CreateValidMempoolTransaction(
         m_coinbase_txns[7], 0, 1, coinbaseKey, Script(),
-        m_coinbase_txns[7]->vout[0].nValue - 10000 * SATOSHI, /*submit=*/false)};
+        m_coinbase_txns[7]->vout[0].nValue - 15000 * SATOSHI, /*submit=*/false)};
     CreateAndProcessBlock({unspent_parent}, Script());
     args.ancestors = {MakeTransactionRef(unspent_parent)};
-    const auto spend{Spend(MakeTransactionRef(unspent_parent), 10000 * SATOSHI, false)};
+    const auto spend{Spend(MakeTransactionRef(unspent_parent), 15000 * SATOSHI, false)};
     BOOST_CHECK(Outside(spend, args).m_result_type == Result::VALID);
 
     // An ancestor whose own parent is given after it still counts.
-    const auto first{Spend(m_coinbase_txns[8], 10000 * SATOSHI, false)};
-    const auto second{Spend(first, 10000 * SATOSHI, false)};
-    const auto third{Spend(second, 10000 * SATOSHI, false)};
+    const auto first{Spend(m_coinbase_txns[8], 15000 * SATOSHI, false)};
+    const auto second{Spend(first, 15000 * SATOSHI, false)};
+    const auto third{Spend(second, 15000 * SATOSHI, false)};
     args.ancestors = {second, first};
     const auto chained{Outside(third, args)};
     BOOST_CHECK_MESSAGE(chained.m_result_type == Result::VALID,
@@ -179,7 +179,7 @@ BOOST_AUTO_TEST_CASE(a_stale_ancestor_cant_revive_a_coin_the_chain_spent) {
 BOOST_AUTO_TEST_CASE(the_fee_floor_is_the_indexed_relay_fee) {
     MockMempoolMinFee(CFeeRate(100000 * SATOSHI));
     // Above the indexed relay fee, below the pool's own rolling minimum.
-    const auto tx{Spend(m_coinbase_txns[4], 10000 * SATOSHI, false)};
+    const auto tx{Spend(m_coinbase_txns[4], 15000 * SATOSHI, false)};
     const auto ordinary{Accept(tx)};
     BOOST_CHECK(ordinary.m_result_type == Result::INVALID);
     BOOST_CHECK_EQUAL(ordinary.m_state.GetRejectReason(),
