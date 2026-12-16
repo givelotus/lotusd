@@ -14,8 +14,8 @@ names which two keys signed, and the signatures, in key order, are the
 scheme's signatures of the input's mode 0 signing message, which SIGHASH
 pushes as the message. This is how a script signs a transaction with a
 scheme other than BIP340: SIGHASH in front of the data form. N(alg) is 0
-BIP340, 1 P-256 ECDSA, 2 Ed25519, 3 secp256k1 ECDSA, 4 ML-DSA-44 and 5
-ML-DSA-65. The signers are written out below (ECDSA over the two curves,
+BIP340, 1 P-256 ECDSA, 2 Ed25519, 3 secp256k1 ECDSA, 4 ML-DSA-44, 5 ML-DSA-65
+and 6 ML-DSA-87. The signers are written out below (ECDSA over the two curves,
 Ed25519 per RFC 8032) or test_framework's (BIP340, FIPS 204 ML-DSA).
 
 The node runs the launch rules and requires standard transactions. The test
@@ -59,6 +59,7 @@ SCHEMES = [
     ("secp256k1 ECDSA", 3, 210),
     ("ML-DSA-44", 4, 650),
     ("ML-DSA-65", 5, 1150),
+    ("ML-DSA-87", 6, 2000),
 ]
 
 
@@ -186,7 +187,7 @@ class Signer:
         elif algorithm == 3:
             self.public = K1.public(self.secret)
         else:
-            self.scheme = ML_DSA("ML-DSA-44" if algorithm == 4 else "ML-DSA-65")
+            self.scheme = ML_DSA({4: "ML-DSA-44", 5: "ML-DSA-65"}.get(algorithm, "ML-DSA-87"))
             self.public, self.private = self.scheme.keygen_internal(
                 bytes([algorithm, index]) * 16
             )
@@ -326,7 +327,7 @@ class DataMultisigTest(BitcoinTestFramework):
             )
 
             self.log.info(f"{name}: a signature of another scheme is refused")
-            other = {0: 1, 1: 0, 2: 0, 3: 0, 4: 5, 5: 4}[a]
+            other = {0: 1, 1: 0, 2: 0, 3: 0, 4: 5, 5: 4, 6: 5}[a]
             self.refused(self.spend(coins[a][1], signers, foreign=Signer(other, 2)),
                          "CHECKDATAMULTISIGVERIFY false")
 

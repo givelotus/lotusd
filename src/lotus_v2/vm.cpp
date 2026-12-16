@@ -965,14 +965,16 @@ namespace {
     // key check runs before the signature is looked at. A signature check
     // only answers whether the signature verifies: an operand of any size
     // other than the profile's (64 bytes; 2,420 for ML-DSA-44, 3,309 for
-    // ML-DSA-65), the empty one included, does not, and costs no
-    // cryptography.
+    // ML-DSA-65, 4,627 for ML-DSA-87), the empty one included, does not,
+    // and costs no cryptography.
 
-    // Profiles 4 and 5: ML-DSA-44 and ML-DSA-65 (FIPS 204), pure, empty
-    // context. Every key of the parameter set's size decodes (pkDecode
-    // cannot fail), so the key check is its size.
+    // Profiles 4, 5 and 6: ML-DSA-44, ML-DSA-65 and ML-DSA-87 (FIPS 204),
+    // pure, empty context. Every key of the parameter set's size decodes
+    // (pkDecode cannot fail), so the key check is its size.
     MlDsaParams MlDsaProfile(uint8_t algorithm) {
-        return algorithm == 4 ? MlDsaParams::MlDsa44 : MlDsaParams::MlDsa65;
+        return algorithm == 4   ? MlDsaParams::MlDsa44
+               : algorithm == 5 ? MlDsaParams::MlDsa65
+                                : MlDsaParams::MlDsa87;
     }
     void CheckMlDsaKey(uint8_t algorithm, std::span<const uint8_t> key) {
         if (key.size() != MlDsaPublicKeyBytes(MlDsaProfile(algorithm)))
@@ -983,8 +985,8 @@ namespace {
                               : 64;
     }
     // The size of a profile's public key: 32 (x-only), 33 (SEC1 compressed
-    // P-256), 32 (Ed25519), 33 (SEC1 compressed secp256k1), 1,312 and 1,952
-    // (ML-DSA-44 and -65). CHECKDATAMULTISIG checks only this size for a key
+    // P-256), 32 (Ed25519), 33 (SEC1 compressed secp256k1), 1,312, 1,952
+    // and 2,592 (ML-DSA-44, -65 and -87). CHECKDATAMULTISIG checks only this size for a key
     // the bitfield does not select.
     size_t DataKeyBytes(uint8_t algorithm) {
         constexpr std::array<size_t, 4> classical{32, 33, 32, 33};
@@ -1805,7 +1807,7 @@ namespace {
         // whether the signature verifies. `deferrable` (CHECKDATASIGVERIFY)
         // lets a profile 1 to 3 check go to the batch collector; the answer
         // is then true and the batch rejects the transaction if it was not.
-        // ML-DSA (profiles 4 and 5) is always checked here, inline.
+        // ML-DSA (profiles 4 to 6) is always checked here, inline.
         bool CheckDataSignature(uint8_t algorithm, const VmBytes &key,
                                 const VmBytes &message,
                                 const VmBytes &signature, bool deferrable) {
@@ -2579,7 +2581,7 @@ namespace {
                         const auto key = Pop();
                         const auto message = Pop();
                         const auto signature = Pop();
-                        if (algorithm < 0 || algorithm > 5)
+                        if (algorithm < 0 || algorithm > 6)
                             throw VmFailure("CHECKDATASIG algorithm");
                         step_selector = algorithm;
                         if (message.size() != 32)
@@ -3055,7 +3057,7 @@ namespace {
                         const Int algorithm = Numeric(Pop());
                         const Int n = Numeric(Pop());
                         const Int m = Numeric(Pop());
-                        if (algorithm < 0 || algorithm > 5)
+                        if (algorithm < 0 || algorithm > 6)
                             throw VmFailure("CHECKDATAMULTISIG algorithm");
                         if (n < 1 || n > Int(VM_CHECKMULTISIG_MAX_KEYS) ||
                             m < 1 || m > n)
