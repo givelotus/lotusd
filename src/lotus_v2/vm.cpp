@@ -8,6 +8,8 @@
 #include "batch_randomizers.h"
 #include "vendor/blake3/blake3.h"
 
+#include <crypto/sha3.h>
+
 #include <openssl/bn.h>
 #include <openssl/core_names.h>
 #include <openssl/evp.h>
@@ -59,7 +61,7 @@ namespace {
 
     // Genesis allocation for C_account, byte for byte the P03 registry
     // (docs/lotus/tools/opcodes.json, sha256 recorded in
-    // vm_test/opcode_coverage.json): 232 assigned bytes, 24 OP_SUCCESS_N.
+    // vm_test/opcode_coverage.json): 234 assigned bytes, 22 OP_SUCCESS_N.
     // This is a pre-genesis reallocation (67/68 retired, new bytes added);
     // after genesis, only unassigned bytes may become assigned (soft fork).
     // 0x6c (EMITLOG) counts as assigned but the scan rejects it on-chain, and
@@ -67,8 +69,8 @@ namespace {
     bool GenesisAssigned(uint8_t op) {
         return op <= 0x5d || (op >= 0x60 && op <= 0x66) ||
                (op >= 0x69 && op <= 0x6d) || (op >= 0x70 && op <= 0x81) ||
-               (op >= 0x88 && op <= 0x96) || (op >= 0x98 && op <= 0xb4) ||
-               (op >= 0xb8 && op <= 0xdf) || (op >= 0xe0 && op <= 0xef) ||
+               (op >= 0x88 && op <= 0x97) || (op >= 0x98 && op <= 0xb4) ||
+               (op >= 0xb7 && op <= 0xdf) || (op >= 0xe0 && op <= 0xef) ||
                (op >= 0xf0 && op <= 0xf6) || op == 0xff;
     }
     constexpr uint8_t OP_EMITLOG = 0x6c;
@@ -655,6 +657,14 @@ namespace {
                         EVP_sha256(), nullptr) ||
             len != 32)
             throw VmFailure("SHA256 failure", VmStatus::OperationalError);
+        return out;
+    }
+    // Ethereum's Keccak-256: the SHA3-256 sponge with Keccak's own padding.
+    VmBytes Keccak256Digest(std::span<const uint8_t> value) {
+        VmBytes out(32);
+        ::Keccak256 hasher;
+        hasher.Write(Span<const uint8_t>{value.data(), value.size()});
+        hasher.Finalize(Span<uint8_t>{out.data(), out.size()});
         return out;
     }
     VmBytes Blake3(std::span<const uint8_t> value) {
@@ -2051,6 +2061,13 @@ namespace {
                         Push(std::move(result));
                         break;
                     }
+                    case 0x97: { // POPCOUNT: bytes -> N(number of set bits)
+                        const auto value = Pop();
+                        Int count = 0;
+                        for (uint8_t byte : value) count += std::popcount(byte);
+                        Push(Number(count));
+                        break;
+                    }
                     case 0x98:
                     case 0x99:
                     case 0x9a:
@@ -2304,6 +2321,9 @@ namespace {
                         Push(std::move(digest));
                         break;
                     }
+                    case 0xb7: // KECCAK256
+                        Push(Keccak256Digest(Pop()));
+                        break;
                     case 0xba:
                         Push(Blake3(Pop()));
                         break;
@@ -3582,6 +3602,11 @@ VmCostProfile ApprovedVmCostProfile(VmCostUnits max_invocation_cost) {
     c.opcode[0x94] = {1, 11, 1};   // RAWLEFTBITSHIFT
     c.opcode[0x95] = {1, 0, 1};    // SLICE
     c.opcode[0x96] = {1, 0, 1};    // SPLICE
+    // POPCOUNT (97) keeps the default {1, 1, 1}: 0.4 H_ref per KiB.
+    // KECCAK256: 9.2 to 10.5 H_ref per KiB of input on the M5 Max of
+    // 2026-12-15 (test_vm_cost_work primitive, under load); the base covers
+    // the one permutation of a message shorter than the 136-byte rate.
+    c.opcode[0xb7] = {3, 16, 0};   // KECCAK256
     c.opcode[0xa0] = {2, 7, 7};    // MUL (operands include the limb surcharge)
     c.opcode[0xa1] = {2, 24, 24};  // DIV
     c.opcode[0xa2] = {2, 24, 24};  // MOD
@@ -3689,6 +3714,19 @@ VmOpcodeClass ClassifyVmOpcode(uint8_t op) {
     return Assigned(op) ? VmOpcodeClass::Assigned : VmOpcodeClass::Success;
 }
 bool IsVmExt2Assigned(uint8_t selector) { return AssignedExt(selector); }
+bool VmScriptRevealsReservedOpcode(std::span<const uint8_t> script) {
+    // The scan with the largest element any profile allows, so that only a
+    // reserved byte, never a profile limit, decides.
+    constexpr VmProfile scan_profile{SIZE_MAX, SIZE_MAX, VM_HARD_ELEMENT_BYTES,
+                                     SIZE_MAX, SIZE_MAX, SIZE_MAX, SIZE_MAX,
+                                     SIZE_MAX};
+    std::vector<Instruction> instructions;
+    try {
+        return Scan(script, scan_profile, instructions);
+    } catch (const VmFailure &) {
+        return false;
+    }
+}
 Hash VmProfileDigest(const VmProfile &vm, const VmCostProfile &cost) {
     std::vector<uint8_t> out;
     auto le = [&](__uint128_t v, size_t width) {
