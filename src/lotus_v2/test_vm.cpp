@@ -96,15 +96,15 @@ void Ext2Framing() {
     CHECK(VmExt2(0x12) == 0xff12 && IsVmExt2(VmExt2(0)) && !IsVmExt2(0xff));
 }
 // The P03 registry (docs/lotus/tools/opcodes.json) leaves exactly these
-// 27 single-byte OP_SUCCESS_N; check_opcode_coverage.py checks the registry
+// 24 single-byte OP_SUCCESS_N; check_opcode_coverage.py checks the registry
 // itself against vm_test/opcode_coverage.json. 0x6d is COND_BREAK, not one
 // of them.
 const std::vector<uint8_t> REGISTRY_SUCCESS_BYTES{
     0x5e, 0x5f, 0x67, 0x68, 0x6e, 0x6f, 0x82, 0x83, 0x84, 0x85,
-    0x86, 0x87, 0x95, 0x96, 0x97, 0xb5, 0xb6, 0xb7, 0xc7, 0xf7,
+    0x86, 0x87, 0x97, 0xb5, 0xb6, 0xb7, 0xf7,
     0xf8, 0xf9, 0xfa, 0xfb, 0xfc, 0xfd, 0xfe};
 void RegistryAllocation() {
-    CHECK(REGISTRY_SUCCESS_BYTES.size() == 27);
+    CHECK(REGISTRY_SUCCESS_BYTES.size() == 24);
     for (unsigned b = 0; b < 255; ++b) { // ff: see Ext2Framing
         const bool success =
             std::find(REGISTRY_SUCCESS_BYTES.begin(),
@@ -264,6 +264,266 @@ void ByteOpcodes() {
     VmBytes minimum(16, 0);
     minimum.back() = 0x80;
     check(0x94, {Hex("8101"), minimum}, {Hex("0000")});
+}
+void SliceSpliceAndSmtRoot() {
+    auto check_eq = [&](uint8_t op, const std::vector<VmBytes> &args,
+                        const VmBytes &expected) {
+        VmBytes script{op};
+        if (expected.empty()) {
+            script.push_back(0x4c);
+            script.push_back(0x00);
+        } else if (expected.size() <= 75) {
+            script.push_back(uint8_t(expected.size()));
+        } else {
+            script.push_back(0x4c);
+            if (expected.size() < 253) {
+                script.push_back(uint8_t(expected.size()));
+            } else {
+                script.push_back(253);
+                script.push_back(uint8_t(expected.size() & 0xff));
+                script.push_back(uint8_t(expected.size() >> 8));
+            }
+        }
+        script.insert(script.end(), expected.begin(), expected.end());
+        script.push_back(0x91); // EQUAL
+        const auto res = EvaluateVm(script, args, PROFILE);
+        CHECK(res.status == VmStatus::Success);
+    };
+    auto expect_invalid = [&](uint8_t op, const std::vector<VmBytes> &args) {
+        const auto res = EvaluateVm(VmBytes{op, 0x79, 0x4e}, args, PROFILE);
+        CHECK(res.status == VmStatus::Invalid);
+    };
+    const VmBytes neg1(16, 0xff);
+    VmBytes max_i128(16, 0xff);
+    max_i128.back() = 0x7f;
+
+    // SLICE (0x95): bytes N(off) N(len) -> bytes[off:off+len]
+    check_eq(0x95, {Hex("001122334455"), Number(1), Number(3)}, Hex("112233"));
+    check_eq(0x95, {Hex("001122334455"), Number(0), Number(0)}, {});
+    check_eq(0x95, {Hex("001122334455"), Number(6), Number(0)}, {});
+    check_eq(0x95, {Hex("001122334455"), Number(0), Number(6)}, Hex("001122334455"));
+    check_eq(0x95, {{}, Number(0), Number(0)}, {});
+    expect_invalid(0x95, {Hex("0011"), neg1, Number(1)});
+    expect_invalid(0x95, {Hex("0011"), Number(0), neg1});
+    expect_invalid(0x95, {Hex("0011"), Number(1), Number(2)});
+    expect_invalid(0x95, {Hex("0011"), Number(3), Number(0)});
+    expect_invalid(0x95, {Hex("0011"), max_i128, Number(1)});
+    expect_invalid(0x95, {Hex("0011"), Number(1), max_i128});
+
+    // SPLICE (0x96): bytes repl N(off) N(len) -> bytes[0:off] || repl || bytes[off+len:]
+    check_eq(0x96, {Hex("00112233"), Hex("aabb"), Number(1), Number(2)}, Hex("00aabb33"));
+    check_eq(0x96, {Hex("00112233"), Hex("aa"), Number(1), Number(2)}, Hex("00aa33"));
+    check_eq(0x96, {Hex("00112233"), Hex("aabbcc"), Number(1), Number(2)}, Hex("00aabbcc33"));
+    check_eq(0x96, {Hex("0011"), Hex("aa"), Number(0), Number(0)}, Hex("aa0011"));
+    check_eq(0x96, {Hex("0011"), Hex("aa"), Number(2), Number(0)}, Hex("0011aa"));
+    check_eq(0x96, {Hex("001122"), {}, Number(1), Number(1)}, Hex("0022"));
+    expect_invalid(0x96, {Hex("0011"), Hex("aa"), neg1, Number(1)});
+    expect_invalid(0x96, {Hex("0011"), Hex("aa"), Number(0), neg1});
+    expect_invalid(0x96, {Hex("0011"), Hex("aa"), Number(1), Number(2)});
+    expect_invalid(0x96, {Hex("0011"), Hex("aa"), Number(3), Number(0)});
+    expect_invalid(0x96, {Hex("0011"), Hex("aa"), max_i128, Number(1)});
+    expect_invalid(0x96, {Hex("0011"), Hex("aa"), Number(1), max_i128});
+
+    // SPLICE MAX_ELEMENT_BYTES boundary (8192 allowed, 8193 rejected)
+    const VmProfile full_profile{10000, 65535, 8192, 1000, 1000, 65536, 64, 1000000};
+    {
+        const VmBytes base(8190, 0x11);
+        const VmBytes repl(4, 0x22);
+        // 8190 - 2 + 4 = 8192 -> OK
+        const auto ok = EvaluateVm(VmBytes{0x96, 0x79, 0x4e},
+                                   {base, repl, Number(10), Number(2)}, full_profile);
+        CHECK(ok.status == VmStatus::Success);
+        // 8190 - 1 + 4 = 8193 -> Invalid
+        const auto bad = EvaluateVm(VmBytes{0x96, 0x79, 0x4e},
+                                    {base, repl, Number(10), Number(1)}, full_profile);
+        CHECK(bad.status == VmStatus::Invalid);
+    }
+
+    // Static cost & loop-widening checks for SLICE and SPLICE
+    {
+        const VmCostProfile approved = ApprovedVmCostProfile(1'000'000);
+        const VmBytes big(4096, 0xaa);
+        // Literal len=4 immediately before SLICE: bound = min(4, 4096) = 4.
+        // Script: 00 (off=0) 51 (len=4) 95 (SLICE) 79 (DROP) 4e (TRUE)
+        const VmBytes slice_lit = Hex("005195794e");
+        // Non-literal len (NOP between literal and SLICE): bound = 4096.
+        const VmBytes slice_nonlit = Hex("00516095794e");
+        const auto c_lit = EvaluateVmCharged(slice_lit, {big}, full_profile, approved);
+        const auto c_nonlit = EvaluateVmCharged(slice_nonlit, {big}, full_profile, approved);
+        CHECK(c_lit.invocation.status == VmStatus::Success);
+        CHECK(c_nonlit.invocation.status == VmStatus::Success);
+        // Literal SLICE result bound is 4 B (1 cu sized), non-literal is 4096 B (4 cu sized),
+        // plus DROP charges 1 cu/KiB on the result bound too -> c_nonlit > c_lit.
+        CHECK(c_nonlit.accounting_cost > c_lit.accounting_cost);
+
+        // Fixed-width SPLICE inside ENUMERATE keeps bound constant (no widening to 8192).
+        // Stack enters loop with [state(32 B)].
+        // Loop 4 times: drop index (79), push repl(4 B), push off(0), push len(4), SPLICE (96)
+        const VmBytes loop_const = Hex("5169 79 0401020304 00 51 96 6a 79 4e");
+        // Non-literal len (NOP before SPLICE) widens state to 8192 in loop!
+        const VmBytes loop_widen = Hex("5169 79 0401020304 00 51 60 96 6a 79 4e");
+        const auto l_const = EvaluateVmCharged(loop_const, {VmBytes(32, 0x55)},
+                                               full_profile, approved);
+        const auto l_widen = EvaluateVmCharged(loop_widen, {VmBytes(32, 0x55)},
+                                               full_profile, approved);
+        CHECK(l_const.invocation.status == VmStatus::Success);
+        CHECK(l_widen.invocation.status == VmStatus::Success);
+        // In loop_const, state stays 32 B (1 cu/KiB); in loop_widen, it widens to 8192 B (8 cu/KiB).
+        CHECK(l_widen.accounting_cost > l_const.accounting_cost + 20);
+    }
+
+    // SMT_ROOT (0xc7)
+    auto smt_node = [](uint8_t s, const Hash &l, const Hash &r) {
+        std::array<uint8_t, 66> pre;
+        pre[0] = 0x01;
+        pre[1] = s;
+        std::memcpy(pre.data() + 2, l.data(), 32);
+        std::memcpy(pre.data() + 34, r.data(), 32);
+        return TaggedHash(HashDomain::SmtNode, pre);
+    };
+    std::array<Hash, 256> empty{};
+    empty[0].fill(0);
+    for (size_t s = 0; s < 255; ++s)
+        empty[s + 1] = smt_node(uint8_t(s), empty[s], empty[s]);
+
+    // 1. All-zero leaf, key, mask, empty siblings -> empty tree root
+    const Hash empty_root = smt_node(255, empty[255], empty[255]);
+    {
+        auto to_hex = [](const Hash &h) {
+            constexpr char d[] = "0123456789abcdef";
+            std::string s;
+            s.reserve(64);
+            for (uint8_t b : h) {
+                s.push_back(d[b >> 4]);
+                s.push_back(d[b & 15]);
+            }
+            return s;
+        };
+        CHECK(to_hex(empty[0]) ==
+              "0000000000000000000000000000000000000000000000000000000000000000");
+        CHECK(to_hex(empty[1]) ==
+              "dc37ef4b4569d400dc8893bda9040c09eaa13b751bee1a09d3207dcf840280b3");
+        CHECK(to_hex(empty[2]) ==
+              "0f900348a08184815f7079b601d99869f9320f117a246e00c8d59b2393892fbc");
+        CHECK(to_hex(empty[3]) ==
+              "61ae2e9cbc271bb73bb8751bb660e3a37c4a702ca794adc22fc9f44b304b484f");
+        CHECK(to_hex(empty[255]) ==
+              "970b74f52a696c07089ba38e8522d976d5596355a0cbb0ff79cd86151117af84");
+        CHECK(to_hex(empty_root) ==
+              "4c14224b42b7826b8cbe563cd6f8e5947dab0bcabfd15d899014d8b282eabec9");
+        // Verify loop-widening & underflow static costs at launch limit (8192)
+        const VmCostProfile approved = ApprovedVmCostProfile(1'000'000);
+        CHECK(EvaluateVmCharged(Hex("95"), {}, full_profile, approved)
+                  .accounting_cost == 34);
+        CHECK(EvaluateVmCharged(Hex("96"), {}, full_profile, approved)
+                  .accounting_cost == 34);
+        CHECK(EvaluateVmCharged(
+                  Hex("51697910aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa005d966a"),
+                  {VmBytes(256, 0)}, full_profile, approved)
+                  .accounting_cost == 72);
+        CHECK(EvaluateVmCharged(
+                  Hex("51697910aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa005d98966a"),
+                  {VmBytes(256, 0)}, full_profile, approved)
+                  .accounting_cost == 113);
+        CHECK(EvaluateVmCharged(
+                  Hex("51697910aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa0055966a"),
+                  {VmBytes(256, 0)}, full_profile, approved)
+                  .accounting_cost == 100);
+        const VmBytes zero32(32, 0);
+        const VmBytes expected(empty_root.begin(), empty_root.end());
+        check_eq(0xc7, {zero32, zero32, zero32, {}}, expected);
+    }
+
+    // 2. Single-sibling proof at s=0 and s=255 with key_bit=0 and key_bit=1
+    {
+        Hash leaf{}, sib0{}, sib255{};
+        leaf.fill(0x11);
+        sib0.fill(0x22);
+        sib255.fill(0x33);
+        VmBytes key(32, 0);
+        key[0] = 0x01;   // s=0 -> key_bit=1 (acc right, sib0 left)
+        key[31] = 0x00;  // s=255 -> key_bit=0 (acc left, sib255 right)
+        VmBytes mask(32, 0);
+        mask[0] = 0x01;  // s=0
+        mask[31] = 0x80; // s=255
+        VmBytes siblings;
+        siblings.insert(siblings.end(), sib0.begin(), sib0.end());
+        siblings.insert(siblings.end(), sib255.begin(), sib255.end());
+
+        Hash acc = leaf;
+        for (size_t s = 0; s < 256; ++s) {
+            const bool kb = ((key[s / 8] >> (s % 8)) & 1) != 0;
+            Hash sib = empty[s];
+            if (s == 0) sib = sib0;
+            if (s == 255) sib = sib255;
+            acc = smt_node(uint8_t(s), kb ? sib : acc, kb ? acc : sib);
+        }
+        check_eq(0xc7,
+                 {VmBytes(leaf.begin(), leaf.end()), key, mask, siblings},
+                 VmBytes(acc.begin(), acc.end()));
+    }
+
+    // 3. Full 256-sibling proof (8,192 B == MAX_ELEMENT_BYTES) succeeds
+    {
+        Hash leaf{};
+        leaf.fill(0xab);
+        VmBytes key(32, 0x5a);
+        VmBytes mask(32, 0xff);
+        VmBytes siblings(256 * 32, 0);
+        Hash acc = leaf;
+        for (size_t s = 0; s < 256; ++s) {
+            Hash sib{};
+            sib.fill(uint8_t((s + 1) & 0xff));
+            sib[0] ^= 0x80; // guarantee != empty[s]
+            std::memcpy(siblings.data() + s * 32, sib.data(), 32);
+            const bool kb = ((key[s / 8] >> (s % 8)) & 1) != 0;
+            acc = smt_node(uint8_t(s), kb ? sib : acc, kb ? acc : sib);
+        }
+        VmBytes script{0xc7, 32};
+        script.insert(script.end(), acc.begin(), acc.end());
+        script.push_back(0x91);
+        const auto res = EvaluateVm(script,
+                                    {VmBytes(leaf.begin(), leaf.end()), key, mask, siblings},
+                                    full_profile);
+        CHECK(res.status == VmStatus::Success);
+    }
+
+    // 4. Non-canonical empty sibling rejection at s=0, s=1, s=255
+    for (size_t s : {size_t(0), size_t(1), size_t(255)}) {
+        VmBytes mask(32, 0);
+        mask[s / 8] = uint8_t(1u << (s % 8));
+        VmBytes sib(empty[s].begin(), empty[s].end());
+        expect_invalid(0xc7, {VmBytes(32, 1), VmBytes(32, 0), mask, sib});
+    }
+
+    // 5. Truncated / trailing siblings & bad operand lengths
+    {
+        VmBytes mask1(32, 0);
+        mask1[0] = 0x01;
+        expect_invalid(0xc7, {VmBytes(32, 0), VmBytes(32, 0), mask1, VmBytes(31, 1)});
+        expect_invalid(0xc7, {VmBytes(32, 0), VmBytes(32, 0), mask1, VmBytes(33, 1)});
+        expect_invalid(0xc7, {VmBytes(32, 0), VmBytes(32, 0), mask1, {}});
+        expect_invalid(0xc7, {VmBytes(32, 0), VmBytes(32, 0), VmBytes(32, 0), VmBytes(32, 1)});
+        expect_invalid(0xc7, {VmBytes(31, 0), VmBytes(32, 0), VmBytes(32, 0), {}});
+        expect_invalid(0xc7, {VmBytes(33, 0), VmBytes(32, 0), VmBytes(32, 0), {}});
+        expect_invalid(0xc7, {VmBytes(32, 0), VmBytes(31, 0), VmBytes(32, 0), {}});
+        expect_invalid(0xc7, {VmBytes(32, 0), VmBytes(32, 0), VmBytes(31, 0), {}});
+    }
+
+    // 6. SMT_ROOT fixed cost = 515 cu, result bound = 32
+    {
+        const VmCostProfile approved = ApprovedVmCostProfile(1'000'000);
+        // Script: c7 79 4e (3 structural bytes)
+        // c7: 515 cu; 79 (DROP on 32 B): 1 + ceil(32/1024) = 2 cu; 4e (OP_1 on 16 B): 1 + ceil(16/1024) = 2 cu
+        // Total = 3 + 515 + 2 + 2 = 522 cu!
+        const auto charged = EvaluateVmCharged(
+            Hex("c7794e"),
+            {VmBytes(32, 0), VmBytes(32, 0), VmBytes(32, 0), {}},
+            full_profile, approved);
+        CHECK(charged.invocation.status == VmStatus::Success);
+        CHECK(charged.accounting_cost == 522);
+        CHECK(charged.invocation.executed_cost == 522);
+    }
 }
 void NumericOpcodes() {
     using Signed = __int128_t;
@@ -3145,6 +3405,7 @@ int main() {
     ControlAndArithmetic();
     StackOpcodes();
     ByteOpcodes();
+    SliceSpliceAndSmtRoot();
     NumericOpcodes();
     BigIntAndZeroPadding();
     MerkleProofBounds();
