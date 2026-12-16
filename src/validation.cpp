@@ -11334,7 +11334,12 @@ static bool ContextualCheckBlock(const CBlock &block,
 
     const int64_t nLockTimeCutoff = nMedianTimePast;
 
-    const Consensus::Params params = chainman.GetConsensus();
+    Consensus::Params params = chainman.GetConsensus();
+    // The configured genesis commits to a symbolic version 1 transaction
+    // on mainnet. Retain finality and size checks during reindex and import.
+    if (!pindexPrev && block.GetHash() == params.hashGenesisBlock) {
+        params.allowLegacyTransactions = true;
+    }
 
     // Check transactions:
     // - canonical ordering
