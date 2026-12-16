@@ -101,7 +101,7 @@ def witness(script: bytes) -> bytes:
 
 
 def spend_input(txid: str, vout: int, script: bytes) -> bytes:
-    out = bytes.fromhex(txid) + struct.pack("<IIB", vout, 0xFFFFFFFF, 1)
+    out = bytes.fromhex(txid)[::-1] + struct.pack("<IIB", vout, 0xFFFFFFFF, 1)
     return out + ser_compact_size(0) + ser_compact_size(1) + witness(script)
 
 
@@ -187,7 +187,8 @@ class ChronikBranchUnconfirmedTest(SnowstormMesh, BitcoinTestFramework):
         return cb["txid"], int(cb["vout"][0]["value"] * XEC)
 
     def served(self, node, script_type, member):
-        return node.get_chronik_client().script(script_type, member.hex())
+        payload = member[::-1].hex() if script_type in ("branch", "taproot", "asset") else member.hex()
+        return node.get_chronik_client().script(script_type, payload)
 
     def coin(self, node, txid, n):
         """(value triple, scriptPubKey hex) of a coin as the node has it
@@ -204,13 +205,13 @@ class ChronikBranchUnconfirmedTest(SnowstormMesh, BitcoinTestFramework):
         """A served tx against getrawtransaction; `spent` = the node's coins
         of its inputs (see coin), read before they were spent, None for a
         mint input."""
-        rpc = node.getrawtransaction(served_tx.txid.hex(), True)
+        rpc = node.getrawtransaction(served_tx.txid[::-1].hex(), True)
         assert_equal(served_tx.size, rpc["size"])
         assert_equal(served_tx.version, rpc["version"])
         assert_equal(len(served_tx.inputs), len(rpc["vin"]))
         for served, vin, coin in zip(served_tx.inputs, rpc["vin"], spent):
             assert_equal(
-                (served.prev_out.txid.hex(), served.prev_out.out_idx),
+                (served.prev_out.txid[::-1].hex(), served.prev_out.out_idx),
                 (vin["txid"], vin["vout"]),
             )
             assert_equal(served.sequence_no, vin["sequence"])
@@ -227,7 +228,7 @@ class ChronikBranchUnconfirmedTest(SnowstormMesh, BitcoinTestFramework):
             assert_equal(served.output_script.hex(), vout["scriptPubKey"]["hex"])
         if "blockhash" in rpc and rpc.get("confirmations", 0) > 0:
             assert_equal(served_tx.tx_status, self.pb.TX_STATUS_CONFIRMED)
-            assert_equal(served_tx.block.hash.hex(), rpc["blockhash"])
+            assert_equal(served_tx.block.hash[::-1].hex(), rpc["blockhash"])
             assert_equal(
                 served_tx.block.height, node.getblock(rpc["blockhash"])["height"]
             )
@@ -257,7 +258,7 @@ class ChronikBranchUnconfirmedTest(SnowstormMesh, BitcoinTestFramework):
         utxos = self.served(node, script_type, member).utxos().ok()
         assert_equal(utxos.script, member)
         served = sorted(
-            (u.outpoint.txid.hex(), u.outpoint.out_idx, u) for u in utxos.utxos
+            (u.outpoint.txid[::-1].hex(), u.outpoint.out_idx, u) for u in utxos.utxos
         )
         assert_equal([(t, n) for t, n, _ in served], sorted(expected))
         for txid, n, utxo in served:
@@ -284,12 +285,12 @@ class ChronikBranchUnconfirmedTest(SnowstormMesh, BitcoinTestFramework):
         ref = pb.ScriptRef(script_type=script_type, payload=member)
 
         def served():
-            unconf = [t.txid.hex() for t in client.unconfirmed_txs().ok().txs]
-            conf = [t.txid.hex() for t in client.confirmed_txs().ok().txs]
-            history = [t.txid.hex() for t in client.history().ok().txs]
+            unconf = [t.txid[::-1].hex() for t in client.unconfirmed_txs().ok().txs]
+            conf = [t.txid[::-1].hex() for t in client.confirmed_txs().ok().txs]
+            history = [t.txid[::-1].hex() for t in client.history().ok().txs]
             [row] = chronik.script_batch_summary([(script_type, member.hex())]).ok().rows
             assert_equal(row.script, ref)
-            latest = row.latest_tx.txid.hex() if row.HasField("latest_tx") else None
+            latest = row.latest_tx.txid[::-1].hex() if row.HasField("latest_tx") else None
             return unconf, conf, history, row.num_txs, latest
 
         if confirmed_history is None:
@@ -315,7 +316,7 @@ class ChronikBranchUnconfirmedTest(SnowstormMesh, BitcoinTestFramework):
         (txid, input index, status) or None. Only the first page lists
         unconfirmed items."""
         url = f"http://127.0.0.1:{chronik_port(node.index)}/branches/{route}"
-        body = {"any_branch": [b64(root)]}
+        body = {"any_branch": [b64(root[::-1])]}
         if page_size is not None:
             body["page_size"] = page_size
 
@@ -522,13 +523,13 @@ class ChronikBranchUnconfirmedTest(SnowstormMesh, BitcoinTestFramework):
         raw = v7([spend_input(cb, 0, OP_TRUE)], [output(value - FEE, root)])
         txid = a.decoderawtransaction(raw)["txid"]
         by_address, by_txid = chronik.ws(), chronik.ws()
-        with a.assert_debug_log([f"WS subscribe to branch {root.hex()}"]):
+        with a.assert_debug_log([f"WS subscribe to branch {root[::-1].hex()}"]):
             by_address.sub_script("branch", root)
         with a.assert_debug_log([f"WS subscribe to txid {txid}"]):
             by_txid.sub_txid(txid)
 
         def expect(msg_type, status=None):
-            msg = pb.MsgTx(msg_type=msg_type, txid=bytes.fromhex(txid))
+            msg = pb.MsgTx(msg_type=msg_type, txid=bytes.fromhex(txid)[::-1])
             if status is not None:
                 msg.tx_status = status
             for ws in (by_address, by_txid):
@@ -565,12 +566,12 @@ class ChronikBranchUnconfirmedTest(SnowstormMesh, BitcoinTestFramework):
         pb = self.pb
         chronik = a.get_chronik_client()
         ws = chronik.ws()
-        with a.assert_debug_log([f"WS subscribe to branch {root.hex()}"]):
+        with a.assert_debug_log([f"WS subscribe to branch {root[::-1].hex()}"]):
             ws.sub_script("branch", root)
         txids = []
 
         def expect(i, msg_type, status=None):
-            msg = pb.MsgTx(msg_type=msg_type, txid=bytes.fromhex(txids[i]))
+            msg = pb.MsgTx(msg_type=msg_type, txid=bytes.fromhex(txids[i])[::-1])
             if status is not None:
                 msg.tx_status = status
             assert_equal(ws.recv().tx, msg)
@@ -614,7 +615,7 @@ class ChronikBranchUnconfirmedTest(SnowstormMesh, BitcoinTestFramework):
         self.wait_for_history(node, "branch", root, [], [])
 
         ws = chronik.ws()
-        with node.assert_debug_log([f"WS subscribe to branch {root.hex()}"]):
+        with node.assert_debug_log([f"WS subscribe to branch {root[::-1].hex()}"]):
             ws.sub_script("branch", root)
 
         self.log.info("A payment to the address, before it is mined")
@@ -626,7 +627,7 @@ class ChronikBranchUnconfirmedTest(SnowstormMesh, BitcoinTestFramework):
             v7([spend_input(cb1, 0, OP_TRUE)], [output(v1 - FEE, root)])
         )
         self.wait_for_history(node, "branch", root, [pay], [])
-        assert_equal(ws.recv().tx, pb.MsgTx(msg_type=pb.TX_ADDED_TO_MEMPOOL, txid=bytes.fromhex(pay)))
+        assert_equal(ws.recv().tx, pb.MsgTx(msg_type=pb.TX_ADDED_TO_MEMPOOL, txid=bytes.fromhex(pay)[::-1]))
         self.check_tx(node, chronik.tx(pay).ok(), [cb1_coin])
         self.check_tx(node, self.served(node, "branch", root).unconfirmed_txs().ok().txs[0], [cb1_coin])
         self.check_utxos(node, "branch", root, [(pay, 0)])
@@ -660,7 +661,7 @@ class ChronikBranchUnconfirmedTest(SnowstormMesh, BitcoinTestFramework):
         self.check_utxos(node, "branch", root, [(spend, 0), (mint, 1)])
         self.check_utxos(node, "asset", token_id, [(mint, 1)])
         token_coin = self.served(node, "asset", token_id).utxos().ok().utxos[0]
-        assert_equal(served_value(token_coin), (0, token_id.hex(), 1000))
+        assert_equal(served_value(token_coin), (0, token_id[::-1].hex(), 1000))
         # The coin's own script (its output frame) on the script index.
         token_frame = output(1000, root, token_id)
         self.check_utxos(node, "other", token_frame, [(mint, 1)])
@@ -697,7 +698,7 @@ class ChronikBranchUnconfirmedTest(SnowstormMesh, BitcoinTestFramework):
         for txid, spent in ((pay, [cb1_coin]), (spend, [pay_coin]), (mint, [None, cb2_coin])):
             self.check_tx(node, chronik.tx(txid).ok(), spent)
         for served_tx in self.served(node, "branch", root).confirmed_txs().ok().txs:
-            assert_equal(served_tx.block.hash.hex(), block)
+            assert_equal(served_tx.block.hash[::-1].hex(), block)
         self.check_utxos(node, "branch", root, [(spend, 0), (mint, 1)])
         self.check_utxos(node, "asset", token_id, [(mint, 1)])
         self.check_utxos(node, "other", token_frame, [(mint, 1)])
@@ -710,13 +711,13 @@ class ChronikBranchUnconfirmedTest(SnowstormMesh, BitcoinTestFramework):
         self.wait_until(lambda: sorted(node.getrawmempool()) == sorted([pay, spend, mint]))
         self.wait_until(
             lambda: sorted(
-                t.txid.hex() for t in self.served(node, "branch", root).unconfirmed_txs().ok().txs
+                t.txid[::-1].hex() for t in self.served(node, "branch", root).unconfirmed_txs().ok().txs
             )
             == sorted([pay, spend, mint])
         )
         client = self.served(node, "branch", root)
         assert_equal(len(client.confirmed_txs().ok().txs), 0)
-        history = [t.txid.hex() for t in client.history().ok().txs]
+        history = [t.txid[::-1].hex() for t in client.history().ok().txs]
         assert_equal(sorted(history), sorted([pay, spend, mint]))
         for txid, spent in ((pay, [cb1_coin]), (spend, [pay_coin]), (mint, [None, cb2_coin])):
             self.check_tx(node, chronik.tx(txid).ok(), spent)

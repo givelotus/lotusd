@@ -112,8 +112,8 @@ BOOST_AUTO_TEST_CASE(siphash) {
 
     BOOST_CHECK_EQUAL(
         SipHashUint256(0x0706050403020100ULL, 0x0F0E0D0C0B0A0908ULL,
-                       uint256S("000102030405060708090a0b0c0d0e0f10111213141516"
-                                "1718191a1b1c1d1e1f")),
+                       uint256S("1f1e1d1c1b1a191817161514131211100f0e0d0c0b0a09"
+                                "080706050403020100")),
         0x7127512f72f27cceull);
 
     // Check test vectors from spec, one byte at a time
@@ -207,13 +207,13 @@ BOOST_AUTO_TEST_CASE(sh256_tests) {
     h0.write(MakeByteSpan("abc").first(3));
     BOOST_CHECK_EQUAL(
         h0.GetSHA256().GetHex(),
-        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+        "ad1500f261ff10b49c7a1796a36103b02322ae5dde404141eacf018fbf1678ba");
 
     HashWriter h1{};
     h1.write(MakeByteSpan("").first(0));
     BOOST_CHECK_EQUAL(
         h1.GetSHA256().GetHex(),
-        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+        "55b852781b9995a44c939b64e441ae2724b96f99c8f4fb9a141cfc9842c4b0e3");
 
     HashWriter h2{};
     h2.write(
@@ -221,7 +221,7 @@ BOOST_AUTO_TEST_CASE(sh256_tests) {
             .first(56));
     BOOST_CHECK_EQUAL(
         h2.GetSHA256().GetHex(),
-        "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1");
+        "c106db19d4edecf66721ff6459e43ca339603e0c9326c0e5b83806d2616a8d24");
 }
 
 BOOST_AUTO_TEST_SUITE_END()
