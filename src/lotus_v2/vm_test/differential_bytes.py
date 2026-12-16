@@ -149,4 +149,29 @@ for _ in range(100):
           (data[:off] + repl + data[off + length:],) if splice_ok else None)
     count += 2
 
+# POPCOUNT (0x97): set bits of the operand as a 16-byte number.
+for _ in range(100):
+    data = rng.randbytes(rng.randrange(0, 129))
+    check(0x97, (data,), (number(sum(bin(byte).count("1") for byte in data)),))
+    count += 1
+check(0x97, (), None)
+count += 1
+
+# KECCAK256 (0xb7): Ethereum's Keccak-256 (padding 0x01, not SHA3's 0x06).
+# Digests from @noble/hashes keccak_256; patterned input byte i = 7i + 3.
+KECCAK = (
+    (b"", "c5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470"),
+    (b"abc", "4e03657aea45a94fc7d47ba826c8d667c0d1e6e33a64a036ec44f58fa12d6c45"),
+    (135, "00ef96af9cf4b24c7f269d922294444a197d0a33638c2e56634c57e892103a8f"),
+    (136, "742061bcad767ed4c4f5883b1dcb1aad11afdcc140dc469d953759b127b9f9ed"),
+    (137, "e3371f61e770abf254c34239c3b0099ad90594507415bc81dd0a10b9692bbf2a"),
+)
+for data, digest in KECCAK:
+    if isinstance(data, int):
+        data = bytes((7 * i + 3) & 0xFF for i in range(data))
+    check(0xb7, (data,), (bytes.fromhex(digest),), bigint=len(data) > 128)
+    count += 1
+check(0xb7, (), None)
+count += 1
+
 print(f"{count} independent byte-operation vectors agree with native VM")
