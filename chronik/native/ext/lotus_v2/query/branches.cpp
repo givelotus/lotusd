@@ -209,7 +209,8 @@ Page Query(const PostingSource &source, const BranchFilter &filter_in,
             throw QueryError::Source("invalid posting record");
         }
         const bool eligible =
-            kind.utxos ? !record->output.IsBurn() && !record->spend
+            kind.utxos ? !record->output.IsBurn() && !record->spend &&
+                             record->creation.height > 0
                        : kind.include_burn || !record->output.IsBurn();
         if (eligible && filter.Matches(record->output)) {
             std::vector<uint8_t> matching_positions =
