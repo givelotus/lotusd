@@ -8,6 +8,7 @@
 #include <coins.h>
 #include <config.h>
 #include <consensus/amount.h>
+#include <consensus/split_marker.h>
 #include <consensus/validation.h>
 #include <core_io.h>
 #include <index/txindex.h>
@@ -1120,7 +1121,14 @@ static RPCHelpMan decodepsbt() {
 
                 outputs.push_back(std::move(out));
 
-                // Fee calculation
+                // Fee calculation. The split marker (ADR 004, rule 1)
+                // carries -2 satoshis, outside the money range: it is
+                // excluded from the output sum like every other value sum,
+                // so a marker PSBT reports its fee exactly instead of
+                // hiding it.
+                if (IsSplitMarkerOutput(psbtx.tx->vout[i])) {
+                    continue;
+                }
                 if (MoneyRange(psbtx.tx->vout[i].nValue) &&
                     MoneyRange(output_value + psbtx.tx->vout[i].nValue)) {
                     output_value += psbtx.tx->vout[i].nValue;

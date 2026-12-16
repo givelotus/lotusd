@@ -8,6 +8,8 @@
 #include <common/system.h>
 #include <config.h>
 #include <consensus/amount.h>
+#include <consensus/chain_anchor.h>
+#include <consensus/split_marker.h>
 #include <consensus/validation.h>
 #include <core_io.h>
 #include <interfaces/chain.h>
@@ -3371,11 +3373,36 @@ void FundTransaction(CWallet *const pwallet, CMutableTransaction &tx,
                            "TX must have at least one output");
     }
 
-    if (change_position != -1 &&
-        (change_position < 0 ||
-         (unsigned int)change_position > tx.vout.size())) {
-        throw JSONRPCError(RPC_INVALID_PARAMETER,
-                           "changePosition out of bounds");
+    // The split marker (ADR 004, rule 1) is only ever shaped as the very
+    // last output with exactly -2 satoshis. Accept it there (so a caller
+    // that already added it is not double-appended), but reject any other
+    // placement or value outright: it could never be a valid transaction.
+    bool tx_has_marker = false;
+    size_t marker_pos = tx.vout.size() - 1;
+    if (IsSplitMarkerOutput(tx.vout.back())) {
+        tx_has_marker = true;
+    } else {
+        for (size_t idx = 0; idx < tx.vout.size(); idx++) {
+            if (IsSplitMarkerScript(tx.vout[idx].scriptPubKey)) {
+                throw JSONRPCError(
+                    RPC_INVALID_PARAMETER,
+                    "The split marker output must be the last "
+                    "output with exactly -2 satoshis (output " +
+                        std::to_string(idx) + " carries the marker script "
+                        "instead)");
+            }
+        }
+    }
+
+    if (change_position != -1) {
+        // A change output may only land at or before the split marker: the
+        // marker must stay the last output.
+        const int max_change_position =
+            tx_has_marker ? int(tx.vout.size()) - 1 : int(tx.vout.size());
+        if (change_position < 0 || change_position > max_change_position) {
+            throw JSONRPCError(RPC_INVALID_PARAMETER,
+                               "changePosition out of bounds");
+        }
     }
 
     for (size_t idx = 0; idx < subtractFeeFromOutputs.size(); idx++) {
@@ -3394,6 +3421,13 @@ void FundTransaction(CWallet *const pwallet, CMutableTransaction &tx,
             throw JSONRPCError(
                 RPC_INVALID_PARAMETER,
                 strprintf("Invalid parameter, position too large: %d", pos));
+        }
+        if (tx_has_marker && pos == int(marker_pos)) {
+            throw JSONRPCError(
+                RPC_INVALID_PARAMETER,
+                strprintf("Invalid parameter, the split marker output "
+                          "carries no fee to subtract: %d",
+                          pos));
         }
         setSubtractFeeFromOutputs.insert(pos);
     }
@@ -3668,6 +3702,23 @@ RPCHelpMan signrawtransactionwithwallet() {
                 throw JSONRPCError(
                     RPC_INVALID_PARAMETER,
                     "Signature must use SIGHASH_FORKID or SIGHASH_LOTUS");
+            }
+
+            // ADR 004, rule 3: NONE and SINGLE are refused with a clear
+            // error naming the rule while the chain-anchor rules are active.
+            if (ChainAnchorRuleRefusesSigHash(nHashType)) {
+                throw JSONRPCError(RPC_INVALID_PARAMETER,
+                                   CHAIN_ANCHOR_SIGHASH_REFUSAL);
+            }
+
+            // ADR 004, rule 2: never sign against a zero anchor. While the
+            // rules are active the anchor must have been observed; the
+            // unobserved case refuses instead of producing a signature the
+            // network would reject.
+            if (IsChainAnchorRuleActive() &&
+                pwallet->chain().getChainAnchor().IsNull()) {
+                throw JSONRPCError(RPC_WALLET_ERROR,
+                                   CHAIN_ANCHOR_UNOBSERVED_REFUSAL);
             }
 
             // Script verification errors
@@ -4615,6 +4666,20 @@ static RPCHelpMan walletprocesspsbt() {
                 throw JSONRPCError(
                     RPC_INVALID_PARAMETER,
                     "Signature must use SIGHASH_FORKID or SIGHASH_LOTUS");
+            }
+
+            // ADR 004, rule 3: NONE and SINGLE are refused with a clear
+            // error naming the rule while the chain-anchor rules are active.
+            if (ChainAnchorRuleRefusesSigHash(nHashType)) {
+                throw JSONRPCError(RPC_INVALID_PARAMETER,
+                                   CHAIN_ANCHOR_SIGHASH_REFUSAL);
+            }
+
+            // ADR 004, rule 2: never sign against a zero anchor.
+            if (IsChainAnchorRuleActive() &&
+                pwallet->chain().getChainAnchor().IsNull()) {
+                throw JSONRPCError(RPC_WALLET_ERROR,
+                                   CHAIN_ANCHOR_UNOBSERVED_REFUSAL);
             }
 
             // Fill transaction with our data and also sign

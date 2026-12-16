@@ -147,6 +147,13 @@ public:
     //! replay protection is not active.
     virtual uint32_t getChainForkId() = 0;
 
+    //! The validating chain's block hash at the anchor height (ADR 004, rule
+    //! 2), committed to every signature while the chain-anchor rules are
+    //! active. Returns a null uint256 while the anchor block has not been
+    //! observed yet; signers must then refuse to sign under the rules rather
+    //! than sign against a zero anchor.
+    virtual uint256 getChainAnchor() = 0;
+
     //! Get block hash. Height must be valid or this function will abort.
     virtual BlockHash getBlockHash(int height) = 0;
 

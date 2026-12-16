@@ -4,6 +4,7 @@
 
 #include <wallet/receive.h>
 
+#include <consensus/split_marker.h>
 #include <consensus/validation.h>
 #include <wallet/transaction.h>
 #include <wallet/wallet.h>
@@ -50,6 +51,12 @@ bool AllInputsMine(const CWallet &wallet, const CTransaction &tx,
 
 Amount OutputGetCredit(const CWallet &wallet, const CTxOut &txout,
                        const isminefilter &filter) {
+    // The split marker (ADR 004, rule 1) is never a coin and its -2 value
+    // is outside MoneyRange: skip it here like the value sums do, instead of
+    // throwing while the wallet accounts for its own transactions.
+    if (IsSplitMarkerOutput(txout)) {
+        return Amount::zero();
+    }
     if (!MoneyRange(txout.nValue)) {
         throw std::runtime_error(std::string(__func__) +
                                  ": value out of range");
@@ -101,6 +108,11 @@ bool OutputIsChange(const CWallet &wallet, const CTxOut &txout) {
 
 Amount OutputGetChange(const CWallet &wallet, const CTxOut &txout) {
     AssertLockHeld(wallet.cs_wallet);
+    // The split marker (ADR 004, rule 1) carries -2 satoshis, outside
+    // MoneyRange: it is never change, skip it.
+    if (IsSplitMarkerOutput(txout)) {
+        return Amount::zero();
+    }
     if (!MoneyRange(txout.nValue)) {
         throw std::runtime_error(std::string(__func__) +
                                  ": value out of range");
@@ -279,6 +291,13 @@ void CachedTxGetAmounts(const CWallet &wallet, const CWalletTx &wtx,
     // Sent/received.
     for (unsigned int i = 0; i < wtx.tx->vout.size(); ++i) {
         const CTxOut &txout = wtx.tx->vout[i];
+        // The split marker (ADR 004, rule 1) is not a payment: its -2 value
+        // is excluded from the value sums, so it is left out of the
+        // sent/received entries as well (the fee already uses GetValueOut,
+        // which skips it).
+        if (IsSplitMarkerOutput(txout)) {
+            continue;
+        }
         isminetype fIsMine = wallet.IsMine(txout);
         // Only need to handle txouts if AT LEAST one of these is true:
         //   1) they debit from us (sent)

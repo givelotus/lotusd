@@ -29,7 +29,7 @@ from test_framework.messages import (
 )
 from test_framework.script import CScript
 from test_framework.test_framework import BitcoinTestFramework
-from test_framework.util import assert_equal
+from test_framework.util import assert_equal, assert_raises_rpc_error
 
 # The ADR 004 split marker.
 MARKER_SCRIPT_HEX = "76a9143cef0aa1e78a891f8aa34e08831605e085fbc67488ac"
@@ -144,11 +144,12 @@ class ChainAnchorTest(BitcoinTestFramework):
             CTxOut(next_amount - FEE, script),
             CTxOut(MARKER_VALUE, MARKER_SCRIPT),
         ])
-        # The sighash dispatch refuses them, so signing cannot complete;
-        # the named-RPC-error surface is the signing-surfaces port's scope.
+        # The refusal is a clear RPC error naming the rule, not a per-input
+        # signing failure.
         for refused in ("NONE|FORKID", "SINGLE|FORKID"):
-            result = self.sign(refusal_hex, refused)
-            assert_equal(result["complete"], False)
+            assert_raises_rpc_error(
+                -8, "refused by the chain anchor rule",
+                self.sign, refusal_hex, refused)
         for accepted in ("ALL|FORKID", "ALL|FORKID|ANYONECANPAY"):
             self.sign_and_expect(refusal_hex, accepted)
 
