@@ -57,7 +57,8 @@ DataStream VersionMessage(const CService &service, std::string subver) {
     message << PROTOCOL_VERSION << uint64_t{NODE_NETWORK} << GetTime()
             << uint64_t{0} << WithParams(CNetAddr::V1, service)
             << uint64_t{0} << WithParams(CNetAddr::V1, CService{})
-            << uint64_t{1} << subver << int32_t{0};
+            << uint64_t{1} << subver << int32_t{0} << false << uint64_t{0}
+            << Params().GenesisBlock().GetHash();
     return message;
 }
 

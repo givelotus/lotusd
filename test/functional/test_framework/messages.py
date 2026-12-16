@@ -2103,6 +2103,12 @@ class CMerkleBlock:
         return f"CMerkleBlock(header={self.header!r}, txn={self.txn!r})"
 
 
+# Genesis block hash for regtest (shared with blocktools and p2p without pulling
+# in cdefs.py at import time).
+REGTEST_GENESIS_BLOCK_HASH = (
+    "a5333ff94c5e5c1d82649917d3f6ed5def793feebd91a9afbf4ec7e349d5c440"
+)
+
 # Objects that correspond to messages on the wire
 
 
@@ -2110,6 +2116,7 @@ class msg_version:
     __slots__ = (
         "addrFrom",
         "addrTo",
+        "genesis_hash",
         "nNonce",
         "relay",
         "nServices",
@@ -2121,7 +2128,7 @@ class msg_version:
     )
     msgtype = b"version"
 
-    def __init__(self):
+    def __init__(self, genesis_hash=0):
         self.nVersion = 0
         self.nServices = 0
         self.nTime = int(time.time())
@@ -2132,6 +2139,7 @@ class msg_version:
         self.nStartingHeight = -1
         self.relay = 0
         self.nExtraEntropy = random.getrandbits(64)
+        self.genesis_hash = genesis_hash
 
     def deserialize(self, f):
         self.nVersion = int.from_bytes(f.read(4), "little", signed=True)
@@ -2150,9 +2158,10 @@ class msg_version:
         self.relay = int.from_bytes(f.read(1), "little")
 
         self.nExtraEntropy = int.from_bytes(f.read(8), "little")
+        self.genesis_hash = deser_uint256(f)
 
     def serialize(self) -> bytes:
-        return (
+        r = (
             self.nVersion.to_bytes(4, "little", signed=True)
             + self.nServices.to_bytes(8, "little")
             + self.nTime.to_bytes(8, "little", signed=True)
@@ -2164,14 +2173,20 @@ class msg_version:
             + self.relay.to_bytes(1, "little")
             + self.nExtraEntropy.to_bytes(8, "little")
         )
+        if self.genesis_hash is not None:
+            r += ser_uint256(self.genesis_hash)
+        return r
 
     def __repr__(self):
+        genesis_repr = (
+            "None" if self.genesis_hash is None else f"0x{self.genesis_hash:064x}"
+        )
         return (
             f"msg_version(nVersion={self.nVersion} nServices={self.nServices} "
             f"nTime={self.nTime} addrTo={self.addrTo!r} addrFrom={self.addrFrom!r} "
             f"nNonce=0x{self.nNonce:016X} strSubVer={self.strSubVer} "
             f"nStartingHeight={self.nStartingHeight} relay={self.relay} "
-            f"nExtraEntropy={self.nExtraEntropy})"
+            f"nExtraEntropy={self.nExtraEntropy} genesis_hash={genesis_repr})"
         )
 
 
@@ -3569,3 +3584,22 @@ class TestFrameworkMessages(unittest.TestCase):
         msg_proof = msg_avaproof()
         msg_proof.proof = avaproof
         self.assertEqual(ToHex(msg_proof), proof_hex)
+
+    def test_msg_version_genesis_hash_round_trip(self):
+        genesis = int("11" * 32, 16)
+        v = msg_version(genesis_hash=genesis)
+        v.nVersion = 70018
+        v.nServices = NODE_NETWORK
+        v.strSubVer = "/lotus-test/"
+        v.nStartingHeight = 42
+        v.relay = 1
+        raw = v.serialize()
+
+        decoded = msg_version()
+        decoded.deserialize(BytesIO(raw))
+        self.assertEqual(decoded.nVersion, 70018)
+        self.assertEqual(decoded.genesis_hash, genesis)
+        self.assertEqual(decoded.serialize(), raw)
+
+        v.genesis_hash = None
+        self.assertEqual(v.serialize(), raw[:-32])
