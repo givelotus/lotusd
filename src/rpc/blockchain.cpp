@@ -2211,7 +2211,9 @@ static RPCHelpMan getblockmonetarystate() {
             result.pushKV("committed", HexStr(committed));
             result.pushKV("core", HexStr(Span<const uint8_t>(record.data(),
                                                              record.size())));
-            result.pushKV("history_root", HexStr(monetary.history_root));
+            result.pushKV(
+                "history_root",
+                uint256(Span<const uint8_t>(monetary.history_root)).GetHex());
             lotus::v2::Hash utxo_root;
             if (GetRecordedBlockUtxoRoot(hash, utxo_root)) {
                 result.pushKV(
