@@ -30,6 +30,37 @@ def hex_switchEndian(s):
     return b"".join(pairList[::-1]).decode()
 
 
+def uint32(x):
+    return x & 0xFFFFFFFF
+
+
+def bytereverse(x):
+    return uint32(
+        (
+            ((x) << 24)
+            | (((x) << 8) & 0x00FF0000)
+            | (((x) >> 8) & 0x0000FF00)
+            | ((x) >> 24)
+        )
+    )
+
+
+def bufreverse(in_buf):
+    out_words = []
+    for i in range(0, len(in_buf), 4):
+        word = struct.unpack("@I", in_buf[i : i + 4])[0]
+        out_words.append(struct.pack("@I", bytereverse(word)))
+    return b"".join(out_words)
+
+
+def wordreverse(in_buf):
+    out_words = []
+    for i in range(0, len(in_buf), 4):
+        out_words.append(in_buf[i : i + 4])
+    out_words.reverse()
+    return b"".join(out_words)
+
+
 _BLAKE3_IV = [
     0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A,
     0x510E527F, 0x9B05688C, 0x1F83D9AB, 0x5BE0CD19,
@@ -118,8 +149,11 @@ def calc_hdr_hash(blk_hdr, chain_id):
 
 
 def calc_hash_str(blk_hdr, chain_id):
-    # The node writes a block hash as the hex of its bytes in order.
-    return calc_hdr_hash(blk_hdr, chain_id).hex()
+    blockhash = calc_hdr_hash(blk_hdr, chain_id)
+    blockhash = bufreverse(blockhash)
+    blockhash = wordreverse(blockhash)
+    hash_str = blockhash.hex()
+    return hash_str
 
 
 def get_blk_dt(blk_hdr):
