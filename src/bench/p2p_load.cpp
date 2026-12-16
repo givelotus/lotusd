@@ -97,7 +97,8 @@ int main(int argc, char **argv) {
                               WithParams(CNetAddr::V1, CService{}),
                               uint64_t(i + start),
                               std::string("/load-only:0.1/"), int32_t(0), true,
-                              uint64_t(i)));
+                              uint64_t(i),
+                              cfg.GetChainParams().GenesisBlock().GetHash()));
         }
         std::atomic<size_t> ready{0}, finished{0};
         std::atomic<bool> failed{false};
