@@ -130,7 +130,7 @@ static_assert(!AcceptsFreeKey<std::string>);
 
 uint256 SomeHash() {
     return uint256S(
-        "efcdab8967452301efcdab8967452301efcdab89674523010000000000000000");
+        "00000000000000000123456789abcdef0123456789abcdef0123456789abcdef");
 }
 } // namespace
 
@@ -425,8 +425,8 @@ BOOST_AUTO_TEST_CASE(event_text_and_json) {
                 "[net] New peer connected: peer=17 addr=203.0.113.7:10605 "
                 "transport=wss "
                 "block_hash="
-                "efcdab8967452301efcdab8967452301efcdab896745230100000000000000"
-                "00"
+                "00000000000000000123456789abcdef0123456789abcdef0123456789abcd"
+                "ef"
                 " bytes=712345 duration_us=1500 "
                 "user_agent=\"/Lotus:1.0 \\\"x\\\"/\"");
         } else {
