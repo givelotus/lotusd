@@ -332,7 +332,7 @@ def cmd_fixture(args):
 
 
 def build_fixture(node, args, rng):
-    prev = bytes.fromhex(node.rpc("getblockhash", 0))
+    prev = bytes.fromhex(node.rpc("getblockhash", 0))[::-1]
     height = 0
     n_test = args.blocks
     n_fanout_blocks = (

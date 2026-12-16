@@ -22,7 +22,6 @@ from test_framework.messages import (
     NODE_NETWORK,
     NODE_TXRELAY_SHORTIDS,
     TXRELAY_INVSHORT,
-    hash_as_number,
     msg_invshort,
     msg_sendinvshort,
     ser_compact_size,
@@ -139,10 +138,7 @@ class ShortIdLateReplyTest(BitcoinTestFramework):
         return peer
 
     def short_id(self, tx):
-        return (
-            siphash256(self.k0, self.k1, hash_as_number(bytes.fromhex(tx.txid_hex)))
-            or 1
-        )
+        return siphash256(self.k0, self.k1, tx.txid_int) or 1
 
     def announce(self, peer, tx):
         """Announce tx and wait for the node to ask for it."""

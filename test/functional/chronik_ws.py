@@ -139,7 +139,7 @@ class ChronikWsTest(BitcoinTestFramework):
             pb.WsMsg(
                 block=pb.MsgBlock(
                     msg_type=pb.BLK_CONNECTED,
-                    block_hash=bytes.fromhex(tip),
+                    block_hash=bytes.fromhex(tip)[::-1],
                     block_height=height,
                     block_timestamp=now,
                 )
@@ -153,7 +153,7 @@ class ChronikWsTest(BitcoinTestFramework):
             pb.WsMsg(
                 block=pb.MsgBlock(
                     msg_type=pb.BLK_FINALIZED,
-                    block_hash=bytes.fromhex(tip),
+                    block_hash=bytes.fromhex(tip)[::-1],
                     block_height=height,
                     block_timestamp=now,
                 )
@@ -183,7 +183,7 @@ class ChronikWsTest(BitcoinTestFramework):
             pb.WsMsg(
                 block=pb.MsgBlock(
                     msg_type=pb.BLK_DISCONNECTED,
-                    block_hash=bytes.fromhex(tip),
+                    block_hash=bytes.fromhex(tip)[::-1],
                     block_height=height,
                     block_timestamp=now,
                     coinbase_data=coinbase_data,
@@ -212,7 +212,7 @@ class ChronikWsTest(BitcoinTestFramework):
         msg = pb.WsMsg(
             tx=pb.MsgTx(
                 msg_type=pb.TX_ADDED_TO_MEMPOOL,
-                txid=bytes.fromhex(txid),
+                txid=bytes.fromhex(txid)[::-1],
             )
         )
         assert_equal(ws.recv(), msg)
@@ -225,7 +225,7 @@ class ChronikWsTest(BitcoinTestFramework):
             pb.WsMsg(
                 tx=pb.MsgTx(
                     msg_type=pb.TX_CONFIRMED,
-                    txid=bytes.fromhex(txid),
+                    txid=bytes.fromhex(txid)[::-1],
                 )
             ),
         )
@@ -235,7 +235,7 @@ class ChronikWsTest(BitcoinTestFramework):
                 pb.WsMsg(
                     tx=pb.MsgTx(
                         msg_type=pb.TX_CONFIRMED,
-                        txid=bytes.fromhex(txid),
+                        txid=bytes.fromhex(txid)[::-1],
                     )
                 )
                 for txid in node.getblock(tip)["tx"]
@@ -246,7 +246,7 @@ class ChronikWsTest(BitcoinTestFramework):
         msg = pb.WsMsg(
             tx=pb.MsgTx(
                 msg_type=pb.TX_ADDED_TO_MEMPOOL,
-                txid=bytes.fromhex(txid),
+                txid=bytes.fromhex(txid)[::-1],
             )
         )
         assert_equal(ws.recv(), msg)
@@ -278,7 +278,7 @@ class ChronikWsTest(BitcoinTestFramework):
         msg = pb.WsMsg(
             tx=pb.MsgTx(
                 msg_type=pb.TX_REMOVED_FROM_MEMPOOL,
-                txid=bytes.fromhex(txid),
+                txid=bytes.fromhex(txid)[::-1],
             )
         )
         assert_equal(ws.recv(), msg)
@@ -290,7 +290,7 @@ class ChronikWsTest(BitcoinTestFramework):
                 pb.WsMsg(
                     tx=pb.MsgTx(
                         msg_type=pb.TX_CONFIRMED,
-                        txid=bytes.fromhex(txid),
+                        txid=bytes.fromhex(txid)[::-1],
                     )
                 )
                 for txid in node.getblock(block.hash_hex)["tx"]
@@ -304,7 +304,7 @@ class ChronikWsTest(BitcoinTestFramework):
             pb.WsMsg(
                 tx=pb.MsgTx(
                     msg_type=pb.TX_ADDED_TO_MEMPOOL,
-                    txid=bytes.fromhex(conflicting_tx["txid"]),
+                    txid=bytes.fromhex(conflicting_tx["txid"])[::-1],
                 )
             ),
         )
@@ -315,7 +315,7 @@ class ChronikWsTest(BitcoinTestFramework):
             pb.WsMsg(
                 tx=pb.MsgTx(
                     msg_type=pb.TX_CONFIRMED,
-                    txid=bytes.fromhex(txid),
+                    txid=bytes.fromhex(txid)[::-1],
                 )
             ),
         )
@@ -324,7 +324,7 @@ class ChronikWsTest(BitcoinTestFramework):
             pb.WsMsg(
                 tx=pb.MsgTx(
                     msg_type=pb.TX_REMOVED_FROM_MEMPOOL,
-                    txid=bytes.fromhex(conflicting_tx["txid"]),
+                    txid=bytes.fromhex(conflicting_tx["txid"])[::-1],
                 )
             ),
         )
@@ -334,7 +334,7 @@ class ChronikWsTest(BitcoinTestFramework):
                 pb.WsMsg(
                     tx=pb.MsgTx(
                         msg_type=pb.TX_CONFIRMED,
-                        txid=bytes.fromhex(txid),
+                        txid=bytes.fromhex(txid)[::-1],
                     )
                 )
                 for txid in node.getblock(tip)["tx"]
@@ -345,7 +345,7 @@ class ChronikWsTest(BitcoinTestFramework):
         msg = pb.WsMsg(
             tx=pb.MsgTx(
                 msg_type=pb.TX_FINALIZED,
-                txid=bytes.fromhex(txid),
+                txid=bytes.fromhex(txid)[::-1],
                 finalization_reason=pb.TxFinalizationReason(
                     finalization_type=pb.TX_FINALIZATION_REASON_POST_CONSENSUS
                 ),
@@ -358,7 +358,7 @@ class ChronikWsTest(BitcoinTestFramework):
                 pb.WsMsg(
                     tx=pb.MsgTx(
                         msg_type=pb.TX_FINALIZED,
-                        txid=bytes.fromhex(txid),
+                        txid=bytes.fromhex(txid)[::-1],
                         finalization_reason=pb.TxFinalizationReason(
                             finalization_type=pb.TX_FINALIZATION_REASON_POST_CONSENSUS
                         ),
@@ -381,7 +381,7 @@ class ChronikWsTest(BitcoinTestFramework):
         msg = pb.WsMsg(
             tx=pb.MsgTx(
                 msg_type=pb.TX_ADDED_TO_MEMPOOL,
-                txid=bytes.fromhex(txid),
+                txid=bytes.fromhex(txid)[::-1],
             )
         )
         assert_equal(ws.recv(), msg)
@@ -402,7 +402,7 @@ class ChronikWsTest(BitcoinTestFramework):
         msg = pb.WsMsg(
             tx=pb.MsgTx(
                 msg_type=pb.TX_FINALIZED,
-                txid=bytes.fromhex(txid),
+                txid=bytes.fromhex(txid)[::-1],
                 finalization_reason=pb.TxFinalizationReason(
                     finalization_type=pb.TX_FINALIZATION_REASON_PRE_CONSENSUS
                 ),
@@ -444,7 +444,7 @@ class ChronikWsTest(BitcoinTestFramework):
         msg = pb.WsMsg(
             tx=pb.MsgTx(
                 msg_type=pb.TX_ADDED_TO_MEMPOOL,
-                txid=bytes.fromhex(txid2),
+                txid=bytes.fromhex(txid2)[::-1],
             )
         )
         assert_equal(ws.recv(), msg)
@@ -468,19 +468,19 @@ class ChronikWsTest(BitcoinTestFramework):
             pb.WsMsg(
                 tx=pb.MsgTx(
                     msg_type=pb.TX_REMOVED_FROM_MEMPOOL,
-                    txid=bytes.fromhex(txid2),
+                    txid=bytes.fromhex(txid2)[::-1],
                 )
             ),
             pb.WsMsg(
                 tx=pb.MsgTx(
                     msg_type=pb.TX_ADDED_TO_MEMPOOL,
-                    txid=bytes.fromhex(txid3),
+                    txid=bytes.fromhex(txid3)[::-1],
                 )
             ),
             pb.WsMsg(
                 tx=pb.MsgTx(
                     msg_type=pb.TX_INVALIDATED,
-                    txid=bytes.fromhex(txid2),
+                    txid=bytes.fromhex(txid2)[::-1],
                 )
             ),
         ]
@@ -492,7 +492,7 @@ class ChronikWsTest(BitcoinTestFramework):
         msg = pb.WsMsg(
             tx=pb.MsgTx(
                 msg_type=pb.TX_FINALIZED,
-                txid=bytes.fromhex(txid3),
+                txid=bytes.fromhex(txid3)[::-1],
                 finalization_reason=pb.TxFinalizationReason(
                     finalization_type=pb.TX_FINALIZATION_REASON_PRE_CONSENSUS
                 ),
