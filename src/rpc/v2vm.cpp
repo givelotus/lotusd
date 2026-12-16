@@ -611,14 +611,12 @@ RPCHelpMan simulatevmtransaction() {
                    {{RPCResult::Type::NUM, "input", ""},
                     {RPCResult::Type::NUM, "witness", ""},
                     {RPCResult::Type::STR, "kind",
-                     "transaction, data or shrincs"},
+                     "transaction or data"},
                     {RPCResult::Type::NUM, "mode",
-                     "Sighash mode, CHECKDATASIG algorithm, or SHRINCS mode"},
+                     "Sighash mode or CHECKDATASIG algorithm"},
                     {RPCResult::Type::STR_HEX, "key", ""},
                     {RPCResult::Type::STR_HEX, "message",
-                     "The message to sign"},
-                    {RPCResult::Type::STR_HEX, "context", /*optional=*/true,
-                     "The BIP 363 context (shrincs only)"}}}}},
+                     "The message to sign"}}}}},
                 {RPCResult::Type::OBJ,
                  "post_check",
                  "Reported, not enforced",
@@ -703,16 +701,12 @@ RPCHelpMan simulatevmtransaction() {
                 UniValue entry(UniValue::VOBJ);
                 entry.pushKV("input", r.input);
                 entry.pushKV("witness", r.witness);
-                entry.pushKV("kind", r.shrincs ? "shrincs"
-                                     : r.data  ? "data"
-                                               : "transaction");
+                entry.pushKV("kind", r.data ? "data" : "transaction");
                 entry.pushKV("mode", r.mode);
                 entry.pushKV("key", HexStr(r.key));
-                entry.pushKV("message", HexStr(r.shrincs ? r.shrincs_message
-                                                         : lotus::v2::VmBytes(r.message.begin(),
-                                                                   r.message.end())));
-                if (r.shrincs)
-                    entry.pushKV("context", HexStr(r.shrincs_context));
+                entry.pushKV(
+                    "message",
+                    r.raw_message ? HexStr(*r.raw_message) : HexStr(r.message));
                 requests.push_back(entry);
             }
             bool post_ok = false;

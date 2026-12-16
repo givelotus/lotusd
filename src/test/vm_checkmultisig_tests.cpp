@@ -47,8 +47,8 @@ namespace {
 
 constexpr uint8_t VM_CHECKMULTISIG = 0xc4;
 constexpr uint8_t VM_CHECKMULTISIGVERIFY = 0xc5;
-constexpr uint64_t SIG_PRICE = 210;
-constexpr uint64_t VERIFY_SIG_PRICE = 210;
+constexpr uint64_t SIG_PRICE = 320;
+constexpr uint64_t VERIFY_SIG_PRICE = 320;
 constexpr size_t MAX_KEYS = 64;
 // The node's launch limits and the approved schedule.
 constexpr VmProfile VM{10000, 65535, 8192, 1000, 1000, 65536, 64, 1000000};
@@ -239,8 +239,8 @@ BOOST_AUTO_TEST_CASE(opcode_is_assigned) {
     BOOST_CHECK(ClassifyVmOpcode(0xc7) == VmOpcodeClass::Assigned);
     BOOST_CHECK(ClassifyVmOpcode(0xb5) == VmOpcodeClass::Assigned);
     BOOST_CHECK(ClassifyVmOpcode(0xb6) == VmOpcodeClass::Assigned);
-    BOOST_CHECK(ClassifyVmOpcode(0xfb) == VmOpcodeClass::Assigned);
-    BOOST_CHECK(ClassifyVmOpcode(0xfc) == VmOpcodeClass::Assigned);
+    BOOST_CHECK(ClassifyVmOpcode(0xfb) == VmOpcodeClass::Success);
+    BOOST_CHECK(ClassifyVmOpcode(0xfc) == VmOpcodeClass::Success);
     // No longer an automatic success: without a context the counts are
     // still checked, and a well-formed call needs the transaction.
     BOOST_CHECK(EvaluateVm(VmBytes{VM_CHECKMULTISIG, 0x4c}, {}, VM).status ==
@@ -416,21 +416,21 @@ BOOST_AUTO_TEST_CASE(static_cost_of_every_m_of_n) {
         const std::vector<VmBytes> keys(all_keys.begin(), all_keys.begin() + n);
         return Spend(MultisigScript(keys, m)).StaticCost();
     };
-    BOOST_CHECK_EQUAL(price(2, 3), 532U);
-    BOOST_CHECK_EQUAL(price(3, 5), 812U);
-    BOOST_CHECK_EQUAL(price(11, 15), 2842U);
-    BOOST_CHECK_EQUAL(price(64, 64), 15719U);
+    BOOST_CHECK_EQUAL(price(2, 3), 752U);
+    BOOST_CHECK_EQUAL(price(3, 5), 1142U);
+    BOOST_CHECK_EQUAL(price(11, 15), 4052U);
+    BOOST_CHECK_EQUAL(price(64, 64), 22759U);
     // The dearest call is far below the per-invocation cap, and a cap
     // below a script's charge refuses it before anything runs.
     BOOST_CHECK(price(64, 64) < uint64_t(Cost().max_invocation_cost));
     const std::vector<VmBytes> three(all_keys.begin(), all_keys.begin() + 3);
     Spend capped(MultisigScript(three, 2));
     const auto refused = capped.Run(Arguments(capped, 3, {0, 1}), nullptr,
-                                    ApprovedVmCostProfile(531));
+                                    ApprovedVmCostProfile(751));
     BOOST_CHECK(refused.invocation.status == VmStatus::Invalid);
     BOOST_CHECK_EQUAL(refused.invocation.error, "static cost cap exceeded");
     BOOST_CHECK(Succeeded(capped.Run(Arguments(capped, 3, {0, 1}), nullptr,
-                                     ApprovedVmCostProfile(532))));
+                                     ApprovedVmCostProfile(752))));
 }
 
 BOOST_AUTO_TEST_CASE(count_bounds) {

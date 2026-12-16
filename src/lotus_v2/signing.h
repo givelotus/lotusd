@@ -182,14 +182,14 @@ struct DeferredSigItem {
 // VM supplies it, so that this file does not depend on the VM's curves.
 using DeferredSigVerifier = bool (*)(std::span<const DeferredSigItem>);
 
-// A BIP 363 (SHRINCS) signature whose check CHECKSHRINCSVERIFY left to the
+// A BIP 363 (SHRINCS) signature whose check CHECKDATASIGVERIFY or
+// CHECKDATAMULTISIGVERIFY (algorithms 7 to 9, empty context) left to the
 // parallel batch verifier. The VM has already validated non-signature operands
-// (mode, 48-byte pubkey, ctx <= 255 B) and cheap signature framing.
+// (algorithm, 48-byte pubkey) and cheap signature framing.
 struct DeferredShrincsItem {
     uint8_t mode{0};
     std::array<uint8_t, 48> pubkey{};
     // Operand bytes are immutable across execution, merging and bisection.
-    std::shared_ptr<const std::vector<uint8_t>> ctx;
     std::shared_ptr<const std::vector<uint8_t>> msg;
     std::shared_ptr<const std::vector<uint8_t>> sig;
 };
@@ -236,7 +236,8 @@ public:
     // is checked by the same `verifier`.
     void AddDeferred(const DeferredSigItem &item, DeferredSigVerifier verifier);
 
-    // Records a SHRINCS signature (CHECKSHRINCSVERIFY) for parallel VerifyAll.
+    // Records a SHRINCS signature (CHECKDATASIGVERIFY / CHECKDATAMULTISIGVERIFY
+    // algorithms 7..9) for parallel VerifyAll.
     void AddShrincsDeferred(DeferredShrincsItem item,
                             DeferredShrincsVerifier verifier);
 
