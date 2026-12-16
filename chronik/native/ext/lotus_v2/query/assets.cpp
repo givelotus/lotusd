@@ -198,7 +198,8 @@ Page<OutputRecord> Outputs(const Source &source, const Hash32 &token,
                 throw Error(Error::Kind::Source);
             }
             const bool include =
-                !unspent || (!record->spend && !record->output.IsBurn());
+                !unspent || (!record->spend && !record->output.IsBurn() &&
+                             record->creation.height > 0);
             return std::make_pair(
                 std::move(key),
                 include ? std::move(record) : std::optional<OutputRecord>());

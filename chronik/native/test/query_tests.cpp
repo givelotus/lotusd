@@ -1569,4 +1569,74 @@ BOOST_AUTO_TEST_CASE(is_legacy_version_threshold) {
     }
 }
 
+BOOST_AUTO_TEST_CASE(
+    genesis_outputs_excluded_from_spendable_utxos_but_kept_in_history) {
+    th::FakeHost fake;
+    QueryHost host(fake);
+    nt::IndexTempDir dir("query-genesis-utxos");
+    nt::RegisterTestStores();
+    std::filesystem::create_directories(dir.path);
+
+    // Height-0 genesis block with two symbolic 50 XPI transactions.
+    const Bytes ret_script = th::P2pkh(0x91);
+    Tx ret;
+    ret.version = 1;
+    ret.txid.b[0] = 0x91;
+    ret.txid.b[31] = 0x01;
+    ret.outputs = {TxOutput{50'0000'0000LL, ret_script}};
+    fake.Extend(fake.MakeBlock(-1, {ret}));
+    const Tx cb = *fake.ActiveBlock(0).txs[0].tx;
+
+    IndexerParams params;
+    params.datadir_net = dir.path;
+    params.backend = nt::TestBackend();
+    auto ix = Indexer::Open(host, params);
+    ix->Resync();
+
+    Router router;
+    RegisterCoreRoutes(router, RouteContext{ix->Impl(), host, nullptr});
+    auto get = [&](const std::string &target) {
+        const HttpResponse r = router.Handle(MakeRequest("GET", target));
+        BOOST_REQUIRE_MESSAGE(r.status == 200, target << " -> " << r.status);
+        return r;
+    };
+
+    // Genesis block and both transactions remain visible in block/tx/script
+    // history.
+    const auto blk = Decode<proto::Block>(get("/block/0"));
+    BOOST_CHECK_EQUAL(blk.block_info().height(), 0);
+    BOOST_CHECK_EQUAL(blk.block_info().num_txs(), 2);
+
+    const auto blk_txs = Decode<proto::TxHistoryPage>(get("/block-txs/0"));
+    BOOST_CHECK_EQUAL(blk_txs.txs_size(), 2);
+
+    BOOST_CHECK_EQUAL(
+        Decode<proto::Tx>(get("/tx/" + Hex(cb.txid))).outputs_size(), 1);
+    BOOST_CHECK_EQUAL(
+        Decode<proto::Tx>(get("/tx/" + Hex(ret.txid))).outputs_size(), 1);
+
+    BOOST_CHECK_EQUAL(
+        Decode<proto::TxHistoryPage>(
+            get("/script/p2pkh/" + P2pkhHex(0xcb) + "/history"))
+            .num_txs(),
+        1u);
+    BOOST_CHECK_EQUAL(
+        Decode<proto::TxHistoryPage>(
+            get("/script/p2pkh/" + P2pkhHex(0x91) + "/history"))
+            .num_txs(),
+        1u);
+
+    // Spendable UTXO index must exclude both symbolic genesis outputs.
+    BOOST_CHECK_EQUAL(
+        Decode<proto::ScriptUtxos>(
+            get("/script/p2pkh/" + P2pkhHex(0xcb) + "/utxos"))
+            .utxos_size(),
+        0);
+    BOOST_CHECK_EQUAL(
+        Decode<proto::ScriptUtxos>(
+            get("/script/p2pkh/" + P2pkhHex(0x91) + "/utxos"))
+            .utxos_size(),
+        0);
+}
+
 BOOST_AUTO_TEST_SUITE_END()
