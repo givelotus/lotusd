@@ -122,6 +122,20 @@ cases = [
     ("b7", (b"k" * 1024,), 0, 0, True),
     ("79b7", (), 0, 0, False),
     ("7997", (), 0, 0, False),
+    # BLS_G1_MSM (f7) and BLS_PAIRING_CHECK (f8): a constant count prices k
+    # terms or pairs and fixes the pops; otherwise the most, sizes unknown.
+    ("4ef7", (b"p" * 48, b"s" * 32), 0, 0, False),
+    ("4ff7", (b"p" * 48, b"s" * 32) * 2, 0, 0, False),
+    ("4ef7b8", (b"p" * 48, b"s" * 32), 0, 0, False),
+    ("4e60f7b8", (b"p" * 48, b"s" * 32), 0, 0, False),
+    ("4ef8", (b"p" * 48, b"q" * 96), 0, 0, False),
+    ("50f8", (b"p" * 48, b"q" * 96) * 3, 0, 0, False),
+    ("50f89c", (b"p" * 48, b"q" * 96) * 3, 0, 0, False),
+    ("4e60f8", (b"p" * 48, b"q" * 96), 0, 0, False),
+    ("f7", (), 0, 0, False),
+    ("00f7", (), 0, 0, False),
+    ("4ff7", (b"p" * 48,), 0, 0, False),
+    ("0111f8", (b"p" * 48, b"q" * 96), 0, 0, False),
 ]
 rng = random.Random(0x5052026)
 for _ in range(256):

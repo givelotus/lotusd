@@ -100,6 +100,22 @@ constexpr VmCostUnits APPROVED_SIG_ED25519 = 49'400;
 constexpr VmCostUnits APPROVED_SIG_ED25519_VERIFY = 41'000;
 constexpr VmCostUnits APPROVED_SIG_ECDSA_K1 = 210;
 constexpr VmCostUnits APPROVED_SIG_ECDSA_K1_VERIFY = 210;
+// BLS_G1_MSM (f7) and BLS_PAIRING_CHECK (f8): a fixed charge plus one per
+// term or pair, the count read from the constant pushed just before the
+// opcode, and the most an instruction takes when it is not a constant.
+// Measured by test_vm_cost_work (`bls` group) on the M5 Max of 2026-12-15,
+// in two runs under load (10 to 20, then about 40), as 1.5 times the time in
+// units of the hash timed beside each row. The slowest shape at each count
+// (repeated points, negations, repeated scalars): a multiplication costs at
+// most 1,022 alone, 2,233 for two terms, 3,711 for four, 14,121 for 16 and
+// 37,764 for 64 (the bucket method shares work, so one term is the dearest
+// per term). A pairing product costs at most 5,154 for one pair, 6,967 for
+// two, 12,442 for four, 20,517 for eight and 39,980 for 16.
+// Every point is decoded and subgroup-checked inside these times.
+constexpr VmCostUnits APPROVED_BLS_MSM_BASE = 300;
+constexpr VmCostUnits APPROVED_BLS_MSM_TERM = 1'300;
+constexpr VmCostUnits APPROVED_BLS_PAIRING_BASE = 3'500;
+constexpr VmCostUnits APPROVED_BLS_PAIRING_PAIR = 2'500;
 constexpr VmCostUnits APPROVED_MERKLE_BASE = 3;
 constexpr std::array<VmCostUnits, 4> APPROVED_MERKLE_STEP{2, 2, 2, 4};
 // CHECKDATASIG (verify = false) or CHECKDATASIGVERIFY (verify = true).
@@ -119,6 +135,16 @@ VmCostUnits ApprovedCheckDataSigCost(const std::optional<Int> &selector,
 }
 constexpr bool IsCheckMultisig(VmOpcode op) { return op == 0xc4 || op == 0xc5; }
 constexpr bool IsCheckDataSig(VmOpcode op) { return op == 0xbd || op == 0xc6; }
+constexpr bool IsBlsCounted(VmOpcode op) { return op == 0xf7 || op == 0xf8; }
+// The term or pair count that prices a BLS opcode: the constant when it is
+// one the opcode accepts, otherwise the most it accepts.
+VmCostUnits BlsCount(VmOpcode op, const std::optional<Int> &selector) {
+    const size_t cap =
+        op == 0xf7 ? VM_BLS_MSM_MAX_TERMS : VM_BLS_PAIRING_MAX_PAIRS;
+    return selector && *selector >= 1 && *selector <= Int(cap)
+               ? VmCostUnits(*selector)
+               : VmCostUnits(cap);
+}
 VmCostUnits OpCost(VmOpcode op, std::span<const size_t> operands,
                    std::span<const size_t> results,
                    const VmCostProfile &profile, bool enforce = true,
@@ -129,12 +155,19 @@ VmCostUnits OpCost(VmOpcode op, std::span<const size_t> operands,
         if (IsCheckDataSig(op))
             return ApprovedCheckDataSigCost(selector, op == 0xc6);
         if (op == 0xc0 || op == 0xc1) return APPROVED_MERKLE_BASE;
+        if (op == 0xf7)
+            return APPROVED_BLS_MSM_BASE +
+                   APPROVED_BLS_MSM_TERM * BlsCount(op, selector);
+        if (op == 0xf8)
+            return APPROVED_BLS_PAIRING_BASE +
+                   APPROVED_BLS_PAIRING_PAIR * BlsCount(op, selector);
     }
     // CHECKMULTISIG and CHECKMULTISIGVERIFY pay their base once per
     // signature. `selector` is the signature count m; without a constant
     // count they pay for the most signatures one instruction can check.
     const VmCostUnits repeats =
-        !IsCheckMultisig(op) ? 1
+        IsBlsCounted(op)     ? BlsCount(op, selector)
+        : !IsCheckMultisig(op) ? 1
         : selector && *selector >= 1 &&
               *selector <= Int(VM_CHECKMULTISIG_MAX_KEYS)
             ? VmCostUnits(*selector)
@@ -170,6 +203,10 @@ VmCostUnits WorstOpCost(VmOpcode op, size_t limit,
     }
     if (IsCheckMultisig(op)) // counts, keys, signatures, bitfield
         operands.assign(2 * VM_CHECKMULTISIG_MAX_KEYS + 3, limit);
+    if (op == 0xf7) // count, then a point and a scalar per term
+        operands.assign(2 * VM_BLS_MSM_MAX_TERMS + 1, limit);
+    if (op == 0xf8) // count, then two points per pair
+        operands.assign(2 * VM_BLS_PAIRING_MAX_PAIRS + 1, limit);
     if (op == 0xa0 || op == 0xa1 || op == 0xa2 || op == 0xb2 || op == 0xb3 ||
         op == 0xb4) {
         const size_t max_limbs = std::max<size_t>(
@@ -337,6 +374,8 @@ class SizePass {
             const auto counts = MultisigCounts(previous);
             return counts ? std::optional<Int>(counts->first) : std::nullopt;
         }
+        // The count of a BLS opcode prices it under every schedule.
+        if (IsBlsCounted(op)) return LiteralValue(previous);
         return schedule.approved_pricing ? LiteralValue(previous)
                                          : std::nullopt;
     }
@@ -657,6 +696,15 @@ class SizePass {
                 for (Int k = 0; k < counts->first + counts->second + 3; ++k)
                     pop();
                 if (op == 0xc4) push(16);
+            } else if (IsBlsCounted(op)) {
+                // N(k), then 2k operands; a 48-byte point or a Boolean out.
+                const auto k = LiteralValue(previous);
+                const size_t cap = op == 0xf7 ? VM_BLS_MSM_MAX_TERMS
+                                              : VM_BLS_PAIRING_MAX_PAIRS;
+                if (!k || *k < 1 || *k > Int(cap))
+                    return {UnknownSizes(), Worst(op, previous)};
+                for (Int j = 0; j < 2 * *k + 1; ++j) pop();
+                push(op == 0xf7 ? 48 : 16);
             } else if (op == 0xdd) {
                 pop();
                 pop();
@@ -768,7 +816,8 @@ class SizePass {
         }
         VmCostUnits charged = CostAdd(
             OpCost(op, operands, results, schedule, true,
-                   IsCheckDataSig(op) || IsCheckMultisig(op)
+                   IsCheckDataSig(op) || IsCheckMultisig(op) ||
+                           IsBlsCounted(op)
                        ? PriceSelector(op, previous)
                                             : std::nullopt),
             ScanCost(op), schedule);
