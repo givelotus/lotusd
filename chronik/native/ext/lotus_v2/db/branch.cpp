@@ -224,7 +224,8 @@ NodeTx LoadChecked(const TxSource &source, const TxLocation &location,
                    uint64_t wire_checksum) {
     NodeTx tx;
     try {
-        tx = source.LoadTx(pos, location.txid, location.tx_index == 0);
+        tx = source.LoadTx(pos, location.txid,
+                           location.height == 0 || location.tx_index == 0);
     } catch (const V2Error &) {
         throw;
     } catch (const std::exception &e) {
