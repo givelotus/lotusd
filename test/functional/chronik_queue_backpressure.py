@@ -111,7 +111,7 @@ class ChronikQueueBackpressureTest(BitcoinTestFramework):
         node.syncwithvalidationinterfacequeue()
         unconfirmed = chronik.unconfirmed_txs().ok()
         assert_equal(
-            sorted(tx.txid.hex() for tx in unconfirmed.txs),
+            sorted(tx.txid[::-1].hex() for tx in unconfirmed.txs),
             sorted(tx.txid_hex for tx in txs),
         )
         for tx in txs:
@@ -123,7 +123,7 @@ class ChronikQueueBackpressureTest(BitcoinTestFramework):
         assert all(msg.tx.msg_type == pb.TX_ADDED_TO_MEMPOOL for msg in received)
         assert_equal(
             [msg.tx.txid for msg in received],
-            [bytes.fromhex(tx.txid_hex) for tx in txs],
+            [bytes.fromhex(tx.txid_hex)[::-1] for tx in txs],
         )
         ws.close()
 
