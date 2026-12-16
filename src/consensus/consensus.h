@@ -66,10 +66,8 @@ inline uint64_t GetMaxBlockSigChecksCount(uint64_t maxBlockSize) {
  *
  * A transaction is charged 2 cost units per byte, so a block's scripts may
  * be charged at most what a block of the maximum size is charged for its
- * bytes. A signature check is charged 210 units and the signature-check
- * budget is one per 141 bytes, 1.49 units per byte, so the densest honest
- * block, one that spends a coin with every input and does nothing else,
- * fits with a third to spare.
+ * bytes. A BIP340 signature check costs 320 units. The separate limit
+ * on the number of signature checks does not replace this cost budget.
  */
 static const uint64_t BLOCK_MAXBYTES_SCRIPT_COST_RATIO = 2;
 
@@ -86,8 +84,8 @@ static const uint64_t BLOCK_MAXBYTES_SCRIPT_COST_RATIO = 2;
  * budget a 32 MB block of small inputs each charged the per-script cap of
  * 1,000,000 units (some 300,000 of them) took about an hour. At 100,000
  * standard payments a second a two-minute block is 3.4 GB and its scripts
- * cost 3.1 billion units (256 each) against a budget of 6.9 billion: the
- * ratio of use to budget, 45%, is the same at every block size.
+ * cost 4.4 billion units (366 each) against a budget of 6.9 billion: the
+ * ratio of use to budget, 64%, is the same at every block size.
  */
 inline uint64_t GetMaxBlockScriptCost(uint64_t maxBlockSize) {
     return maxBlockSize > UINT64_MAX / BLOCK_MAXBYTES_SCRIPT_COST_RATIO
