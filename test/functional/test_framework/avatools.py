@@ -212,8 +212,8 @@ def spend_stake_tx(stake: Dict[str, Any], fee: Optional[int] = None) -> CTransac
     default it pays what a quiet regtest chain asks to relay it, with a
     margin."""
     if fee is None:
-        # 250 bytes and one signature check, with room to spare.
-        fee = quiet_relay_fee(750)
+        # 250 bytes and one signature check (320 cu), with room to spare.
+        fee = quiet_relay_fee(900)
     payload, _ = base58_to_byte(stake["privatekey"])
     secret = payload[:32]
     key = ECKey()
