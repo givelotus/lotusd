@@ -12,9 +12,11 @@
 #include <chronik/native/http.h>
 #include <chronik/native/proto.h>
 #include <chronik/native/types.h>
+#include <ext/lotus_v2/db/branch.h>
 #include <ext/lotus_v2/service/service.h>
 
 #include <chainparams.h>
+#include <crypto/sha256.h>
 #include <lotus_v2/header.h>
 #include <node/blockstorage.h>
 #include <primitives/v2_outputs.h>
@@ -96,6 +98,151 @@ BOOST_FIXTURE_TEST_CASE(test_legacy_facts_preserve_wire_and_coin_kind,
             output->legacy_script->begin(), output->legacy_script->end(),
             mtx.vout[0].scriptPubKey.begin(), mtx.vout[0].scriptPubKey.end());
     }
+}
+
+BOOST_FIXTURE_TEST_CASE(test_mainnet_genesis_v2_conversion_no_prevout,
+                        BasicTestingSetup) {
+    const auto params = CreateChainParams(ArgsManager{}, ChainType::MAIN);
+    const ScopedV2ChainId scoped_chain_id(params->V2ChainId());
+    const CBlock &genesis = params->GenesisBlock();
+    const BlockHash genesis_hash = genesis.GetHash();
+
+    DataStream stream{};
+    stream << genesis;
+    const auto raw = MakeUCharSpan(stream);
+
+    CBlockIndex bindex(genesis);
+    bindex.phashBlock = &genesis_hash;
+    bindex.pprev = nullptr;
+    bindex.nHeight = 0;
+    bindex.nTx = uint32_t(genesis.vtx.size());
+    {
+        LOCK(::cs_main);
+        bindex.nFile = 0;
+        bindex.nDataPos = 0;
+    }
+
+    const ffi::NativeBlock native =
+        cn::abc::ConvertV2NativeBlock(genesis, bindex, raw);
+    BOOST_REQUIRE_EQUAL(native.transactions.size(), 2U);
+
+    // Tx 0: version 7 coinbase paying 50 coins.
+    const ffi::NativeTx &cb = native.transactions[0];
+    BOOST_CHECK(cb.txid == Bytes(genesis.vtx[0]->GetId()));
+    BOOST_CHECK(cb.inputs.empty());
+    BOOST_REQUIRE_EQUAL(cb.full_inputs.size(), 1U);
+    BOOST_CHECK_EQUAL(cb.full_inputs[0].flags, 2);
+    BOOST_REQUIRE_EQUAL(cb.outputs.size(), 1U);
+
+    // Tx 1: version 1 symbolic spend of Bitcoin's genesis coinbase, treated as
+    // having no prevout (flags = 5, empty spends).
+    const ffi::NativeTx &ret = native.transactions[1];
+    BOOST_CHECK(ret.txid == Bytes(genesis.vtx[1]->GetId()));
+    BOOST_CHECK(ret.inputs.empty());
+    BOOST_REQUIRE_EQUAL(ret.full_inputs.size(), 1U);
+    BOOST_CHECK_EQUAL(ret.full_inputs[0].flags, 5);
+    BOOST_REQUIRE_EQUAL(ret.outputs.size(), 1U);
+    const auto out = cn::lotus_v2::Output::Decode(ret.outputs[0].wire);
+    BOOST_REQUIRE(out);
+    BOOST_CHECK(out->legacy_script.has_value());
+    BOOST_CHECK_EQUAL(out->value, uint64_t(50 * COIN / SATOSHI));
+}
+
+BOOST_FIXTURE_TEST_CASE(test_mainnet_genesis_excluded_from_spendable_utxos,
+                        BasicTestingSetup) {
+    const auto params = CreateChainParams(ArgsManager{}, ChainType::MAIN);
+    const ScopedV2ChainId scoped_chain_id(params->V2ChainId());
+    const CBlock &genesis = params->GenesisBlock();
+    const BlockHash genesis_hash = genesis.GetHash();
+
+    DataStream stream{};
+    stream << genesis;
+    const auto raw = MakeUCharSpan(stream);
+
+    CBlockIndex bindex(genesis);
+    bindex.phashBlock = &genesis_hash;
+    bindex.pprev = nullptr;
+    bindex.nHeight = 0;
+    bindex.nTx = uint32_t(genesis.vtx.size());
+    {
+        LOCK(::cs_main);
+        bindex.nFile = 0;
+        bindex.nDataPos = 0;
+    }
+
+    const ffi::NativeBlock native =
+        cn::abc::ConvertV2NativeBlock(genesis, bindex, raw);
+    BOOST_REQUIRE_EQUAL(native.transactions.size(), 2U);
+
+    ffi::Binding binding{};
+    binding.genesis = Bytes(genesis_hash);
+    binding.profile = Bytes(uint256::ONE);
+    auto sha256 = [](std::span<const uint8_t> data, uint8_t out[32]) {
+        CSHA256().Write(data.data(), data.size()).Finalize(out);
+    };
+
+    const std::filesystem::path dir = m_path_root / "v2-mainnet-genesis";
+    const uint64_t block_bytes = 32 * 1024 * 1024;
+    const cn::lotus_v2::Bounds bounds(block_bytes);
+    const ffi::ServiceLimits limits{
+        .block_bytes = block_bytes,
+        .transactions = bounds.Transactions(),
+        .changes = bounds.Changes(),
+        .roots = 256,
+        .clauses = cn::lotus_v2::MAX_OUTPUT_BRANCHES,
+        .page_size = 1000,
+        .posting_reads = 65536,
+        .work = 131072,
+        .response_bytes = 1024 * 1024,
+    };
+    auto service = cn::lotus_v2::V2Service::Open(
+        dir.string(), binding, /*fresh=*/true, limits, sha256);
+    service->InitializeGenesis(native);
+    service->PublishAuthority(native.anchor);
+
+    const cn::lotus_v2::TxId cb_txid{
+        cn::lotus_v2::Hash32{Bytes(genesis.vtx[0]->GetId())}};
+    const cn::lotus_v2::TxId ret_txid{
+        cn::lotus_v2::Hash32{Bytes(genesis.vtx[1]->GetId())}};
+    const cn::lotus_v2::OutPoint cb_op{cb_txid, 0};
+    const cn::lotus_v2::OutPoint ret_op{ret_txid, 0};
+
+    // Full block data, transaction history, and output records remain
+    // queryable so the explorer displays genesis and both transactions.
+    const auto db = service->SharedDatabase();
+    {
+        const cn::lotus_v2::ReadSnapshot snap = db->db.Snapshot();
+        const auto blk = snap.ExplorerBlockAtHeight(0);
+        BOOST_REQUIRE(blk);
+        BOOST_CHECK_EQUAL(blk->tx_count, 2U);
+        BOOST_CHECK(snap.ExplorerTx(cb_txid).has_value());
+        BOOST_CHECK(snap.ExplorerTx(ret_txid).has_value());
+        BOOST_REQUIRE(snap.GetOutput(cb_op).has_value());
+        BOOST_REQUIRE(snap.GetOutput(ret_op).has_value());
+
+        // Spendable UTXO lookups must exclude both symbolic genesis outputs.
+        BOOST_CHECK(!snap.Utxo(cb_op).has_value());
+        BOOST_CHECK(!snap.Utxo(ret_op).has_value());
+    }
+
+    // Branch history keeps the symbolic coinbase output, while spendable
+    // branch UTXOs exclude it.
+    const auto cb_out =
+        cn::lotus_v2::Output::Decode(native.transactions[0].outputs[0].wire);
+    BOOST_REQUIRE(cb_out);
+    BOOST_REQUIRE_EQUAL(cb_out->branches.size(), 1U);
+
+    ffi::BranchRequest hist_req{};
+    hist_req.any_branch = {ffi::Root{cb_out->branches[0].b}};
+    hist_req.utxos = false;
+    hist_req.cursor = cn::lotus_v2::EmptyContinuation();
+    const ffi::BranchPage hist_page = service->QueryBranches(hist_req);
+    BOOST_CHECK_EQUAL(hist_page.matches.size(), 1U);
+
+    ffi::BranchRequest utxo_req = hist_req;
+    utxo_req.utxos = true;
+    const ffi::BranchPage utxo_page = service->QueryBranches(utxo_req);
+    BOOST_CHECK_EQUAL(utxo_page.matches.size(), 0U);
 }
 
 BOOST_FIXTURE_TEST_CASE(test_v2_native_block_conversion, TestChain100Setup) {

@@ -762,7 +762,10 @@ void IndexerImpl::ConnectBlock(const Block &block) {
     w.block_stats.Insert(*txn, height, block.info.size, index_txs);
     w.script_history.Insert(*txn, index_txs, nullptr,
                             m_mem_data.script_history);
-    w.script_utxos.Insert(*txn, index_txs, nullptr, m_mem_data.script_utxos);
+    if (height > 0) {
+        w.script_utxos.Insert(*txn, index_txs, nullptr,
+                              m_mem_data.script_utxos);
+    }
     w.spent_by.Insert(*txn, index_txs, m_mem_data.spent_by);
     if (m_config.lokad_id_index) {
         GroupHistoryMemData lokad_mem_data;
@@ -774,16 +777,18 @@ void IndexerImpl::ConnectBlock(const Block &block) {
         GroupHistoryMemData history_mem_data;
         w.token_id_history->Insert(*txn, index_txs, token_id_aux.get(),
                                    history_mem_data);
-        GroupUtxoMemData utxo_mem_data;
-        w.token_id_utxos->Insert(*txn, index_txs, token_id_aux.get(),
-                                 utxo_mem_data);
+        if (height > 0) {
+            GroupUtxoMemData utxo_mem_data;
+            w.token_id_utxos->Insert(*txn, index_txs, token_id_aux.get(),
+                                     utxo_mem_data);
+        }
     }
     for (Writers::ExtGroup &ext : w.ext_groups) {
         if (ext.history) {
             GroupHistoryMemData mem_data;
             ext.history->Insert(*txn, index_txs, nullptr, mem_data);
         }
-        if (ext.utxos) {
+        if (ext.utxos && height > 0) {
             GroupUtxoMemData mem_data;
             ext.utxos->Insert(*txn, index_txs, nullptr, mem_data);
         }
@@ -838,7 +843,10 @@ void IndexerImpl::DisconnectBlock(const Block &block) {
     w.block_stats.Delete(*txn, height);
     w.script_history.Delete(*txn, index_txs, nullptr,
                             m_mem_data.script_history);
-    w.script_utxos.Delete(*txn, index_txs, nullptr, m_mem_data.script_utxos);
+    if (height > 0) {
+        w.script_utxos.Delete(*txn, index_txs, nullptr,
+                              m_mem_data.script_utxos);
+    }
     w.spent_by.Delete(*txn, index_txs, m_mem_data.spent_by);
     if (m_config.lokad_id_index) {
         // Skip delete if rewinding indexer; will be wiped later anyway
@@ -854,9 +862,11 @@ void IndexerImpl::DisconnectBlock(const Block &block) {
         GroupHistoryMemData history_mem_data;
         w.token_id_history->Delete(*txn, index_txs, token_id_aux.get(),
                                    history_mem_data);
-        GroupUtxoMemData utxo_mem_data;
-        w.token_id_utxos->Delete(*txn, index_txs, token_id_aux.get(),
-                                 utxo_mem_data);
+        if (height > 0) {
+            GroupUtxoMemData utxo_mem_data;
+            w.token_id_utxos->Delete(*txn, index_txs, token_id_aux.get(),
+                                     utxo_mem_data);
+        }
         m_tokens->DisconnectBlock(*m_store, *txn, index_txs);
     }
     for (Writers::ExtGroup &ext : w.ext_groups) {
@@ -864,7 +874,7 @@ void IndexerImpl::DisconnectBlock(const Block &block) {
             GroupHistoryMemData mem_data;
             ext.history->Delete(*txn, index_txs, nullptr, mem_data);
         }
-        if (ext.utxos) {
+        if (ext.utxos && height > 0) {
             GroupUtxoMemData mem_data;
             ext.utxos->Delete(*txn, index_txs, nullptr, mem_data);
         }
