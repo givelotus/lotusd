@@ -200,6 +200,32 @@ namespace {
         if (!frames.empty()) throw VmFailure("unclosed structure");
     }
 
+    uint64_t SwarPopcount64(uint64_t x) {
+        x -= (x >> 1) & 0x5555555555555555ULL;
+        x = (x & 0x3333333333333333ULL) + ((x >> 2) & 0x3333333333333333ULL);
+        x = (x + (x >> 4)) & 0x0f0f0f0f0f0f0f0fULL;
+        return (x * 0x0101010101010101ULL) >> 56;
+    }
+
+    uint64_t PopcountBytes(std::span<const uint8_t> data) {
+        uint64_t count = 0;
+        const uint8_t *p = data.data();
+        size_t n = data.size();
+        while (n >= 8) {
+            uint64_t word;
+            std::memcpy(&word, p, 8);
+            count += SwarPopcount64(word);
+            p += 8;
+            n -= 8;
+        }
+        if (n > 0) {
+            uint64_t tail = 0;
+            std::memcpy(&tail, p, n);
+            count += SwarPopcount64(tail);
+        }
+        return count;
+    }
+
     void SimdInvertInPlace(uint8_t *dst, size_t len) {
         size_t i = 0;
 #if defined(__aarch64__) || defined(_M_ARM64)
@@ -660,11 +686,12 @@ namespace {
     // modulus in a wide container leaves lb of them), the 80 per limb of m
     // that MULMOD pays for its fixed work, then for each exponent bit one
     // squaring and at most one multiply, each a product of two m-wide
-    // residues and its division by m (6 limb products per m limb squared),
-    // plus a fixed 96 for the step's own work.
+    // residues and its division by m (8 limb products per m limb squared,
+    // calibrated from benchmark build 9409 on c2d-highcpu-32), plus a fixed
+    // 96 for the step's own work.
     size_t ModExpSurcharge(size_t lb, size_t lm, size_t exponent_bits) {
         return (lb * lm + 16 * lb + 80 * lm +
-                exponent_bits * (96 + 6 * lm * lm)) *
+                exponent_bits * (96 + 8 * lm * lm)) *
                16;
     }
     // MODINV: reducing a, then extended Euclid. Its steps number at most
@@ -2176,6 +2203,9 @@ namespace {
                             step_results.push_back(item->size());
                         }
                         std::rotate(item, item + 1, stack.end());
+                        if (cost_profile.approved_pricing) {
+                            Charge(RollDepthCost(size_t(index)));
+                        }
                         break;
                     }
                     case 0x7f:
@@ -2361,9 +2391,7 @@ namespace {
                     }
                     case 0x97: { // POPCOUNT: bytes -> N(number of set bits)
                         const auto value = Pop();
-                        Int count = 0;
-                        for (uint8_t byte : value) count += std::popcount(byte);
-                        Push(Number(count));
+                        Push(Number(Int(PopcountBytes(value))));
                         break;
                     }
                     case 0x98:
@@ -4397,7 +4425,9 @@ VmCostProfile ApprovedVmCostProfile(VmCostUnits max_invocation_cost) {
     c.opcode[0x94] = {1, 11, 1};   // RAWLEFTBITSHIFT
     c.opcode[0x95] = {1, 0, 1};    // SLICE
     c.opcode[0x96] = {1, 0, 1};    // SPLICE
-    // POPCOUNT (97) keeps the default {1, 1, 1}: 0.4 H_ref per KiB.
+    // POPCOUNT (97): 64-bit SWAR popcount; 6 cu/KiB leaves >2x headroom on
+    // x86-64 baseline (-m64 without -mpopcnt) from benchmark build 9409.
+    c.opcode[0x97] = {1, 6, 0};    // POPCOUNT
     // KECCAK256: 9.2 to 10.5 H_ref per KiB of input on the M5 Max of
     // 2026-12-15 (test_vm_cost_work primitive, under load); the base covers
     // the one permutation of a message shorter than the 136-byte rate.
