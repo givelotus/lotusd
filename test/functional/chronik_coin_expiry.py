@@ -46,7 +46,7 @@ ATOMS = 10**6  # atoms per XPI
 SWEEP_FEE = 2_000_000
 
 
-def wire_hex(field: str) -> str:
+def b64_hex(field: str) -> str:
     """A bytes field of a JSON reply (base64), as hex."""
     return base64.b64decode(field).hex()
 
@@ -55,7 +55,7 @@ def expired_spend_tx(txid: str, vout: int, value: int, root: bytes) -> str:
     """A version 7 transaction whose one input is an expired spend of the
     coin (the outpoint, the sequence and input kind 4, nothing else) and
     whose one output pays `value` atoms to the branch root `root`."""
-    tx_input = bytes.fromhex(txid) + struct.pack("<IIB", vout, 0xFFFFFFFF, 4)
+    tx_input = bytes.fromhex(txid)[::-1] + struct.pack("<IIB", vout, 0xFFFFFFFF, 4)
     tx_output = struct.pack("<BQ", 0, value) + b"\x01" + root + b"\x01\x01\x00"
     return (struct.pack("<IQHH", 7, 0, 1, 1) + tx_input + tx_output).hex()
 # The script hash of the MiniWallet's coins.
@@ -100,8 +100,7 @@ class ChronikCoinExpiryTest(BitcoinTestFramework):
         return life
 
     def output_record(self, txid, index):
-        """The coin's record on GET /outputs, which names transactions in wire
-        order."""
+        """The coin's record on GET /outputs."""
         return self.get_json(f"/outputs/{txid}/{index}")["output"]
 
     def mine(self, wallet, count):
@@ -157,7 +156,7 @@ class ChronikCoinExpiryTest(BitcoinTestFramework):
         unconfirmed = [
             utxo
             for utxo in chronik.script("p2sh", SCRIPT_HASH).utxos().ok().utxos
-            if utxo.outpoint.txid.hex() == txid
+            if utxo.outpoint.txid[::-1].hex() == txid
         ]
         assert_equal(len(unconfirmed), 1)
         assert_equal(unconfirmed[0].block_height, -1)
@@ -183,13 +182,12 @@ class ChronikCoinExpiryTest(BitcoinTestFramework):
         record = self.output_record(txid, 0)
         assert_equal(int(record["expiry_height"]), expiry)
         assert "spend" not in record
-        wire = txid
-        listed = self.get_json(f"/explorer/transactions/by-id/{wire}/outputs")
+        listed = self.get_json(f"/explorer/transactions/by-id/{txid}/outputs")
         assert_equal(int(listed["items"][0]["expiry_height"]), expiry)
         [utxo] = [
             utxo
             for utxo in chronik.script("p2sh", SCRIPT_HASH).utxos().ok().utxos
-            if utxo.outpoint.txid.hex() == txid
+            if utxo.outpoint.txid[::-1].hex() == txid
         ]
         assert_equal(utxo.block_height, creation)
         assert utxo.HasField("expiry_height")
@@ -238,29 +236,28 @@ class ChronikCoinExpiryTest(BitcoinTestFramework):
         assert node.gettxout(txid, 0) is None
 
         self.log.info("Chronik reports who took the coin, and that it expired")
-        sweep_wire = sweep_txid
         taken = self.output_record(txid, 0)
         assert "expiry_height" not in taken
         assert_equal(taken["spend"]["expired"], True)
-        assert_equal(wire_hex(taken["spend"]["transaction"]["txid"]), sweep_wire)
+        assert_equal(b64_hex(taken["spend"]["transaction"]["txid"]), sweep_txid)
         assert_equal(taken["spend"].get("input_index", 0), 0)
         [taking] = self.get_json(
-            f"/explorer/transactions/by-id/{sweep_wire}/inputs"
+            f"/explorer/transactions/by-id/{sweep_txid}/inputs"
         )["items"]
         assert_equal(taking["kind"], "expired_spend")
         assert_equal(taking["flags"], 6)
-        assert_equal(wire_hex(taking["prev_txid"]), wire)
-        assert_equal(wire_hex(taking["resolved_coin"]["output"]["txid"]), wire)
+        assert_equal(b64_hex(taking["prev_txid"]), txid)
+        assert_equal(b64_hex(taking["resolved_coin"]["output"]["txid"]), txid)
         assert_equal(int(taking["resolved_coin"]["output"]["value"]), value)
         confirmed = chronik.tx(sweep_txid).ok()
         assert confirmed.inputs[0].expired_spend
-        assert_equal(confirmed.inputs[0].prev_out.txid.hex(), txid)
+        assert_equal(confirmed.inputs[0].prev_out.txid[::-1].hex(), txid)
         assert_equal(confirmed.inputs[0].sats, value)
         # The stranger's new coin has an expiry height of its own.
         assert int(self.output_record(sweep_txid, 0)["expiry_height"]) > expiry
 
         self.log.info("A spend by the coin's own script is not an expired spend")
-        [owned] = self.get_json(f"/explorer/transactions/by-id/{wire}/inputs")["items"]
+        [owned] = self.get_json(f"/explorer/transactions/by-id/{txid}/inputs")["items"]
         assert_equal(owned["kind"], "legacy_spend")
         assert not chronik.tx(txid).ok().inputs[0].expired_spend
 
