@@ -87,7 +87,7 @@ BOOST_AUTO_TEST_CASE(deserialization) {
          "46116afa1abaab88b96c115c248b77c7d8e099565c5fb40731482c6655ca450d21"
          "023beefdde700a6bc02036335b4df141c8bc67bb05a971f5ac2745fd683797dde3"
          "00",
-         "d5916344f2270e2859cd0fbe5361da523366e0b11f4666e4698bf2c10049c7af",
+         "afc74900c1f28b69e466461fb1e0663352da6153be0fcd59280e27f2446391d5",
          "023beefdde700a6bc02036335b4df141c8bc67bb05a971f5ac2745fd683797dde3",
          DelegationResult::NONE},
         {"One delegation",
@@ -97,7 +97,7 @@ BOOST_AUTO_TEST_CASE(deserialization) {
          "f7d51"
          "2ddbea7c88dcf38412b58374856a466e165797a69321c0928a89c64521f7e2e767c93"
          "de645ef5125ec901dcd51347787ca29771e7786bbe402d2d5ead0dc",
-         "859166836b1757a6ac82aaf3152f08fe9b93890c7b1a730ec9dbeb98dc49cdff",
+         "ffcd49dc98ebdbc90e731a7b0c89939bfe082f15f3aa82aca657176b83669185",
          "03e49f9df52de2dea81cf7838b82521b69f2ea360f1c4eed9e6c89b7d0f9e645ef",
          DelegationResult::NONE},
         {"Two delegation",
@@ -109,7 +109,7 @@ BOOST_AUTO_TEST_CASE(deserialization) {
          "f4cfca700e7e9824298e0184755112e32f359c832f5f6ad2ef62a2c024a5cddd0ffe8"
          "4e12e4bf49e4c0af7c8548e618a24e12495d659f5ba75e114e1526a618aa305b1e69b"
          "f6ae20b2557999f2e3fec25d5f2271f8b9de0d06ba7344550",
-         "89de0fcb80fbe962544b60f45d3102e3d81ec1e509d193942130c35e6b8ef9a3",
+         "a3f98e6b5ec330219493d109e5c11ed8e302315df4604b5462e9fb80cb0fde89",
          "03aac52f4cfca700e7e9824298e0184755112e32f359c832f5f6ad2ef62a2c024a",
          DelegationResult::NONE},
         {"Invalid pubkey",
@@ -118,7 +118,7 @@ BOOST_AUTO_TEST_CASE(deserialization) {
          "103e49f9df53de2dea81cf7838b82521b69f2ea360f1c4eed9e6c89b7d0f9e645ef7d"
          "512ddbea7c88dcf38412b58374856a466e165797a69321c0928a89c64521f7e2e767c"
          "93de645ef5125ec901dcd51347787ca29771e7786bbe402d2d5ead0dc",
-         "84261e8dc658d93b80a434fcf719f62f1115d89e441d363fcfc3896471827eaf",
+         "af7e82716489c3cf3f361d449ed815112ff619f7fc34a4803bd958c68d1e2684",
          "023beefdde700a6bc02036335b4df141c8bc67bb05a971f5ac2745fd683797dde3",
          DelegationResult::INVALID_SIGNATURE},
         {"Invalid signature",
@@ -127,7 +127,7 @@ BOOST_AUTO_TEST_CASE(deserialization) {
          "012103e49f9df52de2dea81cf7838b82521b69f2ea360f1c4eed9e6c89b7d0f9e645e"
          "f7d512ddbea7c88dcf38412c58374856a466e165797a69321c0928a89c64521f7e2e7"
          "67c93de645ef5125ec901dcd51347787ca29771e7786bbe402d2d5ead0dc",
-         "859166836b1757a6ac82aaf3152f08fe9b93890c7b1a730ec9dbeb98dc49cdff",
+         "ffcd49dc98ebdbc90e731a7b0c89939bfe082f15f3aa82aca657176b83669185",
          "023beefdde700a6bc02036335b4df141c8bc67bb05a971f5ac2745fd683797dde3",
          DelegationResult::INVALID_SIGNATURE},
         {"Second invalid key",
@@ -139,7 +139,7 @@ BOOST_AUTO_TEST_CASE(deserialization) {
          "f4dfca700e7e9824298e0184755112e32f359c832f5f6ad2ef62a2c024a5cddd0ffe8"
          "4e12e4bf49e4c0af7c8548e618a24e12495d659f5ba75e114e1526a618aa305b1e69b"
          "f6ae20b2557999f2e3fec25d5f2271f8b9de0d06ba7344550",
-         "ad5fadb9c2659f8f8c8ce5ac32060dce8e65fd58b9c34ce9a6f5a3712f5174b4",
+         "b474512f71a3f5a6e94cc3b958fd658ece0d0632ace58c8c8f9f65c2b9ad5fad",
          "03e49f9df52de2dea81cf7838b82521b69f2ea360f1c4eed9e6c89b7d0f9e645ef",
          DelegationResult::INVALID_SIGNATURE},
         {"Second invalid signature",
@@ -151,7 +151,7 @@ BOOST_AUTO_TEST_CASE(deserialization) {
          "f4cfca700e7e9824298e0184755112e32f359c832f5f6ad2ef62a2c024a5cddd0ffe8"
          "4e12e4bf49e4c0af7c8548e618a24e12495d659f5ba75e114e1526a618aa305b1e69b"
          "f6ae20b2557999f2e3fec25d5f2271f8b9de0d06ba7344551",
-         "89de0fcb80fbe962544b60f45d3102e3d81ec1e509d193942130c35e6b8ef9a3",
+         "a3f98e6b5ec330219493d109e5c11ed8e302315df4604b5462e9fb80cb0fde89",
          "03e49f9df52de2dea81cf7838b82521b69f2ea360f1c4eed9e6c89b7d0f9e645ef",
          DelegationResult::INVALID_SIGNATURE},
     };

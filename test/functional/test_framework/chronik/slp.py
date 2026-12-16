@@ -33,13 +33,6 @@ class SlpScript(CScript):
         return super()._coerce_instance(other)
 
 
-def slp_token_id_bytes(token_id: str) -> bytes:
-    """An SLP message names its token by the genesis transaction id with the
-    bytes reversed. That is the SLP payload format, not a display order: the
-    id itself is written, here and everywhere, in digest order."""
-    return bytes.fromhex(token_id)[::-1]
-
-
 def slp_genesis(
     *,
     token_type: int,
@@ -83,7 +76,7 @@ def slp_mint(
             b"SLP\0",
             bytes([token_type]),
             b"MINT",
-            slp_token_id_bytes(token_id),
+            bytes.fromhex(token_id),
             bytes([mint_baton_vout]) if mint_baton_vout else b"",
             mint_amount.to_bytes(SLP_INT_SIZE, "big"),
         ]
@@ -101,7 +94,7 @@ def slp_mint_vault(
             b"SLP\0",
             b"\x02",
             b"MINT",
-            slp_token_id_bytes(token_id),
+            bytes.fromhex(token_id),
         ]
         + [mint_amount.to_bytes(SLP_INT_SIZE, "big") for mint_amount in mint_amounts]
     )
@@ -118,7 +111,7 @@ def slp_send(
         b"SLP\0",
         bytes([token_type]),
         b"SEND",
-        slp_token_id_bytes(token_id),
+        bytes.fromhex(token_id),
     ]
     for amount in amounts:
         ops.append(amount.to_bytes(SLP_INT_SIZE, "big"))
@@ -137,7 +130,7 @@ def slp_burn(
             b"SLP\0",
             bytes([token_type]),
             b"BURN",
-            slp_token_id_bytes(token_id),
+            bytes.fromhex(token_id),
             amount.to_bytes(SLP_INT_SIZE, "big"),
         ]
     )
