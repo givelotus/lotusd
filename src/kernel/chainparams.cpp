@@ -580,12 +580,12 @@ public:
             {// For use by test/functional/feature_assumeutxo.py
              .height = 299,
              .hash_serialized =
-                 AssumeutxoHash{uint256S("0xec1e1152bdf15a265eb70d0c7abc8dec8d2a"
-                                         "a36121896f1dc0be858003c8d4db")},
+                 AssumeutxoHash{uint256S("0x48fc49cfcff75260bc00c1bcae4cd75f64f9"
+                                         "ec5555ff3f0b958b60946c97f78c")},
              .m_chain_tx_count = 334,
              .blockhash =
-                 BlockHash{uint256S("0x0a9dec5af6969c75233836adfed0bdda62df"
-                                    "30ff24a2f7b77d2d46ff48c5a3cc")},
+                 BlockHash{uint256S("0x087e52c2719eedffa8bc7d34564d50520f91"
+                                    "8d24417b06ca9f09ee24019fc3ea")},
              .native_monetary_state = RegtestMonetaryStateAt(299)},
         };
 
