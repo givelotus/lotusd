@@ -174,8 +174,12 @@ add_custom_target(check-lotus-v2-incremental-utxo
 find_package(OpenSSL REQUIRED COMPONENTS Crypto)
 
 
+set(LOTUS_BLST_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../blst")
+include(blst.cmake)
+
 add_library(lotus_v2_validation STATIC
     transaction.cpp signing.cpp vm.cpp vm_simulation.cpp field_size.cpp
+    bls12_381.cpp
     monetary.cpp block_wire.cpp block_cost.cpp
     asert_candidate.cpp
     chronik_explorer.cpp
@@ -183,7 +187,8 @@ add_library(lotus_v2_validation STATIC
 target_include_directories(lotus_v2_validation PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}" .. ../leveldb)
 target_link_libraries(lotus_v2_validation PUBLIC
-    lotus_v2_sparse_state lotus_v2_incremental_utxo lotus_v2_mdbx Boost::headers secp256k1 leveldb OpenSSL::Crypto crypto)
+    lotus_v2_sparse_state lotus_v2_incremental_utxo lotus_v2_mdbx Boost::headers secp256k1 leveldb OpenSSL::Crypto crypto
+    lotus_v2_blst)
 
 # Wallet interchange only: no transaction or block consensus changes.
 add_library(lotus_v2_psbt STATIC psbt.cpp psbt_signing.cpp)
