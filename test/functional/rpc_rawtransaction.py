@@ -855,13 +855,13 @@ class RawTransactionsTest(BitcoinTestFramework):
 
         self.sync_all()
         inputs = [{"txid": txId, "vout": vout["n"]}]
-        # Fee 10,000 satoshis, (1,000,000 - (10000 sat * 0.01 XEC/sat)) =
-        # 999900
-        outputs = {self.nodes[0].getnewaddress(): Decimal("999900.00")}
+        # Fee 15,000 satoshis, (1,000,000 - (15000 sat * 0.01 XEC/sat)) =
+        # 999850
+        outputs = {self.nodes[0].getnewaddress(): Decimal("999850.00")}
         rawTx = self.nodes[2].createrawtransaction(inputs, outputs)
         rawTxSigned = self.nodes[2].signrawtransactionwithwallet(rawTx)
         assert_equal(rawTxSigned["complete"], True)
-        # Fee 10,000 satoshis, ~200 b transaction, fee rate should land around 50 sat/byte = 500 XEC/kB
+        # Fee 15,000 satoshis, ~200 b transaction, fee rate should land around 75 sat/byte = 750 XEC/kB
         # Thus, testmempoolaccept should reject
         testres = self.nodes[2].testmempoolaccept([rawTxSigned["hex"]], 500.00)[0]
         assert_equal(testres["allowed"], False)
