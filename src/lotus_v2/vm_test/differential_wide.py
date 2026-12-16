@@ -622,10 +622,10 @@ for _ in range(6):
     over[32:] = (int.from_bytes(signature[32:], "little") + ED_L).to_bytes(32, "little")
     datasig("ED25519", bytes(over), message, public, 2, False)
 
-# Selector framing: outside 0..5 is a script error, including after profile 2.
-# Profiles 4 and 5 (ML-DSA, differential_mldsa.py) refuse a 33-byte key.
+# Selector framing: outside 0..6 is a script error, including after profile 2.
+# Profiles 4 to 6 (ML-DSA, differential_mldsa.py) refuse a 33-byte key.
 any_sig, any_key = bytes(64), b"\x02" + SECP.g[0].to_bytes(32, "big")
-for algorithm in (-1, 4, 5, 6, 255, MAX, MIN):
+for algorithm in (-1, 4, 5, 6, 7, 255, MAX, MIN):
     datasig("SELECTOR", any_sig, bytes(32), any_key, algorithm, None)
 # A 32-zero key is canonical torsion: well formed, so a 64-byte signature
 # does not verify (false), not a key encoding error.
