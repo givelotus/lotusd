@@ -14,8 +14,8 @@ names which two keys signed, and the signatures, in key order, are the
 scheme's signatures of the input's mode 0 signing message, which SIGHASH
 pushes as the message. This is how a script signs a transaction with a
 scheme other than BIP340: SIGHASH in front of the data form. N(alg) is 0
-BIP340, 1 P-256 ECDSA, 2 Ed25519, 3 secp256k1 ECDSA, 4 ML-DSA-44 and 5
-ML-DSA-65. The signers are written out below (ECDSA over the two curves,
+BIP340, 1 P-256 ECDSA, 2 Ed25519, 3 secp256k1 ECDSA, 4 ML-DSA-44, 5 ML-DSA-65
+and 6 ML-DSA-87. The signers are written out below (ECDSA over the two curves,
 Ed25519 per RFC 8032) or test_framework's (BIP340, FIPS 204 ML-DSA).
 
 The node runs the launch rules and requires standard transactions. The test
@@ -28,6 +28,8 @@ checks, for each scheme, that
   every entry point (CHECKDATAMULTISIGVERIFY false).
 """
 
+import json
+import os
 import re
 from hashlib import sha256, sha512
 
@@ -59,6 +61,7 @@ SCHEMES = [
     ("secp256k1 ECDSA", 3, 210),
     ("ML-DSA-44", 4, 650),
     ("ML-DSA-65", 5, 1150),
+    ("ML-DSA-87", 6, 2000),
 ]
 
 
@@ -186,7 +189,7 @@ class Signer:
         elif algorithm == 3:
             self.public = K1.public(self.secret)
         else:
-            self.scheme = ML_DSA("ML-DSA-44" if algorithm == 4 else "ML-DSA-65")
+            self.scheme = ML_DSA({4: "ML-DSA-44", 5: "ML-DSA-65"}.get(algorithm, "ML-DSA-87"))
             self.public, self.private = self.scheme.keygen_internal(
                 bytes([algorithm, index]) * 16
             )
@@ -212,12 +215,17 @@ def push(data: bytes) -> bytes:
 
 
 def constant(value: int) -> bytes:
-    return b"\x00" if value == 0 else bytes([0x4D + value])
+    if value == 0:
+        return b"\x00"
+    if 1 <= value <= 16:
+        return bytes([0x4D + value])
+    return b"\x10" + value.to_bytes(16, "little", signed=True)
 
 
-def lock(keys, algorithm) -> bytes:
-    """0 SIGHASH <key_1> <key_2> <key_3> 2 3 N(alg) CHECKDATAMULTISIGVERIFY 1"""
-    return (b"\x00" + SIGHASH + b"".join(push(k) for k in keys) + b"\x4f\x50"
+def lock(keys, algorithm, threshold=2) -> bytes:
+    """0 SIGHASH <key_1> ... <key_n> m n N(alg) CHECKDATAMULTISIGVERIFY 1"""
+    return (b"\x00" + SIGHASH + b"".join(push(k) for k in keys)
+            + constant(threshold) + constant(len(keys))
             + constant(algorithm) + CHECKDATAMULTISIGVERIFY + b"\x4e")
 
 
@@ -326,9 +334,99 @@ class DataMultisigTest(BitcoinTestFramework):
             )
 
             self.log.info(f"{name}: a signature of another scheme is refused")
-            other = {0: 1, 1: 0, 2: 0, 3: 0, 4: 5, 5: 4}[a]
+            other = {0: 1, 1: 0, 2: 0, 3: 0, 4: 5, 5: 4, 6: 5}[a]
             self.refused(self.spend(coins[a][1], signers, foreign=Signer(other, 2)),
                          "CHECKDATAMULTISIGVERIFY false")
+
+        self.log.info("64-key CHECKDATAMULTISIGVERIFY (2-of-64 BIP340)")
+        keys64 = [Signer(0, 100 + i) for i in range(64)]
+        script64 = lock([k.public for k in keys64], 0, threshold=2)
+        cb2 = node.getblock(node.getblockhash(2), 2)["tx"][0]
+        val2 = int(cb2["vout"][0]["value"] * ATOMS)
+
+        def fund64(fee):
+            tx = build_v2_op_true_tx(int(cb2["txid"], 16), 0, [1])
+            tx.vout = [
+                v2_txout(COIN_ATOMS, lotus_v2_branch_leaf(script64)),
+                v2_op_true_txout(val2 - COIN_ATOMS - fee),
+            ]
+            return tx
+
+        fee64_fund, _ = self.relay_fee(fund64)
+        f64 = fund64(fee64_fund)
+        f64_txid = node.sendrawtransaction(f64.serialize().hex(), 0)
+        assert f64_txid in node.getblock(self.mine()[0])["tx"]
+
+        def spend64(fee, bad=False):
+            tx = new_v7_tx()
+            tx.vin = [v7_input(COutPoint(int(f64_txid, 16), 0), script64)]
+            tx.vout = [v2_op_true_txout(COIN_ATOMS - fee)]
+            msg = signing_message(tx, [coin_of(f64.vout[0])], 0, 0)
+            bitfield = ((1 << 0) | (1 << 63)).to_bytes(8, "little")
+            sigs = [keys64[0].sign(msg),
+                    keys64[1 if bad else 63].sign(msg)]
+            tx.vin[0].vWitnesses = [(script64, [], [bitfield, *sigs])]
+            return tx
+
+        self.refused(spend64(0, bad=True), "CHECKDATAMULTISIGVERIFY false")
+        fee64_spend, _ = self.relay_fee(spend64)
+        tx64 = spend64(fee64_spend)
+        assert_equal(node.testvmtransaction(tx64.serialize().hex())["valid"], True)
+        tx64_id = node.sendrawtransaction(tx64.serialize().hex(), 0)
+        assert tx64_id in node.getblock(self.mine()[0])["tx"]
+
+        self.log.info("SHRINCS algs 7, 8, 9 via CHECKDATAMULTISIGVERIFY (1-of-2)")
+        vec_path = os.path.join(self.config["environment"]["SRCDIR"], "src",
+                                "lotus_v2", "vm_test", "shrincs_vectors.json")
+        with open(vec_path, encoding="utf8") as f:
+            vecs = {v["name"]: v for v in json.load(f)["valid"]}
+        shrincs_cases = [
+            (7, vecs["uxmss_d255_ctr254"]),
+            (8, vecs["uxmss_d255_ctr254"]),
+            (9, vecs["uxmss_d4_stateless_alg9_msg45"]),
+        ]
+        cb3 = node.getblock(node.getblockhash(3), 2)["tx"][0]
+        val3 = int(cb3["vout"][0]["value"] * ATOMS)
+        shrincs_scripts = []
+        for alg, vec in shrincs_cases:
+            pk = bytes.fromhex(vec["pubkey"])
+            dummy_pk = bytes([pk[0] ^ 1]) + pk[1:]
+            msg = bytes.fromhex(vec["msg"])
+            s = (push(msg) + push(dummy_pk) + push(pk)
+                 + constant(1) + constant(2) + constant(alg)
+                 + CHECKDATAMULTISIGVERIFY + b"\x4e")
+            shrincs_scripts.append((alg, vec, s))
+
+        def fund_shrincs(fee):
+            tx = build_v2_op_true_tx(int(cb3["txid"], 16), 0, [1])
+            tx.vout = [v2_txout(COIN_ATOMS, lotus_v2_branch_leaf(s))
+                       for _, _, s in shrincs_scripts]
+            tx.vout.append(v2_op_true_txout(
+                val3 - len(shrincs_scripts) * COIN_ATOMS - fee))
+            return tx
+
+        fee_sf, _ = self.relay_fee(fund_shrincs)
+        fs_tx = fund_shrincs(fee_sf)
+        fs_txid = node.sendrawtransaction(fs_tx.serialize().hex(), 0)
+        assert fs_txid in node.getblock(self.mine()[0])["tx"]
+
+        for idx, (alg, vec, script_s) in enumerate(shrincs_scripts):
+            sig = bytes.fromhex(vec["sig"])
+            bad_sig = sig[:-1] + bytes([sig[-1] ^ 1])
+
+            def spend_s(fee, sig_bytes=sig):
+                tx = new_v7_tx()
+                tx.vin = [v7_input(COutPoint(int(fs_txid, 16), idx), script_s)]
+                tx.vout = [v2_op_true_txout(COIN_ATOMS - fee)]
+                tx.vin[0].vWitnesses = [(script_s, [], [bytes([0b10]), sig_bytes])]
+                return tx
+
+            self.refused(spend_s(0, bad_sig), "CHECKDATAMULTISIGVERIFY false")
+            fee_s, _ = self.relay_fee(spend_s)
+            tx_s = spend_s(fee_s)
+            assert_equal(node.testvmtransaction(tx_s.serialize().hex())["valid"], True)
+            tx_s_id = node.sendrawtransaction(tx_s.serialize().hex(), 0)
+            assert tx_s_id in node.getblock(self.mine()[0])["tx"]
 
 
 if __name__ == "__main__":
