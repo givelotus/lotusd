@@ -102,6 +102,8 @@ constexpr VmCostUnits APPROVED_SIG_ECDSA_K1 = 210;
 constexpr VmCostUnits APPROVED_SIG_ECDSA_K1_VERIFY = 210;
 constexpr VmCostUnits APPROVED_MERKLE_BASE = 3;
 constexpr std::array<VmCostUnits, 4> APPROVED_MERKLE_STEP{2, 2, 2, 4};
+constexpr VmCostUnits APPROVED_WOTS_PK_BASE = 4;
+constexpr size_t WOTS_PK_FALLBACK_STEPS = 34 * 255 + 18;
 // CHECKDATASIG (verify = false) or CHECKDATASIGVERIFY (verify = true).
 VmCostUnits ApprovedCheckDataSigCost(const std::optional<Int> &selector,
                                      bool verify) {
@@ -128,7 +130,8 @@ VmCostUnits OpCost(VmOpcode op, std::span<const size_t> operands,
     if (profile.approved_pricing && !IsVmExt2(op)) {
         if (IsCheckDataSig(op))
             return ApprovedCheckDataSigCost(selector, op == 0xc6);
-        if (op == 0xc0 || op == 0xc1) return APPROVED_MERKLE_BASE;
+        if (op == 0xb5) return APPROVED_WOTS_PK_BASE;
+        if (op == 0xb6 || op == 0xc0 || op == 0xc1) return APPROVED_MERKLE_BASE;
     }
     // CHECKMULTISIG and CHECKMULTISIGVERIFY pay their base once per
     // signature. `selector` is the signature count m; without a constant
@@ -155,6 +158,41 @@ VmCostUnits OpCost(VmOpcode op, std::span<const size_t> operands,
         sized = sized / 1024 + (sized % 1024 != 0);
     }
     return add(mul(formula.base, repeats), sized);
+}
+VmCostUnits WotsPkStepCost(const std::optional<WotsPkParams> &p,
+                           const VmCostProfile &schedule, bool enforce = true) {
+    if (schedule.approved_pricing) return 2;
+    const std::array<size_t, 1> block{64}, digest{32};
+    if (p)
+        return OpCost(p->hash_alg == 1 ? 0xba : 0xb8, block, digest, schedule,
+                      enforce);
+    return std::max(OpCost(0xb8, block, digest, schedule, enforce),
+                    OpCost(0xba, block, digest, schedule, enforce));
+}
+VmCostUnits WotsPkExtraCost(const std::optional<WotsPkParams> &p,
+                            const VmCostProfile &schedule,
+                            bool enforce = true) {
+    const size_t steps =
+        p ? (p->s_max + p->c_T + (p->mode == 1 ? 1 : 0))
+          : WOTS_PK_FALLBACK_STEPS;
+    const VmCostUnits step_cost = WotsPkStepCost(p, schedule, enforce);
+    return enforce ? CostMul(step_cost, steps, schedule)
+                   : RawMul(step_cost, steps);
+}
+VmCostUnits TweakMerkleStepCost(const std::optional<TweakMerkleParams> &p,
+                                const VmCostProfile &schedule,
+                                bool enforce = true) {
+    if (schedule.approved_pricing) return (p && p->n == 16) ? 2 : 4;
+    const std::array<size_t, 1> digest{32};
+    if (p) {
+        const std::array<size_t, 1> preimage{p->n == 32 ? size_t(128)
+                                                        : size_t(64)};
+        return OpCost(p->hash_alg == 1 ? 0xba : 0xb8, preimage, digest,
+                      schedule, enforce);
+    }
+    const std::array<size_t, 1> preimage{128};
+    return std::max(OpCost(0xb8, preimage, digest, schedule, enforce),
+                    OpCost(0xba, preimage, digest, schedule, enforce));
 }
 VmCostUnits WorstOpCost(VmOpcode op, size_t limit,
                         const VmCostProfile &profile,
@@ -345,7 +383,22 @@ class SizePass {
         VmCostUnits cost =
             CostAdd(WorstOpCost(op, limit, schedule, selector), ScanCost(op),
                     schedule);
-        if (op == 0xc0 || op == 0xc1) {
+        if (op == 0xb5) {
+            const auto lit = LiteralValue(previous);
+            const auto p = lit ? DecodeWotsPkParams(*lit) : std::nullopt;
+            cost = CostAdd(cost, WotsPkExtraCost(p, schedule, true), schedule);
+        } else if (op == 0xb6) {
+            const auto lit = LiteralValue(previous);
+            const auto p = lit ? DecodeTweakMerkleParams(*lit) : std::nullopt;
+            const size_t n = p ? p->n : 16;
+            const size_t leaf_step = (!p || p->hash_leaf) ? 1 : 0;
+            const size_t steps = std::min<size_t>(255, limit / n) + leaf_step;
+            cost = CostAdd(
+                cost,
+                CostMul(TweakMerkleStepCost(p, schedule, true), steps,
+                        schedule),
+                schedule);
+        } else if (op == 0xc0 || op == 0xc1) {
             const size_t steps =
                 op == 0xc0 ? (schedule.approved_pricing
                                   ? std::min<size_t>(64, limit / 32)
@@ -618,6 +671,20 @@ class SizePass {
                     std::max(a, b), VM_MIN_NUMERIC_BYTES, VM_MAX_NUMERIC_BYTES);
                 push(w);
                 push(w);
+            } else if (op == 0xb5) { // WOTS_PK: sig msg pk_seed adrs_base N(params) -> pk_out
+                for (size_t i = 0; i < 5; ++i) pop();
+                const auto lit = LiteralValue(previous);
+                const auto p = lit ? DecodeWotsPkParams(*lit) : std::nullopt;
+                push(p ? p->n : 32);
+            } else if (op == 0xb6) { // TWEAK_MERKLE: leaf auth_path pk_seed adrs_base N(params) -> root
+                for (size_t i = 0; i < 5; ++i) {
+                    const size_t operand = pop();
+                    if (i == 3) proof_bound = operand;
+                }
+                const auto lit = LiteralValue(previous);
+                const auto p =
+                    lit ? DecodeTweakMerkleParams(*lit) : std::nullopt;
+                push(p ? p->n : 32);
             } else if ((op >= 0xb8 && op <= 0xba) ||
                        (op >= 0xbe && op <= 0xc2) || op == 0xc7 || op == 0xce ||
                        op == 0xcf || op == 0xd2 || op == 0xd7 || op == 0xd9 ||
@@ -769,7 +836,24 @@ class SizePass {
                        ? PriceSelector(op, previous)
                                             : std::nullopt),
             ScanCost(op), schedule);
-        if (op == 0xc0 || op == 0xc1) {
+        if (op == 0xb5) {
+            const auto lit = LiteralValue(previous);
+            const auto p = lit ? DecodeWotsPkParams(*lit) : std::nullopt;
+            charged =
+                CostAdd(charged, WotsPkExtraCost(p, schedule, true), schedule);
+        } else if (op == 0xb6) {
+            const auto lit = LiteralValue(previous);
+            const auto p = lit ? DecodeTweakMerkleParams(*lit) : std::nullopt;
+            const size_t n = p ? p->n : 16;
+            const size_t leaf_step = (!p || p->hash_leaf) ? 1 : 0;
+            const size_t steps =
+                std::min<size_t>(255, proof_bound / n) + leaf_step;
+            charged = CostAdd(
+                charged,
+                CostMul(TweakMerkleStepCost(p, schedule, true), steps,
+                        schedule),
+                schedule);
+        } else if (op == 0xc0 || op == 0xc1) {
             const size_t cap = op == 0xc0 ? 64 : 256;
             charged = CostAdd(
                 charged,

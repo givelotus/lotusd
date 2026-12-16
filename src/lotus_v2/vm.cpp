@@ -6,6 +6,7 @@
 #include "tagged_hash.h"
 #include "vm_simulation.h"
 #include "batch_randomizers.h"
+#include "crypto/sha256.h"
 #include "vendor/blake3/blake3.h"
 
 #include <openssl/bn.h>
@@ -59,7 +60,7 @@ namespace {
 
     // Genesis allocation for C_account, byte for byte the P03 registry
     // (docs/lotus/tools/opcodes.json, sha256 recorded in
-    // vm_test/opcode_coverage.json): 232 assigned bytes, 24 OP_SUCCESS_N.
+    // vm_test/opcode_coverage.json): 234 assigned bytes, 22 OP_SUCCESS_N.
     // This is a pre-genesis reallocation (67/68 retired, new bytes added);
     // after genesis, only unassigned bytes may become assigned (soft fork).
     // 0x6c (EMITLOG) counts as assigned but the scan rejects it on-chain, and
@@ -67,7 +68,7 @@ namespace {
     bool GenesisAssigned(uint8_t op) {
         return op <= 0x5d || (op >= 0x60 && op <= 0x66) ||
                (op >= 0x69 && op <= 0x6d) || (op >= 0x70 && op <= 0x81) ||
-               (op >= 0x88 && op <= 0x96) || (op >= 0x98 && op <= 0xb4) ||
+               (op >= 0x88 && op <= 0x96) || (op >= 0x98 && op <= 0xb6) ||
                (op >= 0xb8 && op <= 0xdf) || (op >= 0xe0 && op <= 0xef) ||
                (op >= 0xf0 && op <= 0xf6) || op == 0xff;
     }
@@ -1356,6 +1357,113 @@ namespace {
         }
     }
 
+    struct WotsPkParams {
+        uint8_t hash_alg = 0;   // 0 = SHA-256, 1 = BLAKE3
+        uint8_t n = 16;         // 16 or 32
+        uint8_t b = 4;          // 2, 4, or 8
+        uint16_t w = 16;        // 1 << b
+        uint8_t mode = 0;       // 0 = WOTS-TW, 1 = WOTS+C, 2 = Plain WOTS
+        uint8_t adrs_mode = 0;  // 0 = untweaked (iff mode == 2), 1 = tweaked
+        uint32_t target_sum = 0;
+        size_t len1 = 0;
+        size_t len2 = 0;
+        size_t L = 0;
+        size_t s_max = 0;
+        size_t c_T = 0;
+    };
+
+    std::optional<WotsPkParams> DecodeWotsPkParams(Int raw) {
+        if (raw < 0 || raw >= (Int(1) << 25)) return std::nullopt;
+        const uint32_t v = uint32_t(raw);
+        const uint8_t hash_alg = uint8_t(v & 0x3u);
+        if (hash_alg > 1) return std::nullopt;
+        const uint8_t n_code = uint8_t((v >> 2) & 0x1u);
+        const uint8_t n = n_code ? 32 : 16;
+        const uint8_t w_code = uint8_t((v >> 3) & 0x3u);
+        if (w_code > 2) return std::nullopt;
+        const uint8_t b = uint8_t(2u << w_code);
+        const uint16_t w = uint16_t(1u << b);
+        const uint8_t mode = uint8_t((v >> 5) & 0x3u);
+        if (mode > 2) return std::nullopt;
+        const uint8_t adrs_mode = uint8_t((v >> 7) & 0x3u);
+        if (adrs_mode > 1) return std::nullopt;
+        if ((adrs_mode == 0) != (mode == 2)) return std::nullopt;
+        if (mode == 2 && n_code != 1) return std::nullopt;
+        const uint32_t target_sum = (v >> 9) & 0xffffu;
+        const size_t len1 = (8u * n) / b;
+        size_t len2 = 0;
+        if (mode != 1) {
+            const size_t max_cs = len1 * size_t(w - 1);
+            const unsigned bits = std::bit_width(max_cs);
+            len2 = (bits + b - 1) / b;
+        }
+        const size_t L = len1 + len2;
+        const size_t max_sum = L * size_t(w - 1);
+        if (mode == 1) {
+            if (target_sum < 1 || target_sum > max_sum - 1) return std::nullopt;
+        } else {
+            if (target_sum != 0) return std::nullopt;
+        }
+        const size_t s_max = mode == 1 ? (max_sum - target_sum) : max_sum;
+        const size_t c_T = (22u + L * n + 9u + 63u) / 64u;
+        return WotsPkParams{hash_alg, n,    b,    w,     mode, adrs_mode,
+                            target_sum, len1, len2, L, s_max, c_T};
+    }
+
+    struct TweakMerkleParams {
+        uint8_t hash_alg = 0;   // 0 = SHA-256, 1 = BLAKE3
+        uint8_t n = 16;         // 16 or 32
+        uint8_t adrs_mode = 0;  // 0 = FXMSS prefix-update, 1 = XMSS/FORS payload-update
+        bool hash_leaf = false;
+    };
+
+    std::optional<TweakMerkleParams> DecodeTweakMerkleParams(Int raw) {
+        if (raw < 0 || raw > 31) return std::nullopt;
+        const uint32_t v = uint32_t(raw);
+        const uint8_t hash_alg = uint8_t(v & 0x3u);
+        if (hash_alg > 1) return std::nullopt;
+        const uint8_t n = ((v >> 2) & 0x1u) ? 32 : 16;
+        const uint8_t adrs_mode = uint8_t((v >> 3) & 0x1u);
+        const bool hash_leaf = ((v >> 4) & 0x1u) != 0;
+        return TweakMerkleParams{hash_alg, n, adrs_mode, hash_leaf};
+    }
+
+    std::vector<uint16_t> Base2b(std::span<const uint8_t> x, uint8_t b,
+                                 size_t out_len) {
+        std::vector<uint16_t> out;
+        out.reserve(out_len);
+        if (b == 8) {
+            for (uint8_t byte : x) out.push_back(byte);
+        } else if (b == 4) {
+            for (uint8_t byte : x) {
+                out.push_back(uint16_t((byte >> 4) & 0xfu));
+                out.push_back(uint16_t(byte & 0xfu));
+            }
+        } else { // b == 2
+            for (uint8_t byte : x) {
+                out.push_back(uint16_t((byte >> 6) & 0x3u));
+                out.push_back(uint16_t((byte >> 4) & 0x3u));
+                out.push_back(uint16_t((byte >> 2) & 0x3u));
+                out.push_back(uint16_t(byte & 0x3u));
+            }
+        }
+        return out;
+    }
+
+    // Pre-compress Block 0 (seed_pad, 64 bytes) for BLAKE3 so subsequent
+    // tweaked hash steps never re-compress the 64-byte seed prefix. Callers
+    // always absorb >= 38 bytes after this midstate.
+    blake3_hasher InitBlake3SeedMidstate(const std::array<uint8_t, 64> &seed_pad) {
+        blake3_hasher mid;
+        blake3_hasher_init(&mid);
+        blake3_hasher_update(&mid, seed_pad.data(), seed_pad.size());
+        const uint8_t dummy = 0;
+        blake3_hasher_update(&mid, &dummy, 1);
+        mid.chunk.buf_len = 0;
+        mid.chunk.buf[0] = 0;
+        return mid;
+    }
+
 #include "vm_cost.inc"
 
     class Machine {
@@ -2295,6 +2403,286 @@ namespace {
                             Push(Number(verified));
                         else if (!verified)
                             throw VmFailure("CHECKDATASIGVERIFY false");
+                        break;
+                    }
+                    case 0xb5: { // WOTS_PK: sig msg pk_seed adrs_base N(params) -> pk_out
+                        const Int raw_params = Numeric(Pop());
+                        const VmBytes adrs_base = Pop();
+                        const VmBytes pk_seed = Pop();
+                        const VmBytes msg = Pop();
+                        const VmBytes sig = Pop();
+                        const auto decoded = DecodeWotsPkParams(raw_params);
+                        if (!decoded) throw VmFailure("WOTS_PK parameters");
+                        const WotsPkParams &p = *decoded;
+                        if (p.mode == 2) {
+                            if (!pk_seed.empty() || !adrs_base.empty() ||
+                                msg.size() != 32 || sig.size() != p.L * 32)
+                                throw VmFailure("WOTS_PK input framing");
+                        } else {
+                            if (pk_seed.size() != p.n || adrs_base.size() != 22)
+                                throw VmFailure("WOTS_PK input framing");
+                            for (size_t i = 14; i < 22; ++i)
+                                if (adrs_base[i] != 0)
+                                    throw VmFailure("WOTS_PK adrs tail");
+                            if (p.mode == 0) {
+                                if (adrs_base[9] > 254 || msg.size() != p.n ||
+                                    sig.size() != p.L * p.n)
+                                    throw VmFailure("WOTS_PK input framing");
+                            } else {
+                                if (adrs_base[9] > 249 || msg.size() != 32 ||
+                                    sig.size() != 2 + p.L * p.n)
+                                    throw VmFailure("WOTS_PK input framing");
+                            }
+                        }
+
+                        CSHA256 sha_mid;
+                        blake3_hasher b3_mid{};
+                        if (p.mode != 2) {
+                            std::array<uint8_t, 64> seed_pad{};
+                            std::memcpy(seed_pad.data(), pk_seed.data(), p.n);
+                            if (p.hash_alg == 0) {
+                                sha_mid.Write(seed_pad.data(), seed_pad.size());
+                            } else {
+                                b3_mid = InitBlake3SeedMidstate(seed_pad);
+                            }
+                        }
+                        auto hash_mid = [&](const uint8_t *data, size_t len,
+                                            uint8_t *out32) {
+                            if (p.hash_alg == 0) {
+                                CSHA256 h = sha_mid;
+                                h.Write(data, len);
+                                h.Finalize(out32);
+                            } else {
+                                blake3_hasher h = b3_mid;
+                                blake3_hasher_update(&h, data, len);
+                                blake3_hasher_finalize(&h, out32, p.n);
+                            }
+                        };
+                        auto hash_plain = [&](const uint8_t *data, size_t len,
+                                              uint8_t *out32) {
+                            if (p.hash_alg == 0) {
+                                CSHA256 h;
+                                h.Write(data, len);
+                                h.Finalize(out32);
+                            } else {
+                                blake3_hasher h;
+                                blake3_hasher_init(&h);
+                                blake3_hasher_update(&h, data, len);
+                                blake3_hasher_finalize(&h, out32, 32);
+                            }
+                        };
+
+                        std::vector<uint16_t> indexes;
+                        if (p.mode == 1) {
+                            std::array<uint8_t, 52> grind{};
+                            std::memcpy(grind.data(), adrs_base.data(), 9);
+                            grind[9] = uint8_t(adrs_base[9] + 6);
+                            std::memcpy(grind.data() + 10, msg.data(), 32);
+                            // bytes 42..49 are zero
+                            grind[50] = sig[0];
+                            grind[51] = sig[1];
+                            uint8_t hashed[32];
+                            hash_mid(grind.data(), grind.size(), hashed);
+                            indexes = Base2b(
+                                std::span<const uint8_t>(hashed, p.n), p.b, p.L);
+                            size_t idx_sum = 0;
+                            for (uint16_t d : indexes) idx_sum += d;
+                            if (idx_sum != p.target_sum)
+                                throw VmFailure("WOTS_PK constant-sum mismatch");
+                        } else {
+                            indexes = Base2b(msg, p.b, p.len1);
+                            size_t msg_sum = 0;
+                            for (uint16_t d : indexes) msg_sum += d;
+                            const size_t cs =
+                                p.len1 * size_t(p.w - 1) - msg_sum;
+                            indexes.resize(p.L);
+                            const uint16_t mask = uint16_t(p.w - 1);
+                            for (size_t i = 0; i < p.len2; ++i)
+                                indexes[p.len1 + p.len2 - 1 - i] =
+                                    uint16_t((cs >> (p.b * i)) & mask);
+                        }
+
+                        const size_t sig_offset = p.mode == 1 ? 2 : 0;
+                        VmBytes tips(p.L * p.n);
+                        size_t actual_steps = 0;
+                        if (p.mode == 2) {
+                            for (size_t i = 0; i < p.L; ++i) {
+                                uint8_t node[32];
+                                std::memcpy(node,
+                                            sig.data() + sig_offset + i * 32,
+                                            32);
+                                for (uint32_t j = indexes[i];
+                                     j < uint32_t(p.w - 1); ++j) {
+                                    uint8_t next[32];
+                                    hash_plain(node, 32, next);
+                                    std::memcpy(node, next, 32);
+                                    ++actual_steps;
+                                }
+                                std::memcpy(tips.data() + i * 32, node, 32);
+                            }
+                        } else {
+                            std::array<uint8_t, 22 + 32> step_buf{};
+                            std::memcpy(step_buf.data(), adrs_base.data(), 22);
+                            const size_t step_len = 22 + p.n;
+                            for (size_t i = 0; i < p.L; ++i) {
+                                std::memcpy(step_buf.data() + 22,
+                                            sig.data() + sig_offset + i * p.n,
+                                            p.n);
+                                step_buf[14] = uint8_t(i >> 24);
+                                step_buf[15] = uint8_t(i >> 16);
+                                step_buf[16] = uint8_t(i >> 8);
+                                step_buf[17] = uint8_t(i);
+                                for (uint32_t j = indexes[i];
+                                     j < uint32_t(p.w - 1); ++j) {
+                                    step_buf[18] = uint8_t(j >> 24);
+                                    step_buf[19] = uint8_t(j >> 16);
+                                    step_buf[20] = uint8_t(j >> 8);
+                                    step_buf[21] = uint8_t(j);
+                                    uint8_t next[32];
+                                    hash_mid(step_buf.data(), step_len, next);
+                                    std::memcpy(step_buf.data() + 22, next, p.n);
+                                    ++actual_steps;
+                                }
+                                std::memcpy(tips.data() + i * p.n,
+                                            step_buf.data() + 22, p.n);
+                            }
+                        }
+
+                        VmBytes pk_out(p.n);
+                        uint8_t digest[32];
+                        if (p.mode == 2) {
+                            hash_plain(tips.data(), tips.size(), digest);
+                        } else {
+                            std::array<uint8_t, 22> pk_adrs{};
+                            std::memcpy(pk_adrs.data(), adrs_base.data(), 22);
+                            pk_adrs[9] = uint8_t(adrs_base[9] + 1);
+                            std::memset(pk_adrs.data() + 14, 0, 8);
+                            if (p.hash_alg == 0) {
+                                CSHA256 h = sha_mid;
+                                h.Write(pk_adrs.data(), pk_adrs.size());
+                                h.Write(tips.data(), tips.size());
+                                h.Finalize(digest);
+                            } else {
+                                blake3_hasher h = b3_mid;
+                                blake3_hasher_update(&h, pk_adrs.data(),
+                                                     pk_adrs.size());
+                                blake3_hasher_update(&h, tips.data(),
+                                                     tips.size());
+                                blake3_hasher_finalize(&h, digest, p.n);
+                            }
+                        }
+                        std::memcpy(pk_out.data(), digest, p.n);
+                        Push(std::move(pk_out));
+                        const size_t exec_steps =
+                            actual_steps + p.c_T + (p.mode == 1 ? 1 : 0);
+                        Charge(RawMul(WotsPkStepCost(p, cost_profile, false),
+                                      exec_steps));
+                        break;
+                    }
+                    case 0xb6: { // TWEAK_MERKLE: leaf auth_path pk_seed adrs_base N(params) -> root
+                        const Int raw_params = Numeric(Pop());
+                        const VmBytes adrs_base = Pop();
+                        const VmBytes pk_seed = Pop();
+                        const VmBytes auth_path = Pop();
+                        const VmBytes leaf = Pop();
+                        const auto decoded = DecodeTweakMerkleParams(raw_params);
+                        if (!decoded) throw VmFailure("TWEAK_MERKLE parameters");
+                        const TweakMerkleParams &p = *decoded;
+                        if (leaf.size() != p.n || pk_seed.size() != p.n ||
+                            adrs_base.size() != 22 ||
+                            auth_path.size() % p.n != 0)
+                            throw VmFailure("TWEAK_MERKLE input framing");
+                        const size_t k = auth_path.size() / p.n;
+                        if (k > 255) throw VmFailure("TWEAK_MERKLE depth");
+                        uint64_t start_height = 0;
+                        uint64_t start_index = 0;
+                        if (p.adrs_mode == 0) {
+                            start_height = adrs_base[0];
+                            for (size_t i = 0; i < 8; ++i)
+                                start_index =
+                                    (start_index << 8) | adrs_base[1 + i];
+                            if (start_height + k > 255)
+                                throw VmFailure("TWEAK_MERKLE height overflow");
+                        } else {
+                            for (size_t i = 0; i < 4; ++i) {
+                                start_height =
+                                    (start_height << 8) | adrs_base[14 + i];
+                                start_index =
+                                    (start_index << 8) | adrs_base[18 + i];
+                            }
+                            if (start_height + k > UINT32_MAX)
+                                throw VmFailure("TWEAK_MERKLE height overflow");
+                        }
+
+                        std::array<uint8_t, 64> seed_pad{};
+                        std::memcpy(seed_pad.data(), pk_seed.data(), p.n);
+                        CSHA256 sha_mid;
+                        blake3_hasher b3_mid{};
+                        if (p.hash_alg == 0) {
+                            sha_mid.Write(seed_pad.data(), seed_pad.size());
+                        } else {
+                            b3_mid = InitBlake3SeedMidstate(seed_pad);
+                        }
+                        auto hash_mid = [&](const uint8_t *data, size_t len,
+                                            uint8_t *out32) {
+                            if (p.hash_alg == 0) {
+                                CSHA256 h = sha_mid;
+                                h.Write(data, len);
+                                h.Finalize(out32);
+                            } else {
+                                blake3_hasher h = b3_mid;
+                                blake3_hasher_update(&h, data, len);
+                                blake3_hasher_finalize(&h, out32, p.n);
+                            }
+                        };
+
+                        std::array<uint8_t, 32> node{};
+                        std::memcpy(node.data(), leaf.data(), p.n);
+                        std::array<uint8_t, 22 + 64> buf{};
+                        std::memcpy(buf.data(), adrs_base.data(), 22);
+                        if (p.hash_leaf) {
+                            std::memcpy(buf.data() + 22, node.data(), p.n);
+                            uint8_t next[32];
+                            hash_mid(buf.data(), 22 + p.n, next);
+                            std::memcpy(node.data(), next, p.n);
+                        }
+                        for (size_t j = 0; j < k; ++j) {
+                            const uint8_t *sibling = auth_path.data() + j * p.n;
+                            const bool right =
+                                (j < 64) && (((start_index >> j) & 1u) != 0);
+                            const uint64_t h_next = start_height + j + 1;
+                            const uint64_t idx_next =
+                                (j + 1 < 64) ? (start_index >> (j + 1)) : 0;
+                            if (p.adrs_mode == 0) {
+                                buf[0] = uint8_t(h_next);
+                                for (size_t b = 0; b < 8; ++b)
+                                    buf[1 + b] =
+                                        uint8_t(idx_next >> (56 - 8 * b));
+                            } else {
+                                for (size_t b = 0; b < 4; ++b) {
+                                    buf[14 + b] =
+                                        uint8_t(h_next >> (24 - 8 * b));
+                                    buf[18 + b] =
+                                        uint8_t(idx_next >> (24 - 8 * b));
+                                }
+                            }
+                            if (right) {
+                                std::memcpy(buf.data() + 22, sibling, p.n);
+                                std::memcpy(buf.data() + 22 + p.n, node.data(),
+                                            p.n);
+                            } else {
+                                std::memcpy(buf.data() + 22, node.data(), p.n);
+                                std::memcpy(buf.data() + 22 + p.n, sibling,
+                                            p.n);
+                            }
+                            uint8_t next[32];
+                            hash_mid(buf.data(), 22 + 2 * p.n, next);
+                            std::memcpy(node.data(), next, p.n);
+                        }
+                        Push(VmBytes(node.begin(), node.begin() + p.n));
+                        Charge(RawMul(
+                            TweakMerkleStepCost(p, cost_profile, false),
+                            k + (p.hash_leaf ? 1 : 0)));
                         break;
                     }
                     case 0xb8:
@@ -3591,6 +3979,8 @@ VmCostProfile ApprovedVmCostProfile(VmCostUnits max_invocation_cost) {
     c.opcode[0xb2] = {2, 8, 8};    // MUL128_WIDE
     c.opcode[0xb3] = {3, 175, 1};  // LOG
     c.opcode[0xb4] = {4, 34, 1};   // SQRT
+    c.opcode[0xb5] = {uint64_t(APPROVED_WOTS_PK_BASE), 0, 0}; // WOTS_PK
+    c.opcode[0xb6] = {uint64_t(APPROVED_MERKLE_BASE), 0, 0};  // TWEAK_MERKLE
     c.opcode[0xb8] = {3, 5, 0};    // SHA256
     c.opcode[0xb9] = {4, 5, 0};    // HASH256
     c.opcode[0xba] = {2, 11, 0};   // BLAKE3
