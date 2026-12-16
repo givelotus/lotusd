@@ -26,12 +26,12 @@ chronik::native::ByteView AsBytes(const std::string &s) {
 
 namespace chronik::native::query {
 
-std::optional<Hash32> ParseHashHex(std::string_view hex) {
+std::optional<Hash32> ParseHashBeHex(std::string_view hex) {
     std::optional<Bytes> bytes = HexDecode(hex);
     if (!bytes || bytes->size() != 32) {
         return std::nullopt;
     }
-    return Hash32::FromBytes(*bytes);
+    return Hash32::FromReversed(*bytes);
 }
 
 namespace {
@@ -67,7 +67,7 @@ std::optional<int32_t> ParseI32(std::string_view s) {
 
 HashOrHeight ParseHashOrHeight(std::string_view hash_or_height) {
     HashOrHeight result;
-    if (std::optional<Hash32> hash = ParseHashHex(hash_or_height)) {
+    if (std::optional<Hash32> hash = ParseHashBeHex(hash_or_height)) {
         result.is_hash = true;
         result.hash = *hash;
         return result;

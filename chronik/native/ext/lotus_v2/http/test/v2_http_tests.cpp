@@ -6,6 +6,7 @@
 // /branches/outputs, /outputs/:txid/:out_idx) and Protobuf/Proto3 JSON
 // content negotiation.
 
+#include <chronik/native/codec/hex.h>
 #include <ext/lotus_v2/http/test/v2_http_test_util.h>
 #include <ext/lotus_v2/http/util.h>
 
@@ -609,6 +610,195 @@ BOOST_AUTO_TEST_CASE(closed_service_is_unavailable) {
     }
     // Request validation still precedes the service.
     BOOST_CHECK_EQUAL(OutputCall(r, "x").status, 400);
+}
+
+BOOST_AUTO_TEST_CASE(hash_text_order_reverses_urls_and_json_not_protobuf) {
+    auto make_seq = [](uint8_t base) {
+        Hash32 h;
+        for (size_t i = 0; i < 32; ++i) {
+            h.b[i] = uint8_t(base + i);
+        }
+        return h;
+    };
+    auto b64 = [](chronik::native::ByteView data) {
+        static constexpr char kTab[] =
+            "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        std::string out;
+        for (size_t i = 0; i < data.size(); i += 3) {
+            const uint32_t a = data[i];
+            const uint32_t b = i + 1 < data.size() ? data[i + 1] : 0;
+            const uint32_t c = i + 2 < data.size() ? data[i + 2] : 0;
+            const uint32_t triple = (a << 16) | (b << 8) | c;
+            out.push_back(kTab[(triple >> 18) & 63]);
+            out.push_back(kTab[(triple >> 12) & 63]);
+            out.push_back(i + 1 < data.size() ? kTab[(triple >> 6) & 63] : '=');
+            out.push_back(i + 2 < data.size() ? kTab[triple & 63] : '=');
+        }
+        return out;
+    };
+    auto raw_str = [](const Hash32 &h) {
+        return std::string(reinterpret_cast<const char *>(h.b.data()), 32);
+    };
+
+    const Hash32 chain_id = make_seq(0x10);
+    const Hash32 genesis = make_seq(0x30);
+    const Hash32 profile_id = make_seq(0x50);
+    const Hash32 txid = make_seq(0x70);
+    const Hash32 txhash = make_seq(0x90);
+    const Hash32 token_id = make_seq(0xb0);
+    const Hash32 state_root = make_seq(0xc0);
+    const Hash32 branch_root = make_seq(0xd0);
+
+    V2TempDir dir{"http-hash-order"};
+    Binding binding{chain_id.b, genesis.b, profile_id.b};
+    auto db = std::make_shared<SharedV2Db>(dir.path, binding, TestBounds());
+
+    Output out;
+    out.flags = 1 | 4; // HAS_TOKEN | HAS_STATE
+    out.value = 1000;
+    out.token_id = token_id;
+    out.state_root = state_root;
+    out.branches = {branch_root};
+    out.paths = {{0}};
+
+    const Anchor anchor{genesis.b, 0};
+    ExplorerBlockFacts hdr = FixtureHeader(anchor, anchor);
+    hdr.header_wire[70] = 0xaa;
+    hdr.header_wire[133] = 0xbb;
+    ExplorerTxFacts txf = FixtureFacts({}, {out});
+    txf.wire = {0x01, 0x02, 0x03, 0x04};
+    db->db.InitializeGenesis(CommittedBlock{
+        anchor,
+        anchor,
+        {ConfirmedTx{TxLocation{genesis, 0, 0, TxId{txid}, TxHash{txhash}},
+                     {out},
+                     {},
+                     txf}},
+        hdr});
+
+    RouterFixture rf;
+    std::array<uint8_t, 16> epoch;
+    for (size_t i = 0; i < 16; ++i) {
+        epoch[i] = uint8_t(0xe0 + i);
+    }
+    *rf.state = MakeState(db, epoch);
+    rf.state->node_anchor = FixedAnchor(Stamp(2, 1, anchor));
+    const Router r = rf.MakeRouter();
+
+    // URL paths require reversed hex and return 404 for digest-order hex.
+    const std::string rev_genesis = chronik::native::HashToHex(genesis);
+    const std::string raw_genesis = chronik::native::HexEncode(genesis);
+    const std::string rev_txid = chronik::native::HashToHex(txid);
+    const std::string raw_txid = chronik::native::HexEncode(txid);
+    const std::string rev_txhash = chronik::native::HashToHex(txhash);
+    const std::string raw_txhash = chronik::native::HexEncode(txhash);
+    const std::string rev_token = chronik::native::HashToHex(token_id);
+    const std::string raw_token = chronik::native::HexEncode(token_id);
+
+    BOOST_CHECK_EQUAL(Call(r, "GET", "/outputs/" + rev_txid + "/0").status, 200);
+    BOOST_CHECK_EQUAL(Call(r, "GET", "/outputs/" + raw_txid + "/0").status, 404);
+    BOOST_CHECK_EQUAL(
+        Call(r, "GET", "/explorer/blocks/" + rev_genesis).status, 200);
+    BOOST_CHECK_EQUAL(
+        Call(r, "GET", "/explorer/blocks/" + raw_genesis).status, 404);
+    BOOST_CHECK_EQUAL(
+        Call(r, "GET", "/explorer/transactions/by-id/" + rev_txid).status, 200);
+    BOOST_CHECK_EQUAL(
+        Call(r, "GET", "/explorer/transactions/by-id/" + raw_txid).status, 404);
+    BOOST_CHECK_EQUAL(
+        Call(r, "GET", "/explorer/transactions/by-hash/" + rev_txhash).status,
+        200);
+    BOOST_CHECK_EQUAL(
+        Call(r, "GET", "/explorer/transactions/by-hash/" + raw_txhash).status,
+        404);
+    BOOST_CHECK_EQUAL(
+        Call(r, "GET", "/explorer/assets/" + rev_token).status, 200);
+    BOOST_CHECK_EQUAL(
+        Call(r, "GET", "/explorer/assets/" + raw_token).status, 404);
+
+    // Binary Protobuf preserves raw digest bytes.
+    const auto st_pb = DecodeProto<proto::LotusStatusResponse>(
+        Call(r, "GET", "/status"));
+    BOOST_CHECK_EQUAL(st_pb.indexed_anchor().block_id(), raw_str(genesis));
+    BOOST_CHECK_EQUAL(st_pb.binding().genesis(), raw_str(genesis));
+    BOOST_CHECK_EQUAL(st_pb.binding().chain_id(), raw_str(chain_id));
+    BOOST_CHECK_EQUAL(st_pb.binding().profile_id(), raw_str(profile_id));
+
+    const auto out_pb = DecodeProto<proto::LotusOutputResponse>(
+        Call(r, "GET", "/outputs/" + rev_txid + "/0"));
+    BOOST_CHECK_EQUAL(out_pb.output().txid(), raw_str(txid));
+    BOOST_CHECK_EQUAL(out_pb.output().token_id(), raw_str(token_id));
+    BOOST_CHECK_EQUAL(out_pb.output().state_root(), raw_str(state_root));
+    BOOST_REQUIRE_EQUAL(out_pb.output().branches_size(), 1);
+    BOOST_CHECK_EQUAL(out_pb.output().branches(0), raw_str(branch_root));
+
+    // Proto3 JSON reverses standalone hashes and keeps domain/wire bytes raw.
+    const JsonNode st_json = Value(
+        Call(r, "GET", "/status", {}, {{"Accept", "application/json"}}));
+    BOOST_CHECK_EQUAL(Str(At(st_json, "indexed_anchor", "block_id")),
+                      b64(genesis.Reversed()));
+    BOOST_CHECK_EQUAL(Str(At(st_json, "binding", "genesis")),
+                      b64(genesis.Reversed()));
+    BOOST_CHECK_EQUAL(Str(At(st_json, "binding", "chain_id")),
+                      b64(chain_id.b));
+    BOOST_CHECK_EQUAL(Str(At(st_json, "binding", "profile_id")),
+                      b64(profile_id.b));
+    BOOST_CHECK_EQUAL(Str(At(st_json, "service_epoch")), b64(epoch));
+
+    const JsonNode out_json = Value(Call(
+        r, "GET", "/outputs/" + rev_txid + "/0", {},
+        {{"Accept", "application/json"}}));
+    BOOST_CHECK_EQUAL(Str(At(out_json, "snapshot", "genesis")),
+                      b64(genesis.Reversed()));
+    BOOST_CHECK_EQUAL(Str(At(out_json, "snapshot", "tip")),
+                      b64(genesis.Reversed()));
+    BOOST_CHECK_EQUAL(Str(At(out_json, "snapshot", "chain_id")),
+                      b64(chain_id.b));
+    BOOST_CHECK_EQUAL(Str(At(out_json, "output", "txid")),
+                      b64(txid.Reversed()));
+    BOOST_CHECK_EQUAL(Str(At(out_json, "output", "token_id")),
+                      b64(token_id.Reversed()));
+    BOOST_CHECK_EQUAL(Str(At(out_json, "output", "state_root")),
+                      b64(state_root.Reversed()));
+    BOOST_CHECK_EQUAL(Str(At(out_json, "output", "branches", 0)),
+                      b64(branch_root.Reversed()));
+    BOOST_CHECK_EQUAL(Str(At(out_json, "output", "creation", "block_id")),
+                      b64(genesis.Reversed()));
+    BOOST_CHECK_EQUAL(Str(At(out_json, "output", "creation", "txid")),
+                      b64(txid.Reversed()));
+    BOOST_CHECK_EQUAL(Str(At(out_json, "output", "creation", "txhash")),
+                      b64(txhash.Reversed()));
+
+    const JsonNode blk_json = Value(Call(
+        r, "GET", "/explorer/blocks/" + rev_genesis, {},
+        {{"Accept", "application/json"}}));
+    BOOST_CHECK_EQUAL(Str(At(blk_json, "block", "summary", "block_id")),
+                      b64(genesis.Reversed()));
+    BOOST_CHECK_EQUAL(Str(At(blk_json, "block", "header_wire")),
+                      b64(hdr.header_wire));
+
+    const JsonNode wire_json = Value(Call(
+        r, "GET", "/explorer/transactions/by-id/" + rev_txid + "/wire", {},
+        {{"Accept", "application/json"}}));
+    BOOST_CHECK_EQUAL(Str(At(wire_json, "txid")), b64(txid.Reversed()));
+    BOOST_CHECK_EQUAL(Str(At(wire_json, "txhash")), b64(txhash.Reversed()));
+    BOOST_CHECK_EQUAL(Str(At(wire_json, "wire_bytes")), b64(txf.wire));
+
+    // POST /branches/utxos in JSON takes reversed branch roots and misses raw.
+    const std::string rev_body =
+        "{\"any_branch\":[\"" + b64(branch_root.Reversed()) + "\"]}";
+    const std::string raw_body =
+        "{\"any_branch\":[\"" + b64(branch_root.b) + "\"]}";
+    const JsonNode match_json = Value(Branches(
+        r, rev_body, false,
+        {{"Content-Type", "application/json"}, {"Accept", "application/json"}}));
+    BOOST_CHECK_EQUAL(Len(At(match_json, "items")), 1u);
+    BOOST_CHECK_EQUAL(Str(At(match_json, "items", 0, "record", "txid")),
+                      b64(txid.Reversed()));
+    const JsonNode miss_json = Value(Branches(
+        r, raw_body, false,
+        {{"Content-Type", "application/json"}, {"Accept", "application/json"}}));
+    BOOST_CHECK_EQUAL(Len(At(miss_json, "items")), 0u);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

@@ -903,7 +903,7 @@ BOOST_AUTO_TEST_CASE(scripthash_routes) {
     const auto ScriptHashHex = [](const Bytes &script) {
         uint8_t digest[32];
         nt::TestSha256(script, digest);
-        return HexEncode(ByteView(digest, 32));
+        return HexEncodeRev(ByteView(digest, 32));
     };
     const std::string s1 = "/script/scripthash/" + ScriptHashHex(th::P2pkh(1));
     auto page = Decode<proto::TxHistoryPage>(env.Get(s1 + "/history"));
