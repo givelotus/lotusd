@@ -76,8 +76,8 @@ std::string ScriptTypeDebug(script::ScriptType type) {
     return "Other";
 }
 
-/** A hash from its hex in digest order; errors with DataError text. */
-Hash32 ParseHash(std::string_view hex) {
+/** A hash from its byte-reversed hex; errors with DataError text. */
+Hash32 ParseBeHash(std::string_view hex) {
     auto bytes = script::HexDecode(hex);
     if (!bytes) {
         throw ChronikError(bytes.error().ToString());
@@ -87,7 +87,7 @@ Hash32 ParseHash(std::string_view hex) {
             script::DataError::InvalidLength(32, bytes.value().size())
                 .ToString());
     }
-    return Hash32::FromBytes(bytes.value());
+    return Hash32::FromReversed(bytes.value());
 }
 
 /** parse.rs parse_script_variant */
@@ -125,7 +125,7 @@ ParsedSub ParseWsSub(std::span<const uint8_t> data, const SubsHub &hub) {
             break;
         case proto::WsSub::kTxid:
             parsed.kind = SubKind::TxId;
-            parsed.txid = ParseHash(sub.txid().txid());
+            parsed.txid = ParseBeHash(sub.txid().txid());
             break;
         case proto::WsSub::kScript:
             // Script types of extensions (e.g. "branch") come first, as
@@ -145,7 +145,7 @@ ParsedSub ParseWsSub(std::span<const uint8_t> data, const SubsHub &hub) {
         case proto::WsSub::kTokenId: {
             parsed.kind = SubKind::TokenId;
             const token::TokenId token_id{
-                ParseHash(sub.token_id().token_id())};
+                ParseBeHash(sub.token_id().token_id())};
             if (token_id == token::TokenId{}) {
                 throw ChronikError("400: Invalid Token ID " +
                                    token_id.ToString());
@@ -539,7 +539,10 @@ private:
                     SubsGroup &group = subs->SubsExt(type.group);
                     auto &members = m_ext[type.group];
                     const std::string desc =
-                        type.log_name + " " + HexEncode(sub.ext_member);
+                        type.log_name + " " +
+                        (sub.ext_member.size() == 32
+                             ? HexEncodeRev(sub.ext_member)
+                             : HexEncode(sub.ext_member));
                     if (sub.is_unsub) {
                         LogDebug("WS unsubscribe from " + desc + "\n");
                         if (members.erase(sub.ext_member) > 0) {
