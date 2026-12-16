@@ -192,7 +192,7 @@ include(blst.cmake)
 
 add_library(lotus_v2_validation STATIC
     transaction.cpp signing.cpp vm.cpp vm_simulation.cpp field_size.cpp
-    bls12_381.cpp
+    bls12_381.cpp shrincs.cpp
     monetary.cpp block_wire.cpp block_cost.cpp
     asert_candidate.cpp
     chronik_explorer.cpp
@@ -202,6 +202,14 @@ target_include_directories(lotus_v2_validation PUBLIC
 target_link_libraries(lotus_v2_validation PUBLIC
     lotus_v2_sparse_state lotus_v2_incremental_utxo lotus_v2_mdbx Boost::headers secp256k1 leveldb OpenSSL::Crypto crypto
     lotus_v2_blst lotus_mldsa)
+
+# BIP 363 (SHRINCS) verification: the pinned vectors, and with --stdin the
+# verdicts the differential test (vm_test/differential_shrincs.py) compares.
+add_executable(test_lotus_shrincs test_shrincs.cpp)
+target_link_libraries(test_lotus_shrincs PRIVATE lotus_v2_validation univalue)
+add_test(NAME shrincs
+    COMMAND test_lotus_shrincs
+        ${CMAKE_CURRENT_SOURCE_DIR}/vm_test/shrincs_vectors.json)
 
 # Wallet interchange only: no transaction or block consensus changes.
 add_library(lotus_v2_psbt STATIC psbt.cpp psbt_signing.cpp)
@@ -252,7 +260,9 @@ target_link_libraries(test_lotus_v2_vm_simulation PRIVATE lotus_v2_validation)
 # far more work than it pays for. Its static cost pass group, which times
 # pricing alone, is in the default test run.
 add_executable(test_vm_cost_work test_vm_cost_work.cpp)
-target_link_libraries(test_vm_cost_work PRIVATE lotus_v2_validation)
+target_link_libraries(test_vm_cost_work PRIVATE lotus_v2_validation univalue)
+target_compile_definitions(test_vm_cost_work PRIVATE
+    LOTUS_SHRINCS_VECTORS="${CMAKE_CURRENT_SOURCE_DIR}/vm_test/shrincs_vectors.json")
 add_test(NAME vm_cost_work_static_test COMMAND test_vm_cost_work static)
 # Review tool: the VM's wide arithmetic against OpenSSL's big numbers.
 add_executable(test_vm_numeric_oracle test_vm_numeric_oracle.cpp)
