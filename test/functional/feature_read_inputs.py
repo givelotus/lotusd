@@ -34,7 +34,8 @@ class ReadInputsTest(BitcoinTestFramework):
         self.num_nodes = 3
         self.setup_clean_chain = True
         self.supports_cli = False
-        self.extra_args = [ARGS, ARGS, ARGS + ["-snapsync=0"]]
+        # node1 peels the whole chain back to genesis (no horizon).
+        self.extra_args = [ARGS, ARGS + ["-reversesynchorizon=0"], ARGS + ["-snapsync=0"]]
 
     def setup_network(self):
         self.setup_nodes()
@@ -56,20 +57,29 @@ class ReadInputsTest(BitcoinTestFramework):
         """A fresh confirmed OP_TRUE coin, mined in its own block."""
         tx = self.wallet.create_self_transfer()
         self.wallet.sendrawtransaction(tx)
-        self.generate(self.node, 1, sync_fun=self.no_op)
-        return self.outpoint(tx.txid_hex), self.wallet._utxos.pop()
+        self.generate(self.wallet, 1, sync_fun=self.no_op)
+        return self.outpoint(tx.txid_hex), self.take(tx.txid_hex)
+
+    def take(self, txid):
+        """Remove the wallet's record of output 0 of txid and return it."""
+        for i, utxo in enumerate(self.wallet._utxos):
+            if utxo["txid"] == txid and utxo["vout"] == 0:
+                return self.wallet._utxos.pop(i)
+        raise AssertionError(f"no wallet coin {txid}:0")
 
     def mine(self, txs):
-        return self.node.generateblock(self.address, [tx.serialize().hex() for tx in txs])[
-            "hash"
-        ]
+        return self.node.generateblock(
+            self.address,
+            # Blocks hold their transactions in TxID order.
+            [tx.serialize().hex() for tx in sorted(txs, key=lambda t: int(t.txid_hex, 16))],
+            invalid_call=False,
+        )["hash"]
 
     def run_test(self):
         self.node = self.nodes[0]
         self.address = regtest_native_address(lotus_v2_branch_leaf(V2_OP_TRUE))
         self.wallet = MiniWalletV7(self.node)
-        self.wallet.generate(130)
-        self.sync_blocks(self.nodes[:2])
+        self.generate(self.wallet, 130, sync_fun=lambda: self.sync_blocks(self.nodes[:2]))
 
         self.log.info("A read coin stays in the coin set")
         oracle, oracle_utxo = self.confirmed_coin()
@@ -81,10 +91,10 @@ class ReadInputsTest(BitcoinTestFramework):
         )
         self.wallet.sendrawtransaction(reader)
         self.sync_mempools(self.nodes[:2])
-        self.generate(self.node, 1, sync_fun=lambda: self.sync_blocks(self.nodes[:2]))
+        self.generate(self.wallet, 1, sync_fun=lambda: self.sync_blocks(self.nodes[:2]))
         assert self.node.gettxout(oracle_utxo["txid"], oracle_utxo["vout"]) is not None
         assert reader.txid_hex not in self.node.getrawmempool()
-        self.wallet._utxos.pop()
+        self.take(reader.txid_hex)
 
         self.log.info("Many readers of one coin, and its spender, share a block")
         readers = [self.transfer(self.wallet.get_utxo(), [oracle]) for _ in range(5)]
@@ -92,7 +102,7 @@ class ReadInputsTest(BitcoinTestFramework):
         for tx in readers + [spender]:
             self.node.sendrawtransaction(tx.serialize().hex())
         assert_equal(len(self.node.getrawmempool()), 6)
-        self.generate(self.node, 1, sync_fun=lambda: self.sync_blocks(self.nodes[:2]))
+        self.generate(self.wallet, 1, sync_fun=lambda: self.sync_blocks(self.nodes[:2]))
         assert_equal(self.node.getrawmempool(), [])
         assert self.node.gettxout(oracle_utxo["txid"], oracle_utxo["vout"]) is None
 
@@ -117,7 +127,7 @@ class ReadInputsTest(BitcoinTestFramework):
         assert_raises_rpc_error(
             None, "bad-txns-read-missing", self.mine, [parent, child_reader]
         )
-        self.generate(self.node, 1, sync_fun=self.no_op)
+        self.generate(self.wallet, 1, sync_fun=self.no_op)
         assert_equal(self.node.getrawmempool(), [])
 
         self.log.info("A block that spends a read coin evicts its waiting readers")
@@ -145,7 +155,7 @@ class ReadInputsTest(BitcoinTestFramework):
         self.node.reconsiderblock(coin_block)
         assert_equal(self.node.getbestblockhash(), coin_block)
         self.node.sendrawtransaction(waiting.serialize().hex())
-        self.generate(self.node, 1, sync_fun=self.no_op)
+        self.generate(self.wallet, 1, sync_fun=self.no_op)
         assert_equal(self.node.getrawmempool(), [])
 
         self.log.info("A block whose read coin was spent before it is invalid")
