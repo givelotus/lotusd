@@ -133,7 +133,7 @@ class ChronikScriptHistoryTest(BitcoinTestFramework):
                 for tx_idx, entry in enumerate(page_txs):
                     script_tx = script_history.txs[tx_idx]
                     if "txid" in entry:
-                        assert_equal(script_tx.txid.hex(), entry["txid"])
+                        assert_equal(script_tx.txid[::-1].hex(), entry["txid"])
                     if "time_first_seen" in entry:
                         assert_equal(
                             script_tx.time_first_seen, entry["time_first_seen"]
@@ -143,7 +143,7 @@ class ChronikScriptHistoryTest(BitcoinTestFramework):
                         assert_equal(
                             script_tx.block,
                             pb.BlockMetadata(
-                                hash=bytes.fromhex(block_hash),
+                                hash=bytes.fromhex(block_hash)[::-1],
                                 height=block_height,
                                 timestamp=script_tx.block.timestamp,
                             ),

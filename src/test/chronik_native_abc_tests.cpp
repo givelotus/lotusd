@@ -1666,8 +1666,8 @@ BOOST_FIXTURE_TEST_CASE(test_decode_raw_tx, TestChain100Setup) {
 
     CMutableTransaction mtx;
     mtx.nVersion = 2;
-    mtx.vin = {CTxIn(COutPoint(TxId(uint256S("efcdab8967452301efcdab8967452301"
-                                             "efcdab8967452301efcdab8967452301")),
+    mtx.vin = {CTxIn(COutPoint(TxId(uint256S("0123456789abcdef0123456789abcdef"
+                                             "0123456789abcdef0123456789abcdef")),
                                7),
                      CScript() << OP_1 << OP_2, 0x12345678)};
     mtx.vout = {CTxOut(1234 * SATOSHI, CScript() << OP_3),
