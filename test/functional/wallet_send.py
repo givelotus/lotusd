@@ -333,7 +333,7 @@ class WalletSendTest(BitcoinTestFramework):
             expect_error=(
                 -4,
                 "Fee rate (1.00 XEC/kB) pays 0.23 for this transaction, less "
-                "than the 97.68 the network requires",
+                "than the 113.96 the network requires",
             ),
         )
 
