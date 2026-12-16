@@ -55,11 +55,11 @@ REJECT = "mandatory-script-verify-flag-failed (Witness program failed)"
 SIGHASH, CHECKDATAMULTISIGVERIFY = b"\xc2", b"\xfe"
 # name, algorithm, CHECKDATASIGVERIFY price
 SCHEMES = [
-    ("BIP340", 0, 210),
-    ("P-256", 1, 720),
+    ("BIP340", 0, 320),
+    ("P-256", 1, 870),
     ("Ed25519", 2, 41000),
-    ("secp256k1 ECDSA", 3, 210),
-    ("ML-DSA-44", 4, 650),
+    ("secp256k1 ECDSA", 3, 330),
+    ("ML-DSA-44", 4, 730),
     ("ML-DSA-65", 5, 1150),
     ("ML-DSA-87", 6, 2000),
 ]
