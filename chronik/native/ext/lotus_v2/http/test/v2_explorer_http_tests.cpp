@@ -151,6 +151,11 @@ BOOST_AUTO_TEST_CASE(every_route_serves_schema_and_exact_native_facts) {
         const HttpResponse r = Post(app, "/branches/" + kind, req);
         BOOST_REQUIRE_EQUAL(r.status, 200);
         const auto v = DecodeProto<proto::BranchQueryResponse>(r);
+        if (kind == "utxos") {
+            // Symbolic height-0 genesis outputs are excluded from spendable UTXOs.
+            BOOST_CHECK_EQUAL(v.items_size(), 0);
+            continue;
+        }
         BOOST_REQUIRE_EQUAL(v.items_size(), 1);
         BOOST_REQUIRE_EQUAL(v.items(0).matching_positions_size(), 1);
         BOOST_CHECK_EQUAL(v.items(0).matching_positions(0), 0u);
