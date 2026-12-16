@@ -32,7 +32,7 @@ void GetStrongRandBytes(Span<uint8_t> bytes) noexcept {
 using namespace lotus::v2;
 
 namespace {
-constexpr VmProfile PROFILE{10000, 65535, 8192, 1000, 1000, 65536, 64, 1000000};
+constexpr VmProfile PROFILE{10000, 65535, 8192, 1000, 1000, 65536, 64, 100000000};
 std::mt19937_64 rng(0x4c6f747573ULL);
 BN_CTX *ctx = BN_CTX_new();
 size_t checked = 0;
@@ -359,7 +359,7 @@ int main(int argc, char **argv) {
             BN_one(top.n);
             BN_lshift(top.n, top.n, k + 1);
             Num result;
-            BN_set_word(result.n, BN_ULONG(e));
+            BN_set_word(result.n, static_cast<BN_ULONG>(e));
             for (int i = 0; i < 64; ++i) {
                 BN_sqr(t.n, z.n, ctx);
                 BN_rshift(t.n, t.n, k);
@@ -414,6 +414,67 @@ int main(int argc, char **argv) {
             raw_w[0] = uint8_t(w);
             raw_w[1] = uint8_t(w >> 8);
             Check(0x8a, {raw_a, raw_w}, One(ToSigned(a, w)));
+        }
+
+        // Modular arithmetic: MULMOD (0x83), MODEXP (0xf9), MODINV (0xfa).
+        {
+            static constexpr size_t mod_widths[] = {16, 32, 48, 64, 128, 256};
+            const size_t m_width =
+                mod_widths[rng() % (sizeof(mod_widths) / sizeof(mod_widths[0]))];
+            VmBytes raw_m = Operand(m_width);
+            if (rng() % 3 != 0) {
+                raw_m.back() &= 0x7f; // bias toward positive moduli
+            }
+            const Num m = FromSigned(raw_m);
+            const bool m_positive = !BN_is_negative(m.n) && !BN_is_zero(m.n);
+
+            // MULMOD: a b m -> (a * b) mod m in [0, m), encoded in m_width bytes.
+            if (!m_positive) {
+                Check(0x83, {raw_a, raw_b, raw_m}, std::nullopt);
+            } else {
+                Num prod, rem;
+                BN_mul(prod.n, a.n, b.n, ctx);
+                BN_nnmod(rem.n, prod.n, m.n, ctx);
+                Check(0x83, {raw_a, raw_b, raw_m}, One(ToSigned(rem, m_width)));
+            }
+
+            // MODEXP: base m e -> (base ^ e) mod m in [0, m).
+            const size_t e_width =
+                (rng() % 4 == 0) ? 16 : (16 + (rng() % 4) * 16);
+            VmBytes raw_e = Operand(e_width);
+            if (rng() % 3 != 0) {
+                raw_e.back() &= 0x7f; // bias toward non-negative exponents
+            }
+            const Num e = FromSigned(raw_e);
+            if (!m_positive || BN_is_negative(e.n)) {
+                Check(0xf9, {raw_a, raw_m, raw_e}, std::nullopt);
+            } else {
+                Num base, res;
+                BN_nnmod(base.n, a.n, m.n, ctx);
+                if (BN_is_one(m.n)) {
+                    BN_zero(res.n);
+                } else {
+                    BN_mod_exp(res.n, base.n, e.n, m.n, ctx);
+                }
+                Check(0xf9, {raw_a, raw_m, raw_e}, One(ToSigned(res, m_width)));
+            }
+
+            // MODINV: a m -> a^(-1) mod m in [0, m).
+            if (!m_positive) {
+                Check(0xfa, {raw_a, raw_m}, std::nullopt);
+            } else if (BN_is_one(m.n)) {
+                Num zero;
+                BN_zero(zero.n);
+                Check(0xfa, {raw_a, raw_m}, One(ToSigned(zero, m_width)));
+            } else {
+                Num aa, inv;
+                BN_nnmod(aa.n, a.n, m.n, ctx);
+                if (BN_mod_inverse(inv.n, aa.n, m.n, ctx) == nullptr) {
+                    Check(0xfa, {raw_a, raw_m}, std::nullopt);
+                } else {
+                    Check(0xfa, {raw_a, raw_m}, One(ToSigned(inv, m_width)));
+                }
+            }
         }
     }
     std::printf("%zu cases agree\n", checked);
