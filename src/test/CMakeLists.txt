@@ -33,6 +33,7 @@ gen_json_header(JSON_HEADERS
 	data/block_size_vectors.json
 	data/blockfilters.json
 	data/bls12_381_vectors.json
+	data/bls_opcode_vectors.json
 	data/checkmultisig_vectors.json
 	data/fee_vectors.json
 	data/header_history_vectors.json

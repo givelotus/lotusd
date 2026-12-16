@@ -1,5 +1,6 @@
 #include "vm.h"
 
+#include "bls12_381.h"
 #include "commitment.h"
 #include "field_size.h"
 #include "output_template.h"
@@ -62,7 +63,7 @@ namespace {
 
     // Genesis allocation for C_account, byte for byte the P03 registry
     // (docs/lotus/tools/opcodes.json, sha256 recorded in
-    // vm_test/opcode_coverage.json): 236 assigned bytes, 20 OP_SUCCESS_N.
+    // vm_test/opcode_coverage.json): 238 assigned bytes, 18 OP_SUCCESS_N.
     // This is a pre-genesis reallocation (67/68 retired, new bytes added);
     // after genesis, only unassigned bytes may become assigned (soft fork).
     // 0x6c (EMITLOG) counts as assigned but the scan rejects it on-chain, and
@@ -72,7 +73,7 @@ namespace {
                (op >= 0x69 && op <= 0x6d) || (op >= 0x70 && op <= 0x81) ||
                (op >= 0x88 && op <= 0x97) || (op >= 0x98 && op <= 0xb6) ||
                (op >= 0xb7 && op <= 0xdf) || (op >= 0xe0 && op <= 0xef) ||
-               (op >= 0xf0 && op <= 0xf6) || op == 0xff;
+               (op >= 0xf0 && op <= 0xf8) || op == 0xff;
     }
     constexpr uint8_t OP_EMITLOG = 0x6c;
     // Current enforcement allocation. A future activated view may add bytes.
@@ -625,6 +626,10 @@ namespace {
     // CHECKMULTISIG (c4): the most public keys one instruction names. The
     // bitfield is then at most 8 bytes.
     constexpr size_t VM_CHECKMULTISIG_MAX_KEYS = 64;
+    // BLS_G1_MSM (f7) and BLS_PAIRING_CHECK (f8): the most terms and pairs
+    // one instruction takes.
+    constexpr size_t VM_BLS_MSM_MAX_TERMS = 64;
+    constexpr size_t VM_BLS_PAIRING_MAX_PAIRS = 16;
     size_t CompactSizeBytes(uint64_t value) {
         return value < 253 ? 1 : value <= 0xffff ? 3 : value <= 0xffffffff ? 5 : 9;
     }
@@ -3499,6 +3504,44 @@ namespace {
                             coin.paths[input.path_index][ctx.witness_index]));
                         break;
                     }
+                    case 0xf7: { // BLS_G1_MSM: p_1 s_1 .. p_k s_k N(k) -> G1
+                        const Int k = Numeric(Pop());
+                        if (k < 1 || k > Int(VM_BLS_MSM_MAX_TERMS))
+                            throw VmFailure("BLS_G1_MSM count");
+                        step_selector = k;
+                        Require(2 * size_t(k));
+                        std::vector<VmBytes> items(2 * size_t(k));
+                        for (size_t j = items.size(); j-- > 0;) items[j] = Pop();
+                        std::vector<bls12_381::MsmTerm> terms;
+                        terms.reserve(size_t(k));
+                        for (size_t j = 0; j < items.size(); j += 2)
+                            terms.push_back({items[j], items[j + 1]});
+                        bls12_381::G1Bytes sum;
+                        std::string error;
+                        if (!bls12_381::G1MultiScalarMul(terms, sum, error))
+                            throw VmFailure(error.c_str());
+                        Push(VmBytes(sum.begin(), sum.end()));
+                        break;
+                    }
+                    case 0xf8: { // BLS_PAIRING_CHECK: g1_1 g2_1 .. N(k) -> Boolean
+                        const Int k = Numeric(Pop());
+                        if (k < 1 || k > Int(VM_BLS_PAIRING_MAX_PAIRS))
+                            throw VmFailure("BLS_PAIRING_CHECK count");
+                        step_selector = k;
+                        Require(2 * size_t(k));
+                        std::vector<VmBytes> items(2 * size_t(k));
+                        for (size_t j = items.size(); j-- > 0;) items[j] = Pop();
+                        std::vector<bls12_381::PairingTerm> pairs;
+                        pairs.reserve(size_t(k));
+                        for (size_t j = 0; j < items.size(); j += 2)
+                            pairs.push_back({items[j], items[j + 1]});
+                        bool is_one = false;
+                        std::string error;
+                        if (!bls12_381::PairingProductIsOne(pairs, is_one, error))
+                            throw VmFailure(error.c_str());
+                        Push(Number(is_one ? 1 : 0));
+                        break;
+                    }
                     case 0xf6: { // ACTIVEWITNESSINDEX: 0 for a mint
                         const auto &ctx = Context();
                         Push(Number(ctx.tx.inputs[ctx.input_index].flags == 3
@@ -4028,6 +4071,10 @@ VmCostProfile ApprovedVmCostProfile(VmCostUnits max_invocation_cost) {
     c.opcode[0xc0] = {uint64_t(APPROVED_MERKLE_BASE), 0, 0};
     c.opcode[0xc1] = {uint64_t(APPROVED_MERKLE_BASE), 0, 0};
     c.opcode[0xc7] = {515, 0, 0};  // SMT_ROOT (3 + 2 * 256)
+    // BLS_G1_MSM and BLS_PAIRING_CHECK are priced by their counts; these
+    // entries only mark the opcodes as priced.
+    c.opcode[0xf7] = {uint64_t(APPROVED_BLS_MSM_TERM), 0, 0};
+    c.opcode[0xf8] = {uint64_t(APPROVED_BLS_PAIRING_PAIR), 0, 0};
     return c;
 }
 bool TransactionStaticInvocationCost(const Transaction &tx,
