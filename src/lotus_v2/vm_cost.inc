@@ -530,6 +530,29 @@ class SizePass {
             } else if (op == 0x94) {
                 pop();
                 push(pop());
+            } else if (op == 0x95) { // SLICE: bytes N(off) N(len) -> bytes[off:off+len]
+                pop(); // len
+                pop(); // off
+                const size_t bytes_bound = pop();
+                const auto length = LiteralValue(previous);
+                if (length && *length >= 0 && *length <= Int(limit))
+                    push(std::min<size_t>(size_t(*length), bytes_bound));
+                else
+                    push(bytes_bound);
+            } else if (op == 0x96) { // SPLICE: bytes repl N(off) N(len) -> bytes'
+                pop(); // len
+                pop(); // off
+                const size_t repl_bound = pop();
+                const size_t bytes_bound = pop();
+                const auto length = LiteralValue(previous);
+                size_t reduced = bytes_bound;
+                if (length && *length >= 0 && *length <= Int(limit)) {
+                    const size_t cut = size_t(*length);
+                    reduced = bytes_bound > cut ? bytes_bound - cut : 0;
+                }
+                push(reduced > limit - std::min(repl_bound, limit)
+                         ? limit
+                         : reduced + repl_bound);
             } else if (op == 0xf3 || op == 0xf4) {
                 pop();
                 pop();
@@ -596,13 +619,14 @@ class SizePass {
                 push(w);
                 push(w);
             } else if ((op >= 0xb8 && op <= 0xba) ||
-                       (op >= 0xbe && op <= 0xc2) || op == 0xce || op == 0xcf ||
-                       op == 0xd2 || op == 0xd7 || op == 0xd9 || op == 0xe2 ||
-                       op == 0xe4 || op == 0xee || op == 0xef || op == 0xf2) {
+                       (op >= 0xbe && op <= 0xc2) || op == 0xc7 || op == 0xce ||
+                       op == 0xcf || op == 0xd2 || op == 0xd7 || op == 0xd9 ||
+                       op == 0xe2 || op == 0xe4 || op == 0xee || op == 0xef ||
+                       op == 0xf2) {
                 size_t arity = 1;
                 if (op == 0xbf || op == 0xd9 || op == 0xe4) arity = 2;
                 if (op == 0xc0) arity = 3;
-                if (op == 0xc1) arity = 4;
+                if (op == 0xc1 || op == 0xc7) arity = 4;
                 if (op == 0xce || op == 0xcf || op == 0xf2) arity = 0;
                 for (size_t i = 0; i < arity; ++i) {
                     const size_t operand = pop();
