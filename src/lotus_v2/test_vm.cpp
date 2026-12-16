@@ -3,6 +3,8 @@
 #include "field_size.h"
 #include "tagged_hash.h"
 #include "test_script_generator.h"
+#include "crypto/sha256.h"
+#include "vendor/blake3/blake3.h"
 
 #include <algorithm>
 #include <cstring>
@@ -96,15 +98,15 @@ void Ext2Framing() {
     CHECK(VmExt2(0x12) == 0xff12 && IsVmExt2(VmExt2(0)) && !IsVmExt2(0xff));
 }
 // The P03 registry (docs/lotus/tools/opcodes.json) leaves exactly these
-// 24 single-byte OP_SUCCESS_N; check_opcode_coverage.py checks the registry
+// 22 single-byte OP_SUCCESS_N; check_opcode_coverage.py checks the registry
 // itself against vm_test/opcode_coverage.json. 0x6d is COND_BREAK, not one
 // of them.
 const std::vector<uint8_t> REGISTRY_SUCCESS_BYTES{
     0x5e, 0x5f, 0x67, 0x68, 0x6e, 0x6f, 0x82, 0x83, 0x84, 0x85,
-    0x86, 0x87, 0x97, 0xb5, 0xb6, 0xb7, 0xf7,
+    0x86, 0x87, 0x97, 0xb7, 0xf7,
     0xf8, 0xf9, 0xfa, 0xfb, 0xfc, 0xfd, 0xfe};
 void RegistryAllocation() {
-    CHECK(REGISTRY_SUCCESS_BYTES.size() == 24);
+    CHECK(REGISTRY_SUCCESS_BYTES.size() == 22);
     for (unsigned b = 0; b < 255; ++b) { // ff: see Ext2Framing
         const bool success =
             std::find(REGISTRY_SUCCESS_BYTES.begin(),
@@ -3397,6 +3399,432 @@ void SizeBoundsHoldAtEveryStep() {
                                      " never reached with a known bound");
 }
 #endif
+void WotsPkAndTweakMerkle() {
+    const VmProfile full_profile{10000, 64, 8192, 256, 256, 65536, 16, 1000000};
+    const VmCostProfile approved = ApprovedVmCostProfile(1000000);
+    auto num_u32 = [](uint32_t v) {
+        VmBytes out(16, 0);
+        out[0] = uint8_t(v & 0xff);
+        out[1] = uint8_t((v >> 8) & 0xff);
+        out[2] = uint8_t((v >> 16) & 0xff);
+        out[3] = uint8_t((v >> 24) & 0xff);
+        return out;
+    };
+    auto push16 = [&](uint32_t v) {
+        VmBytes s{0x10};
+        auto n = num_u32(v);
+        s.insert(s.end(), n.begin(), n.end());
+        return s;
+    };
+    auto uncached_hash = [](uint8_t alg, const VmBytes &in, size_t n) {
+        VmBytes out(32);
+        if (alg == 0) {
+            CSHA256 h;
+            h.Write(in.data(), in.size());
+            h.Finalize(out.data());
+        } else {
+            blake3_hasher h;
+            blake3_hasher_init(&h);
+            blake3_hasher_update(&h, in.data(), in.size());
+            blake3_hasher_finalize(&h, out.data(), 32);
+        }
+        out.resize(n);
+        return out;
+    };
+    auto tweaked_hash = [&](uint8_t alg, const VmBytes &pk_seed,
+                            const VmBytes &adrs, const VmBytes &payload,
+                            size_t n) {
+        VmBytes pre(64, 0);
+        std::copy(pk_seed.begin(), pk_seed.end(), pre.begin());
+        pre.insert(pre.end(), adrs.begin(), adrs.end());
+        pre.insert(pre.end(), payload.begin(), payload.end());
+        return uncached_hash(alg, pre, n);
+    };
+    auto pack_wots = [](uint32_t hash_alg, uint32_t n_code, uint32_t w_code,
+                        uint32_t mode, uint32_t adrs_mode,
+                        uint32_t target_sum = 0) {
+        return hash_alg | (n_code << 2) | (w_code << 3) | (mode << 5) |
+               (adrs_mode << 7) | (target_sum << 9);
+    };
+    auto eval_op = [&](uint8_t op, const std::vector<VmBytes> &args) {
+        return EvaluateVm(VmBytes{op, 0x79, 0x4e}, args, full_profile);
+    };
+    auto check_eq = [&](uint8_t op, const std::vector<VmBytes> &args,
+                        const VmBytes &expected) {
+        VmBytes script{op};
+        if (expected.size() <= 0x4b) {
+            script.push_back(uint8_t(expected.size()));
+        } else {
+            script.push_back(0x4c);
+            script.push_back(uint8_t(expected.size()));
+        }
+        script.insert(script.end(), expected.begin(), expected.end());
+        script.push_back(0x91); // EQUAL
+        const auto res = EvaluateVm(script, args, full_profile);
+        CHECK(res.status == VmStatus::Success);
+    };
+
+    // 1. WOTS_PK: BIP 363 WOTS+C (SHA-256 and BLAKE3, n=16, b=4, L=32, target_sum=240)
+    for (uint8_t alg : {uint8_t(0), uint8_t(1)}) {
+        const uint32_t params = pack_wots(alg, 0, 1, 1, 1, 240);
+        const VmBytes pk_seed(16, 0x11);
+        const VmBytes msg(32, 0x22);
+        VmBytes adrs(22, 0);
+        adrs[0] = 0x05;
+        adrs[8] = 0x01;
+        adrs[9] = 16; // SF_WOTS_C_HASH
+        adrs[10] = 0xaa;
+        adrs[13] = 0xbb;
+        // Find a valid 16-bit counter whose nibbles sum to 240
+        uint16_t ctr = 0;
+        std::vector<uint8_t> idx(32);
+        bool found = false;
+        for (uint32_t c = 0; c < 65536; ++c) {
+            VmBytes grind_adrs(adrs.begin(), adrs.begin() + 10);
+            grind_adrs[9] = uint8_t(adrs[9] + 6);
+            VmBytes payload = msg;
+            payload.insert(payload.end(), 8, 0);
+            payload.push_back(uint8_t(c >> 8));
+            payload.push_back(uint8_t(c & 0xff));
+            auto h = tweaked_hash(alg, pk_seed, grind_adrs, payload, 16);
+            size_t sum = 0;
+            for (size_t i = 0; i < 16; ++i) {
+                idx[2 * i] = (h[i] >> 4) & 0xf;
+                idx[2 * i + 1] = h[i] & 0xf;
+                sum += idx[2 * i] + idx[2 * i + 1];
+            }
+            if (sum == 240) {
+                ctr = uint16_t(c);
+                found = true;
+                break;
+            }
+        }
+        CHECK(found);
+        VmBytes sig;
+        sig.push_back(uint8_t(ctr >> 8));
+        sig.push_back(uint8_t(ctr & 0xff));
+        VmBytes tips;
+        for (size_t i = 0; i < 32; ++i) {
+            VmBytes node(16, uint8_t(0x30 + i));
+            sig.insert(sig.end(), node.begin(), node.end());
+            VmBytes step_adrs = adrs;
+            step_adrs[17] = uint8_t(i);
+            for (uint32_t j = idx[i]; j < 15; ++j) {
+                step_adrs[21] = uint8_t(j);
+                node = tweaked_hash(alg, pk_seed, step_adrs, node, 16);
+            }
+            tips.insert(tips.end(), node.begin(), node.end());
+        }
+        VmBytes pk_adrs = adrs;
+        pk_adrs[9] = uint8_t(adrs[9] + 1);
+        const VmBytes expected_pk =
+            tweaked_hash(alg, pk_seed, pk_adrs, tips, 16);
+        check_eq(0xb5, {sig, msg, pk_seed, adrs, num_u32(params)}, expected_pk);
+
+        // Exact static cost with preceding constant PUSH_16 params:
+        // structural(19) + PUSH_16(1) + WOTS_PK(504) + DROP(1) + ONE(1) = 526
+        VmBytes cost_script = push16(params);
+        cost_script.push_back(0xb5);
+        cost_script.push_back(0x79);
+        cost_script.push_back(0x4e);
+        const auto charged = EvaluateVmCharged(
+            cost_script, {sig, msg, pk_seed, adrs}, full_profile, approved);
+        CHECK(charged.invocation.status == VmStatus::Success);
+        // structural=20, PUSH_16=1+1=2 (16B result -> ceil(16/1024)=1), WOTS_PK=504, DROP=1+1=2, ONE=1+1=2
+        CHECK(charged.accounting_cost == 20 + 2 + 504 + 2 + 2);
+        CHECK(charged.invocation.executed_cost <= charged.accounting_cost);
+
+        // Wrong counter (constant-sum mismatch) -> Invalid
+        uint16_t bad_ctr = ctr;
+        for (uint32_t c = 0; c < 65536; ++c) {
+            VmBytes grind_adrs(adrs.begin(), adrs.begin() + 10);
+            grind_adrs[9] = uint8_t(adrs[9] + 6);
+            VmBytes payload = msg;
+            payload.insert(payload.end(), 8, 0);
+            payload.push_back(uint8_t(c >> 8));
+            payload.push_back(uint8_t(c & 0xff));
+            auto h = tweaked_hash(alg, pk_seed, grind_adrs, payload, 16);
+            size_t sum = 0;
+            for (size_t i = 0; i < 16; ++i)
+                sum += ((h[i] >> 4) & 0xf) + (h[i] & 0xf);
+            if (sum != 240) {
+                bad_ctr = uint16_t(c);
+                break;
+            }
+        }
+        VmBytes bad_sig = sig;
+        bad_sig[0] = uint8_t(bad_ctr >> 8);
+        bad_sig[1] = uint8_t(bad_ctr & 0xff);
+        CHECK(eval_op(0xb5, {bad_sig, msg, pk_seed, adrs, num_u32(params)})
+                  .status == VmStatus::Invalid);
+    }
+
+    // 2. WOTS_PK: BIP 363 WOTS-TW (n=16, b=4, L=35, static cost = 1074)
+    {
+        const uint32_t params = pack_wots(0, 0, 1, 0, 1, 0);
+        const VmBytes pk_seed(16, 0x44);
+        const VmBytes msg(16, 0x00); // all zeros -> max checksum
+        VmBytes adrs(22, 0);
+        adrs[9] = 0; // SL_WOTS_TW_HASH
+        VmBytes sig(35 * 16, 0x55);
+        VmBytes tips;
+        // msg nibbles all 0; cs = 32*15 = 480 = 0x1e0 -> [1, 14, 0]
+        std::vector<uint8_t> idx(35, 0);
+        idx[32] = 1;
+        idx[33] = 14;
+        idx[34] = 0;
+        for (size_t i = 0; i < 35; ++i) {
+            VmBytes node(16, 0x55);
+            VmBytes step_adrs = adrs;
+            step_adrs[17] = uint8_t(i);
+            for (uint32_t j = idx[i]; j < 15; ++j) {
+                step_adrs[21] = uint8_t(j);
+                node = tweaked_hash(0, pk_seed, step_adrs, node, 16);
+            }
+            tips.insert(tips.end(), node.begin(), node.end());
+        }
+        VmBytes pk_adrs = adrs;
+        pk_adrs[9] = 1;
+        const VmBytes expected_pk =
+            tweaked_hash(0, pk_seed, pk_adrs, tips, 16);
+        check_eq(0xb5, {sig, msg, pk_seed, adrs, num_u32(params)}, expected_pk);
+
+        VmBytes cost_script = push16(params);
+        cost_script.push_back(0xb5);
+        cost_script.push_back(0x79);
+        cost_script.push_back(0x4e);
+        const auto charged = EvaluateVmCharged(
+            cost_script, {sig, msg, pk_seed, adrs}, full_profile, approved);
+        CHECK(charged.invocation.status == VmStatus::Success);
+        CHECK(charged.accounting_cost == 20 + 2 + 1074 + 2 + 2);
+    }
+
+    // 3. WOTS_PK: Plain untweaked WOTS (n=32, b=4, L=67, static cost = 2082)
+    for (uint8_t alg : {uint8_t(0), uint8_t(1)}) {
+        const uint32_t params = pack_wots(alg, 1, 1, 2, 0, 0);
+        const VmBytes msg(32, 0xff); // all 15s -> cs = 0 -> [0, 0, 0]
+        const VmBytes sig(67 * 32, 0x77);
+        VmBytes tips;
+        for (size_t i = 0; i < 67; ++i) {
+            VmBytes node(32, 0x77);
+            const uint32_t start = i < 64 ? 15 : 0;
+            for (uint32_t j = start; j < 15; ++j)
+                node = uncached_hash(alg, node, 32);
+            tips.insert(tips.end(), node.begin(), node.end());
+        }
+        const VmBytes expected_pk = uncached_hash(alg, tips, 32);
+        check_eq(0xb5, {sig, msg, {}, {}, num_u32(params)}, expected_pk);
+
+        VmBytes cost_script = push16(params);
+        cost_script.push_back(0xb5);
+        cost_script.push_back(0x79);
+        cost_script.push_back(0x4e);
+        const auto charged = EvaluateVmCharged(
+            cost_script, {sig, msg, {}, {}}, full_profile, approved);
+        CHECK(charged.invocation.status == VmStatus::Success);
+        CHECK(charged.accounting_cost == 20 + 2 + 2082 + 2 + 2);
+    }
+
+    // 4. WOTS_PK: b=2 multi-chunk BLAKE3 T_pk (n=32, b=2, L=133, 4256B sig > 1024B chunk)
+    {
+        const uint32_t params = pack_wots(1, 1, 0, 0, 1, 0);
+        const VmBytes pk_seed(32, 0x99);
+        const VmBytes msg(32, 0xff); // all 3s -> cs = 0 -> 5 zeros
+        VmBytes adrs(22, 0);
+        adrs[9] = 0;
+        const VmBytes sig(133 * 32, 0xaa);
+        VmBytes tips;
+        for (size_t i = 0; i < 133; ++i) {
+            VmBytes node(32, 0xaa);
+            const uint32_t start = i < 128 ? 3 : 0;
+            VmBytes step_adrs = adrs;
+            step_adrs[17] = uint8_t(i);
+            for (uint32_t j = start; j < 3; ++j) {
+                step_adrs[21] = uint8_t(j);
+                node = tweaked_hash(1, pk_seed, step_adrs, node, 32);
+            }
+            tips.insert(tips.end(), node.begin(), node.end());
+        }
+        VmBytes pk_adrs = adrs;
+        pk_adrs[9] = 1;
+        const VmBytes expected_pk =
+            tweaked_hash(1, pk_seed, pk_adrs, tips, 32);
+        check_eq(0xb5, {sig, msg, pk_seed, adrs, num_u32(params)}, expected_pk);
+    }
+
+    // 5. WOTS_PK: invalid constant in unexecuted IF arm -> fallback 17,380 cu (no underflow)
+    {
+        // mode=1 with target_sum=65535 (invalid, > L*(w-1)) inside unexecuted IF
+        const uint32_t bad_params = pack_wots(0, 0, 1, 1, 1, 65535);
+        VmBytes s{0x00, 0x61}; // 0 IF
+        auto p16 = push16(bad_params);
+        s.insert(s.end(), p16.begin(), p16.end());
+        s.push_back(0xb5); // WOTS_PK
+        s.push_back(0x64); // ENDIF
+        s.push_back(0x4e); // 1
+        const auto charged = EvaluateVmCharged(s, {}, full_profile, approved);
+        CHECK(charged.invocation.status == VmStatus::Success);
+        // Must include the 17,380 fallback cost
+        CHECK(charged.accounting_cost >= 17380);
+        // Same script with non-constant params (NOP before WOTS_PK) has same WOTS_PK fallback
+        VmBytes s_nonconst{0x00, 0x61};
+        s_nonconst.insert(s_nonconst.end(), p16.begin(), p16.end());
+        s_nonconst.push_back(0x60);
+        s_nonconst.push_back(0xb5);
+        s_nonconst.push_back(0x64);
+        s_nonconst.push_back(0x4e);
+        const auto charged2 =
+            EvaluateVmCharged(s_nonconst, {}, full_profile, approved);
+        CHECK(charged2.invocation.status == VmStatus::Success);
+        // Only difference is 1 byte structural + 1 cu for NOP (0x60)
+        CHECK(charged2.accounting_cost == charged.accounting_cost + 2);
+    }
+
+    // 6. WOTS_PK adversarial rejections
+    {
+        const VmBytes z16(16, 0), z22(22, 0), z32(32, 0);
+        // mode==2 && n_code==0 (forbidden 16B untweaked WOTS)
+        CHECK(eval_op(0xb5, {VmBytes(35 * 16, 0), z16, {}, {},
+                             num_u32(pack_wots(0, 0, 1, 2, 0, 0))})
+                  .status == VmStatus::Invalid);
+        // w_code==3 reserved
+        CHECK(eval_op(0xb5, {VmBytes(35 * 16, 0), z16, z16, z22,
+                             num_u32(pack_wots(0, 0, 3, 0, 1, 0))})
+                  .status == VmStatus::Invalid);
+        // hash_alg==2 reserved
+        CHECK(eval_op(0xb5, {VmBytes(35 * 16, 0), z16, z16, z22,
+                             num_u32(pack_wots(2, 0, 1, 0, 1, 0))})
+                  .status == VmStatus::Invalid);
+        // adrs_mode==0 with mode==0
+        CHECK(eval_op(0xb5, {VmBytes(35 * 16, 0), z16, z16, z22,
+                             num_u32(pack_wots(0, 0, 1, 0, 0, 0))})
+                  .status == VmStatus::Invalid);
+        // mode==0 with nonzero target_sum
+        CHECK(eval_op(0xb5, {VmBytes(35 * 16, 0), z16, z16, z22,
+                             num_u32(pack_wots(0, 0, 1, 0, 1, 1))})
+                  .status == VmStatus::Invalid);
+        // mode==1 with target_sum==0 or target_sum==480 (L*(w-1))
+        CHECK(eval_op(0xb5, {VmBytes(2 + 32 * 16, 0), z32, z16, z22,
+                             num_u32(pack_wots(0, 0, 1, 1, 1, 0))})
+                  .status == VmStatus::Invalid);
+        CHECK(eval_op(0xb5, {VmBytes(2 + 32 * 16, 0), z32, z16, z22,
+                             num_u32(pack_wots(0, 0, 1, 1, 1, 480))})
+                  .status == VmStatus::Invalid);
+        // adrs_base[14..21] nonzero
+        VmBytes bad_adrs(22, 0);
+        bad_adrs[21] = 1;
+        CHECK(eval_op(0xb5, {VmBytes(35 * 16, 0), z16, z16, bad_adrs,
+                             num_u32(pack_wots(0, 0, 1, 0, 1, 0))})
+                  .status == VmStatus::Invalid);
+        // adrs_base[9] > 254 (mode==0) or > 249 (mode==1)
+        VmBytes hi_adrs(22, 0);
+        hi_adrs[9] = 255;
+        CHECK(eval_op(0xb5, {VmBytes(35 * 16, 0), z16, z16, hi_adrs,
+                             num_u32(pack_wots(0, 0, 1, 0, 1, 0))})
+                  .status == VmStatus::Invalid);
+        hi_adrs[9] = 250;
+        CHECK(eval_op(0xb5, {VmBytes(2 + 32 * 16, 0), z32, z16, hi_adrs,
+                             num_u32(pack_wots(0, 0, 1, 1, 1, 240))})
+                  .status == VmStatus::Invalid);
+        // bit 25 set
+        CHECK(eval_op(0xb5, {VmBytes(35 * 16, 0), z16, z16, z22,
+                             num_u32(pack_wots(0, 0, 1, 0, 1, 0) | (1u << 25))})
+                  .status == VmStatus::Invalid);
+    }
+
+    // 7. TWEAK_MERKLE: adrs_mode=0 (FXMSS), adrs_mode=1 (XMSS & FORS), k=0/1/65/255
+    for (uint8_t alg : {uint8_t(0), uint8_t(1)}) {
+        // FXMSS 1-step (n=16, adrs_mode=0, hash_leaf=0, static cost = 5 cu)
+        const uint32_t fxmss_p = alg;
+        const VmBytes leaf(16, 0x11), auth(16, 0x22), pk_seed(16, 0x33);
+        VmBytes adrs(22, 0);
+        adrs[0] = 254;
+        adrs[8] = 1; // odd -> right child
+        adrs[9] = 18;
+        VmBytes next_adrs = adrs;
+        next_adrs[0] = 255;
+        next_adrs[8] = 0;
+        VmBytes pair = auth;
+        pair.insert(pair.end(), leaf.begin(), leaf.end());
+        const VmBytes expected = tweaked_hash(alg, pk_seed, next_adrs, pair, 16);
+        check_eq(0xb6, {leaf, auth, pk_seed, adrs, num_u32(fxmss_p)}, expected);
+
+        VmBytes cs{uint8_t(alg == 0 ? 0x00 : 0x4e), 0xb6, 0x79, 0x4e};
+        const auto charged = EvaluateVmCharged(
+            cs, {leaf, auth, pk_seed, adrs}, full_profile, approved);
+        CHECK(charged.invocation.status == VmStatus::Success);
+        // structural=4, push_lit=2, TWEAK_MERKLE=5, DROP=2, ONE=2 => 15
+        CHECK(charged.accounting_cost == 4 + 2 + 5 + 2 + 2);
+
+        // FORS 13-step (n=16, adrs_mode=1, hash_leaf=1 -> params = alg | 8 | 16 = alg + 24, cost = 31 cu)
+        const uint32_t fors_p = alg | 8u | 16u;
+        const VmBytes fors_auth(13 * 16, 0x44);
+        VmBytes fors_adrs(22, 0);
+        fors_adrs[9] = 3; // SL_FORS_TREE
+        fors_adrs[21] = 0x05;
+        VmBytes node = tweaked_hash(alg, pk_seed, fors_adrs, leaf, 16);
+        uint32_t h = 0, idx = 5;
+        for (size_t j = 0; j < 13; ++j) {
+            const bool right = ((idx >> j) & 1u) != 0;
+            VmBytes step_adrs = fors_adrs;
+            const uint32_t hn = h + uint32_t(j) + 1;
+            const uint32_t in = idx >> (j + 1);
+            step_adrs[17] = uint8_t(hn);
+            step_adrs[21] = uint8_t(in);
+            VmBytes sib(16, 0x44);
+            VmBytes p2 = right ? sib : node;
+            const VmBytes &r2 = right ? node : sib;
+            p2.insert(p2.end(), r2.begin(), r2.end());
+            node = tweaked_hash(alg, pk_seed, step_adrs, p2, 16);
+        }
+        check_eq(0xb6, {leaf, fors_auth, pk_seed, fors_adrs, num_u32(fors_p)},
+                 node);
+
+        VmBytes fcs = push16(fors_p);
+        fcs.push_back(0xb6);
+        fcs.push_back(0x79);
+        fcs.push_back(0x4e);
+        const auto fcharged = EvaluateVmCharged(
+            fcs, {leaf, fors_auth, pk_seed, fors_adrs}, full_profile, approved);
+        CHECK(fcharged.invocation.status == VmStatus::Success);
+        CHECK(fcharged.accounting_cost == 20 + 2 + 31 + 2 + 2);
+
+        // k=0 with hash_leaf=0 returns leaf unchanged; k=0 with hash_leaf=1 returns F(leaf)
+        check_eq(0xb6, {leaf, {}, pk_seed, adrs, num_u32(alg)}, leaf);
+        check_eq(0xb6, {leaf, {}, pk_seed, fors_adrs, num_u32(fors_p)},
+                 tweaked_hash(alg, pk_seed, fors_adrs, leaf, 16));
+    }
+
+    // 8. TWEAK_MERKLE: k=65 (shift >= 64 safety) and overflow checks
+    {
+        const VmBytes leaf(16, 0x01), pk_seed(16, 0x02);
+        const VmBytes auth65(65 * 16, 0x03);
+        VmBytes adrs(22, 0);
+        adrs[8] = 0x01;
+        CHECK(eval_op(0xb6, {leaf, auth65, pk_seed, adrs, num_u32(0)}).status ==
+              VmStatus::Success);
+        // adrs_mode=0 height overflow: start_height=255, k=1 -> 256 > 255
+        VmBytes ov0(22, 0);
+        ov0[0] = 255;
+        CHECK(eval_op(0xb6, {leaf, VmBytes(16, 0), pk_seed, ov0, num_u32(0)})
+                  .status == VmStatus::Invalid);
+        // adrs_mode=1 height overflow: start_height=UINT32_MAX, k=1 -> overflow!
+        VmBytes ov1(22, 0);
+        ov1[14] = 0xff;
+        ov1[15] = 0xff;
+        ov1[16] = 0xff;
+        ov1[17] = 0xff;
+        CHECK(eval_op(0xb6, {leaf, VmBytes(16, 0), pk_seed, ov1, num_u32(8)})
+                  .status == VmStatus::Invalid);
+        // k=256 > 255 -> Invalid
+        CHECK(eval_op(0xb6, {leaf, VmBytes(256 * 16, 0), pk_seed, VmBytes(22, 0),
+                             num_u32(0)})
+                  .status == VmStatus::Invalid);
+        // params=32 -> Invalid
+        CHECK(eval_op(0xb6, {leaf, {}, pk_seed, VmBytes(22, 0), num_u32(32)})
+                  .status == VmStatus::Invalid);
+    }
+}
 } // namespace
 int main() {
     FramingAndSuccess();
@@ -3406,6 +3834,7 @@ int main() {
     StackOpcodes();
     ByteOpcodes();
     SliceSpliceAndSmtRoot();
+    WotsPkAndTweakMerkle();
     NumericOpcodes();
     BigIntAndZeroPadding();
     MerkleProofBounds();
