@@ -5,7 +5,7 @@
 
 GET /status carries fee_rate: the rate for a transaction entering the next
 block, the height of the tip it was computed on and that tip's block id
-(digest bytes, as every block id of the Lotus API), all read from one tip.
+(raw digest bytes in protobuf, reversed in JSON text), all read from one tip.
 One thread mines blocks while the test quotes in a loop; every quote must
 name a block of the active chain at its height, and its rate must be the
 rate the node gives for that block. The fields keep their numbers: the
