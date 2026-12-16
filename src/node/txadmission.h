@@ -24,6 +24,12 @@
 
 namespace node {
 
+/** Fast paths skip ordinary message dispatch. */
+constexpr bool CanBatchTransactions(bool handshake_complete, bool relay_allowed,
+                                    bool initial_download) {
+    return handshake_complete && relay_allowed && !initial_download;
+}
+
 /** Default for -parallelmempool. */
 static constexpr bool DEFAULT_PARALLEL_MEMPOOL{true};
 /** Default for -parallelmempoolthreads (0: one per core). */
