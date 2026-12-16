@@ -86,8 +86,8 @@ HASHLOCK = (
 # reserved byte: alone, in an arm that never runs, and an unassigned
 # two-byte opcode.
 RESERVED = [
-    ("unassigned byte fe", b"\xfe"),
-    ("unassigned byte in a skipped arm", b"\x00" + IF + b"\xfe" + ENDIF + OP_TRUE),
+    ("unassigned byte fc", b"\xfc"),
+    ("unassigned byte in a skipped arm", b"\x00" + IF + b"\xfc" + ENDIF + OP_TRUE),
     ("unassigned pair ff 00", b"\xff\x00"),
 ]
 

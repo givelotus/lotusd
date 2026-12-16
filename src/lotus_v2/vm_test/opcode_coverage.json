@@ -1,6 +1,6 @@
 {
   "schema": "lotus/v2/native-vm-opcode-coverage/v1",
-  "spec_sha256": "486aa4593384ee453fb11e59f6264965972b9ae04471b8b3093a02ed817a5789",
+  "spec_sha256": "eee271cb5cb89b76c2dded1d8a76ea33aa2a48c360fe76a75c137a3b880b6fbe",
   "entries": [
     {
       "byte": "00",
@@ -1452,6 +1452,18 @@
       "byte": "fa",
       "name": "MODINV",
       "group": "arithmetic",
+      "status": "implemented"
+    },
+    {
+      "byte": "fd",
+      "name": "CHECKDATAMULTISIG",
+      "group": "cryptography",
+      "status": "implemented"
+    },
+    {
+      "byte": "fe",
+      "name": "CHECKDATAMULTISIGVERIFY",
+      "group": "cryptography",
       "status": "implemented"
     },
     {
