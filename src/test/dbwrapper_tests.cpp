@@ -6,6 +6,8 @@
 
 #include <leveldb/db.h>
 #include <mdbx.h>
+#include <mdbx_batch.h>
+#include <mdbx_bounds.h>
 #include <uint256.h>
 
 #include <test/util/random.h>
@@ -37,6 +39,28 @@ static bool is_null_key(const std::vector<uint8_t> &key) {
 }
 
 BOOST_FIXTURE_TEST_SUITE(dbwrapper_tests, BasicTestingSetup)
+
+BOOST_AUTO_TEST_CASE(root_page_must_fit_the_backed_mapping) {
+    BOOST_CHECK(mdbx_page_backed(4096, 4096, 8192, 16384));
+    BOOST_CHECK(!mdbx_page_backed(4096, 4096, 8191, 16384));
+    BOOST_CHECK(!mdbx_page_backed(8192, 4096, 8192, 16384));
+    BOOST_CHECK(!mdbx_page_backed(0, 4096, 0, 16384));
+}
+
+BOOST_AUTO_TEST_CASE(duplicate_prefix_requires_twelve_declared_bytes) {
+    CDBWrapper db({.path = m_args.GetDataDirBase() / "dup_prefix",
+                   .cache_bytes = 1 << 20, .memory_only = true});
+    MDBX_txn *txn = nullptr;
+    BOOST_REQUIRE_EQUAL(mdbx_txn_begin(CDBWrapperTestAccess::Env(db), nullptr,
+                                       MDBX_TXN_READWRITE, &txn), MDBX_SUCCESS);
+    MDBX_dbi dbi;
+    BOOST_REQUIRE_EQUAL(mdbx_dbi_open(txn, nullptr, MDBX_DB_DEFAULTS, &dbi),
+                        MDBX_SUCCESS);
+    const uint8_t data[12]{};
+    const MDBX_batch_dup_op op{data, 1, data, 11, 2};
+    BOOST_CHECK_EQUAL(mdbx_batch_dup_apply(txn, dbi, &op, 1), MDBX_EINVAL);
+    mdbx_txn_abort(txn);
+}
 
 BOOST_AUTO_TEST_CASE(dbwrapper_durability_policy) {
     const auto path = m_args.GetDataDirBase() / "bounded_sync";
