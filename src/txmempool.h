@@ -533,6 +533,9 @@ public:
      */
     void removeReadersOfSpent(const std::vector<CTransactionRef> &vtx)
         EXCLUSIVE_LOCKS_REQUIRED(cs);
+    /** The number of waiting transactions that read outpoint. */
+    size_t CountReaders(const COutPoint &outpoint) const
+        EXCLUSIVE_LOCKS_REQUIRED(cs);
     bool HasReaders() const EXCLUSIVE_LOCKS_REQUIRED(cs) {
         return !m_readers.empty();
     }
