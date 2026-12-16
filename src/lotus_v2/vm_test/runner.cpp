@@ -155,8 +155,9 @@ int main(int argc, char **argv) {
     if (argc < 4) return 2;
     try {
         const std::string mode = argv[1];
+        const bool full = mode == "--charge-approved-full";
         const bool approved = mode == "--charge-approved" ||
-                              mode == "--charge-approved-fields";
+                              mode == "--charge-approved-fields" || full;
         const bool charged = mode == "--charge" || mode == "--charge-fields" ||
                              mode == "--charge-bigint" || approved;
         const bool fields = mode == "--charge-fields" ||
@@ -165,10 +166,12 @@ int main(int argc, char **argv) {
         const int offset = (charged || bigint) ? 1 : 0;
         if (argc < 4 + offset) return 2;
         const VmProfile profile =
-            bigint ? VmProfile{8192, 16, 2048, 32, 16, 16384, 8, 10000000}
-                   : VmProfile{512, 8,     fields ? 1024u : 128u,
-                               16,  8,     fields ? 2048u : 256u,
-                               8,   100000};
+            full ? VmProfile{10000, 64, 8192, 256, 256, 65536, 16, 10000000}
+                 : bigint
+                       ? VmProfile{8192, 16, 2048, 32, 16, 16384, 8, 10000000}
+                       : VmProfile{512, 8,  fields ? 1024u : 128u,
+                                   16,  8,  fields ? 2048u : 256u,
+                                   8,   100000};
         const auto script = Hex(argv[1 + offset]);
         const auto inputs = std::stoul(argv[2 + offset]);
         const auto outputs = std::stoul(argv[3 + offset]);
