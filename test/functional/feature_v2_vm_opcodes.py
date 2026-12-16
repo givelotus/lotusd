@@ -221,6 +221,11 @@ def approved_opcode_costs():
             # the costliest (Ed25519, 49,400 in place, 41,000 deferred).
             0xBD: (49400, 0, 0, 0),
             0xC6: (41000, 0, 0, 0),
+            # CHECKDATAMULTISIG(VERIFY) pays CHECKDATASIG(VERIFY)'s price
+            # for its algorithm once per signature; the entries hold the
+            # costliest, as for CHECKDATASIG.
+            0xFD: (49400, 0, 0, 0),
+            0xFE: (41000, 0, 0, 0),
             # The two Merkle opcodes are priced by selector; the entries
             # hold the base charge of 3.
             0xC0: (3, 0, 0, 0),
