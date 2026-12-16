@@ -100,14 +100,14 @@ public:
     /**
      * @name Hex representation
      *
-     * A blob is written as the hex of its bytes in order: the first two
-     * digits are the first byte. For a hash these are the bytes as hashed
-     * and as sent on the wire, so the hex a person copies is the hex of the
-     * wire bytes. No blob is ever written byte-reversed.
+     * A blob is written in hex with its bytes reversed: the first two digits
+     * are the last byte of m_data. For a hash, the bytes in memory, on disk
+     * and on the wire remain in digest order, while every text form reverses
+     * the bytes first before encoding.
      *
-     * A blob has no numeric hex. A value that is a number (chain work, a
-     * proof-of-work target or limit) is an arith_uint256, whose GetHex writes
-     * the number most significant digit first; see arith_uint256.h.
+     * Numbers (chain work, proof-of-work targets and limits) keep their own
+     * numeric hex on arith_uint256, most significant digit first; see
+     * arith_uint256.h.
      * @{*/
     std::string GetHex() const;
 
@@ -115,13 +115,14 @@ public:
      * Unlike FromHex this accepts any invalid input, thus it is fragile
      * and deprecated
      *
-     * - The first two digits are the first byte. Hex that doesn't specify
-     *   enough bytes fills the beginning of the blob; the rest is zero.
+     * - Hex is reversed by byte: the rightmost two digits are the first byte
+     *   of m_data. Hex that doesn't specify enough bytes leaves the tail of
+     *   m_data zero.
      *
-     * - Digits past the blob's width are ignored.
+     * - Digits past the blob's width are discarded from the left.
      *
-     * - An odd count of hex digits leaves the low half of the last byte zero.
-     *   "0x123" => {0x12, 0x30, 0x0, ..., 0x0}
+     * - An odd count of hex digits places the leftmost digit in the low half
+     *   of the last populated byte.
      */
     void SetHexDeprecated(std::string_view str);
     std::string ToString() const { return GetHex(); }
@@ -152,7 +153,7 @@ public:
 
 namespace detail {
 /**
- * Writes the hex string, the bytes in order, into a new uintN_t object
+ * Writes the hex string (byte-reversed) into a new uintN_t object
  * and only returns a value iff all of the checks pass:
  *   - Input length is uintN_t::size()*2
  *   - All characters are hex
@@ -226,7 +227,7 @@ public:
 /**
  * DEPRECATED. Unlike FromHex this accepts any invalid input, thus it is
  * fragile and deprecated!
- * uint256 from std::string_view, containing the hex of its bytes in order.
+ * uint256 from std::string_view, containing byte-reversed hex.
  * This is not a uint256 constructor because of historical fears of uint256(0)
  * resolving to a NULL string and crashing.
  */
