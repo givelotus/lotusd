@@ -1,9 +1,570 @@
 // Included once inside vm.cpp's private namespace: the cost pass shares the
 // exact scanner/structured instruction boundaries used by execution.
+//
+// Persistent 32-ary stack of element size bounds. Small stacks (<= 32 items)
+// stay completely inline in `tail` with zero heap allocations. Larger stacks
+// share immutable tree nodes allocated from a per-pass chunk arena, so
+// branching (IF, ENUMERATE, COND_BREAK) copies only the small tail, merging
+// skips identical shared subtrees in O(1), and computed PICK/ROLL read the
+// cached max or replace the tree with a single uniform node in O(1).
+struct SizeNodeHeader {
+    uint32_t max_val = 0;
+    bool uniform = false;
+};
+struct SizeLeafNode : SizeNodeHeader {
+    std::array<uint32_t, 32> vals{};
+};
+struct SizeBranchNode : SizeNodeHeader {
+    std::array<const SizeNodeHeader *, 32> children{};
+};
+template <typename T, size_t ChunkSize = 64>
+struct SizeChunkArena {
+    struct Chunk {
+        std::array<T, ChunkSize> items{};
+    };
+    std::vector<std::unique_ptr<Chunk>> chunks;
+    size_t used = ChunkSize;
+    T *Alloc() {
+        if (used == ChunkSize) {
+            chunks.push_back(std::make_unique<Chunk>());
+            used = 0;
+        }
+        return &chunks.back()->items[used++];
+    }
+};
+struct SizeArena {
+    SizeChunkArena<SizeLeafNode> leaves;
+    SizeChunkArena<SizeBranchNode> branches;
+    SizeChunkArena<SizeNodeHeader> uniforms;
+    const SizeNodeHeader *MakeUniform(uint32_t v) {
+        SizeNodeHeader *u = uniforms.Alloc();
+        u->max_val = v;
+        u->uniform = true;
+        return u;
+    }
+    SizeLeafNode *AllocLeaf() { return leaves.Alloc(); }
+    SizeBranchNode *AllocBranch() { return branches.Alloc(); }
+};
+struct SizeStack {
+    size_t len = 0;
+    int root_level = 0;
+    uint8_t tail_len = 0;
+    const SizeNodeHeader *root = nullptr;
+    std::array<uint32_t, 32> tail;
+    std::array<uint32_t, 32> tail_pmax;
+
+    SizeStack() = default;
+    SizeStack(const SizeStack &o)
+        : len(o.len), root_level(o.root_level), tail_len(o.tail_len),
+          root(o.root) {
+        if (tail_len > 0) {
+            std::memcpy(tail.data(), o.tail.data(),
+                        tail_len * sizeof(uint32_t));
+            std::memcpy(tail_pmax.data(), o.tail_pmax.data(),
+                        tail_len * sizeof(uint32_t));
+        }
+    }
+    SizeStack &operator=(const SizeStack &o) {
+        if (this != &o) {
+            len = o.len;
+            root_level = o.root_level;
+            tail_len = o.tail_len;
+            root = o.root;
+            if (tail_len > 0) {
+                std::memcpy(tail.data(), o.tail.data(),
+                            tail_len * sizeof(uint32_t));
+                std::memcpy(tail_pmax.data(), o.tail_pmax.data(),
+                            tail_len * sizeof(uint32_t));
+            }
+        }
+        return *this;
+    }
+
+    size_t size() const { return len; }
+    bool empty() const { return len == 0; }
+    size_t TreeBlocks() const { return (len - tail_len) >> 5; }
+
+    static const SizeNodeHeader *BuildLeftSpine(const SizeNodeHeader *leaf,
+                                                int level, SizeArena &arena) {
+        const SizeNodeHeader *cur = leaf;
+        for (int lvl = 1; lvl <= level; ++lvl) {
+            SizeBranchNode *b = arena.AllocBranch();
+            b->uniform = false;
+            b->children.fill(nullptr);
+            b->children[0] = cur;
+            b->max_val = cur->max_val;
+            cur = b;
+        }
+        return cur;
+    }
+    static const SizeNodeHeader *InsertBlock(const SizeNodeHeader *node,
+                                             int level, size_t target_block,
+                                             const SizeNodeHeader *leaf,
+                                             SizeArena &arena) {
+        const size_t child_cap = size_t(1) << (5 * (level - 1));
+        const size_t c = target_block / child_cap;
+        const size_t sub_target = target_block % child_cap;
+        SizeBranchNode *out = arena.AllocBranch();
+        out->uniform = false;
+        if (node->uniform) {
+            out->children.fill(nullptr);
+            for (size_t k = 0; k < c; ++k) out->children[k] = node;
+            out->children[c] =
+                sub_target == 0
+                    ? BuildLeftSpine(leaf, level - 1, arena)
+                    : InsertBlock(node, level - 1, sub_target, leaf, arena);
+        } else {
+            const auto *b = static_cast<const SizeBranchNode *>(node);
+            out->children = b->children;
+            out->children[c] =
+                sub_target == 0
+                    ? BuildLeftSpine(leaf, level - 1, arena)
+                    : InsertBlock(b->children[c], level - 1, sub_target, leaf,
+                                  arena);
+        }
+        out->max_val = std::max(node->max_val, leaf->max_val);
+        return out;
+    }
+    static const SizeNodeHeader *RemoveLastBlock(const SizeNodeHeader *node,
+                                                 int level,
+                                                 size_t active_blocks,
+                                                 SizeArena &arena) {
+        if (node->uniform) return node;
+        const auto *b = static_cast<const SizeBranchNode *>(node);
+        const size_t child_cap = size_t(1) << (5 * (level - 1));
+        const size_t last_c = (active_blocks - 1) / child_cap;
+        const size_t last_c_blocks = active_blocks - last_c * child_cap;
+        SizeBranchNode *out = arena.AllocBranch();
+        out->uniform = false;
+        out->children = b->children;
+        if (last_c_blocks == 1) {
+            out->children[last_c] = nullptr;
+        } else {
+            out->children[last_c] = RemoveLastBlock(
+                b->children[last_c], level - 1, last_c_blocks, arena);
+        }
+        uint32_t m = 0;
+        for (size_t k = 0; k <= last_c; ++k) {
+            if (out->children[k]) m = std::max(m, out->children[k]->max_val);
+        }
+        out->max_val = m;
+        return out;
+    }
+
+    void FlushTail(SizeArena &arena) {
+        SizeLeafNode *leaf = arena.AllocLeaf();
+        leaf->uniform = false;
+        leaf->max_val = tail_pmax[31];
+        leaf->vals = tail;
+        const size_t old_blocks = (len - 32) >> 5;
+        if (old_blocks == 0) {
+            root = leaf;
+            root_level = 0;
+        } else if (old_blocks == (size_t(1) << (5 * root_level))) {
+            SizeBranchNode *parent = arena.AllocBranch();
+            parent->uniform = false;
+            parent->children.fill(nullptr);
+            parent->children[0] = root;
+            parent->children[1] = BuildLeftSpine(leaf, root_level, arena);
+            parent->max_val = std::max(root->max_val, leaf->max_val);
+            root = parent;
+            ++root_level;
+        } else {
+            root = InsertBlock(root, root_level, old_blocks, leaf, arena);
+        }
+        tail_len = 0;
+    }
+
+    void Push(uint32_t v, SizeArena &arena) {
+        if (tail_len == 32) FlushTail(arena);
+        tail[tail_len] = v;
+        tail_pmax[tail_len] =
+            tail_len > 0 ? std::max(tail_pmax[tail_len - 1], v) : v;
+        ++tail_len;
+        ++len;
+    }
+    uint32_t Pop(SizeArena &arena) {
+        if (tail_len == 0) {
+            const size_t tree_blocks = len >> 5;
+            size_t rem = tree_blocks - 1;
+            const SizeNodeHeader *cur = root;
+            for (int lvl = root_level; lvl > 0; --lvl) {
+                if (cur->uniform) break;
+                const size_t child_cap = size_t(1) << (5 * (lvl - 1));
+                cur = static_cast<const SizeBranchNode *>(cur)
+                          ->children[rem / child_cap];
+                rem %= child_cap;
+            }
+            if (cur->uniform) {
+                tail.fill(cur->max_val);
+                tail_pmax.fill(cur->max_val);
+            } else {
+                tail = static_cast<const SizeLeafNode *>(cur)->vals;
+                uint32_t m = 0;
+                for (size_t k = 0; k < 32; ++k) {
+                    m = std::max(m, tail[k]);
+                    tail_pmax[k] = m;
+                }
+            }
+            if (tree_blocks == 1) {
+                root = nullptr;
+                root_level = 0;
+            } else {
+                root = RemoveLastBlock(root, root_level, tree_blocks, arena);
+                while (root_level > 0 &&
+                       (tree_blocks - 1) <=
+                           (size_t(1) << (5 * (root_level - 1)))) {
+                    if (!root->uniform) {
+                        root = static_cast<const SizeBranchNode *>(root)
+                                   ->children[0];
+                    }
+                    --root_level;
+                }
+            }
+            tail_len = 32;
+        }
+        --tail_len;
+        --len;
+        return tail[tail_len];
+    }
+    uint32_t Get(size_t idx) const {
+        const size_t tree_len = len - tail_len;
+        if (idx >= tree_len) return tail[idx - tree_len];
+        size_t block = idx >> 5;
+        const SizeNodeHeader *cur = root;
+        for (int lvl = root_level; lvl > 0; --lvl) {
+            if (cur->uniform) return cur->max_val;
+            const size_t child_cap = size_t(1) << (5 * (lvl - 1));
+            cur = static_cast<const SizeBranchNode *>(cur)
+                      ->children[block / child_cap];
+            block %= child_cap;
+        }
+        if (cur->uniform) return cur->max_val;
+        return static_cast<const SizeLeafNode *>(cur)->vals[idx & 31];
+    }
+    uint32_t Back() const {
+        return tail_len > 0 ? tail[tail_len - 1] : Get(len - 1);
+    }
+    uint32_t MaxElement() const {
+        uint32_t m = root ? root->max_val : 0;
+        if (tail_len > 0) m = std::max(m, tail_pmax[tail_len - 1]);
+        return m;
+    }
+    void FillAll(uint32_t v, SizeArena &arena) {
+        if (TreeBlocks() > 0) root = arena.MakeUniform(v);
+        for (size_t k = 0; k < tail_len; ++k) {
+            tail[k] = v;
+            tail_pmax[k] = v;
+        }
+    }
+    void Erase(size_t idx, SizeArena &arena) {
+        const size_t tree_len = len - tail_len;
+        if (idx >= tree_len) {
+            const size_t pos = idx - tree_len;
+            for (size_t k = pos + 1; k < tail_len; ++k) tail[k - 1] = tail[k];
+            --tail_len;
+            --len;
+            uint32_t m = pos > 0 ? tail_pmax[pos - 1] : 0;
+            for (size_t k = pos; k < tail_len; ++k) {
+                m = std::max(m, tail[k]);
+                tail_pmax[k] = m;
+            }
+            return;
+        }
+        const size_t above = len - 1 - idx;
+        if (above <= 64) {
+            std::array<uint32_t, 64> saved;
+            for (size_t k = 0; k < above; ++k) saved[k] = Pop(arena);
+            Pop(arena);
+            for (size_t k = above; k-- > 0;) Push(saved[k], arena);
+            return;
+        }
+        std::vector<uint32_t> saved;
+        saved.reserve(above);
+        for (size_t k = 0; k < above; ++k) saved.push_back(Pop(arena));
+        Pop(arena);
+        for (size_t k = above; k-- > 0;) Push(saved[k], arena);
+    }
+
+    static const SizeNodeHeader *MergeNode(const SizeNodeHeader *a,
+                                           const SizeNodeHeader *b, int level,
+                                           size_t blocks, SizeArena &arena) {
+        if (a == b) return a;
+        if (a->uniform && a->max_val >= b->max_val) return a;
+        if (b->uniform && b->max_val >= a->max_val) return b;
+        if (level == 0) {
+            SizeLeafNode *out = arena.AllocLeaf();
+            out->uniform = false;
+            uint32_t m = 0;
+            for (size_t k = 0; k < 32; ++k) {
+                const uint32_t va =
+                    a->uniform ? a->max_val
+                               : static_cast<const SizeLeafNode *>(a)->vals[k];
+                const uint32_t vb =
+                    b->uniform ? b->max_val
+                               : static_cast<const SizeLeafNode *>(b)->vals[k];
+                out->vals[k] = std::max(va, vb);
+                m = std::max(m, out->vals[k]);
+            }
+            out->max_val = m;
+            return out;
+        }
+        const size_t child_cap = size_t(1) << (5 * (level - 1));
+        const size_t num_children = (blocks + child_cap - 1) / child_cap;
+        SizeBranchNode *out = arena.AllocBranch();
+        out->uniform = false;
+        out->children.fill(nullptr);
+        uint32_t m = 0;
+        for (size_t c = 0; c < num_children; ++c) {
+            const size_t sub_blocks =
+                std::min(child_cap, blocks - c * child_cap);
+            const SizeNodeHeader *ca =
+                a->uniform
+                    ? a
+                    : static_cast<const SizeBranchNode *>(a)->children[c];
+            const SizeNodeHeader *cb =
+                b->uniform
+                    ? b
+                    : static_cast<const SizeBranchNode *>(b)->children[c];
+            out->children[c] =
+                MergeNode(ca, cb, level - 1, sub_blocks, arena);
+            m = std::max(m, out->children[c]->max_val);
+        }
+        out->max_val = m;
+        return out;
+    }
+    static const SizeNodeHeader *WidenNode(const SizeNodeHeader *entry,
+                                           const SizeNodeHeader *joined,
+                                           int level, size_t blocks,
+                                           uint32_t limit, SizeArena &arena) {
+        if (entry == joined) return entry;
+        if (entry->uniform && joined->max_val <= entry->max_val) return entry;
+        if (entry->uniform && joined->uniform) {
+            return joined->max_val > entry->max_val ? arena.MakeUniform(limit)
+                                                    : entry;
+        }
+        if (level == 0) {
+            std::array<uint32_t, 32> vals;
+            bool changed = false;
+            uint32_t m = 0;
+            for (size_t k = 0; k < 32; ++k) {
+                const uint32_t ve =
+                    entry->uniform
+                        ? entry->max_val
+                        : static_cast<const SizeLeafNode *>(entry)->vals[k];
+                const uint32_t vj =
+                    joined->uniform
+                        ? joined->max_val
+                        : static_cast<const SizeLeafNode *>(joined)->vals[k];
+                const uint32_t vw = vj > ve ? limit : ve;
+                changed |= (vw != ve);
+                vals[k] = vw;
+                m = std::max(m, vw);
+            }
+            if (!changed) return entry;
+            SizeLeafNode *out = arena.AllocLeaf();
+            out->uniform = false;
+            out->vals = vals;
+            out->max_val = m;
+            return out;
+        }
+        const size_t child_cap = size_t(1) << (5 * (level - 1));
+        const size_t num_children = (blocks + child_cap - 1) / child_cap;
+        std::array<const SizeNodeHeader *, 32> children{};
+        bool changed = false;
+        uint32_t m = 0;
+        for (size_t c = 0; c < num_children; ++c) {
+            const size_t sub_blocks =
+                std::min(child_cap, blocks - c * child_cap);
+            const SizeNodeHeader *ce =
+                entry->uniform
+                    ? entry
+                    : static_cast<const SizeBranchNode *>(entry)->children[c];
+            const SizeNodeHeader *cj =
+                joined->uniform
+                    ? joined
+                    : static_cast<const SizeBranchNode *>(joined)->children[c];
+            children[c] =
+                WidenNode(ce, cj, level - 1, sub_blocks, limit, arena);
+            changed |= (children[c] != ce);
+            m = std::max(m, children[c]->max_val);
+        }
+        if (!changed) return entry;
+        SizeBranchNode *out = arena.AllocBranch();
+        out->uniform = false;
+        out->children = children;
+        out->max_val = m;
+        return out;
+    }
+    static bool NodesEqual(const SizeNodeHeader *a, const SizeNodeHeader *b,
+                           int level, size_t blocks) {
+        if (a == b) return true;
+        if (a->max_val != b->max_val) return false;
+        if (a->uniform && b->uniform) return true;
+        if (level == 0) {
+            for (size_t k = 0; k < 32; ++k) {
+                const uint32_t va =
+                    a->uniform ? a->max_val
+                               : static_cast<const SizeLeafNode *>(a)->vals[k];
+                const uint32_t vb =
+                    b->uniform ? b->max_val
+                               : static_cast<const SizeLeafNode *>(b)->vals[k];
+                if (va != vb) return false;
+            }
+            return true;
+        }
+        const size_t child_cap = size_t(1) << (5 * (level - 1));
+        const size_t num_children = (blocks + child_cap - 1) / child_cap;
+        for (size_t c = 0; c < num_children; ++c) {
+            const size_t sub_blocks =
+                std::min(child_cap, blocks - c * child_cap);
+            const SizeNodeHeader *ca =
+                a->uniform
+                    ? a
+                    : static_cast<const SizeBranchNode *>(a)->children[c];
+            const SizeNodeHeader *cb =
+                b->uniform
+                    ? b
+                    : static_cast<const SizeBranchNode *>(b)->children[c];
+            if (!NodesEqual(ca, cb, level - 1, sub_blocks)) return false;
+        }
+        return true;
+    }
+    static bool NodesLeq(const SizeNodeHeader *a, const SizeNodeHeader *b,
+                         int level, size_t blocks) {
+        if (a == b) return true;
+        if (b->uniform && a->max_val <= b->max_val) return true;
+        if (a->max_val > b->max_val) return false;
+        if (level == 0) {
+            for (size_t k = 0; k < 32; ++k) {
+                const uint32_t va =
+                    a->uniform ? a->max_val
+                               : static_cast<const SizeLeafNode *>(a)->vals[k];
+                const uint32_t vb =
+                    b->uniform ? b->max_val
+                               : static_cast<const SizeLeafNode *>(b)->vals[k];
+                if (va > vb) return false;
+            }
+            return true;
+        }
+        const size_t child_cap = size_t(1) << (5 * (level - 1));
+        const size_t num_children = (blocks + child_cap - 1) / child_cap;
+        for (size_t c = 0; c < num_children; ++c) {
+            const size_t sub_blocks =
+                std::min(child_cap, blocks - c * child_cap);
+            const SizeNodeHeader *ca =
+                a->uniform
+                    ? a
+                    : static_cast<const SizeBranchNode *>(a)->children[c];
+            const SizeNodeHeader *cb =
+                b->uniform
+                    ? b
+                    : static_cast<const SizeBranchNode *>(b)->children[c];
+            if (!NodesLeq(ca, cb, level - 1, sub_blocks)) return false;
+        }
+        return true;
+    }
+
+    static void MergeMax(SizeStack &a, const SizeStack &b, SizeArena &arena) {
+        const SizeStack *bp = &b;
+        SizeStack b_copy;
+        if (a.tail_len != b.tail_len) {
+            if (a.tail_len == 32) a.FlushTail(arena);
+            if (b.tail_len == 32) {
+                b_copy = b;
+                b_copy.FlushTail(arena);
+                bp = &b_copy;
+            }
+        }
+        uint32_t m = 0;
+        for (size_t k = 0; k < a.tail_len; ++k) {
+            a.tail[k] = std::max(a.tail[k], bp->tail[k]);
+            m = std::max(m, a.tail[k]);
+            a.tail_pmax[k] = m;
+        }
+        const size_t blocks = a.TreeBlocks();
+        if (blocks > 0) {
+            a.root = MergeNode(a.root, bp->root, a.root_level, blocks, arena);
+        }
+    }
+    static SizeStack Widen(const SizeStack &entry, const SizeStack &joined,
+                           uint32_t limit, SizeArena &arena) {
+        SizeStack out = entry;
+        const SizeStack *jp = &joined;
+        SizeStack j_copy;
+        if (out.tail_len != joined.tail_len) {
+            if (out.tail_len == 32) out.FlushTail(arena);
+            if (joined.tail_len == 32) {
+                j_copy = joined;
+                j_copy.FlushTail(arena);
+                jp = &j_copy;
+            }
+        }
+        uint32_t m = 0;
+        for (size_t k = 0; k < out.tail_len; ++k) {
+            if (jp->tail[k] > out.tail[k]) out.tail[k] = limit;
+            m = std::max(m, out.tail[k]);
+            out.tail_pmax[k] = m;
+        }
+        const size_t blocks = out.TreeBlocks();
+        if (blocks > 0) {
+            out.root = WidenNode(out.root, jp->root, out.root_level, blocks,
+                                 limit, arena);
+        }
+        return out;
+    }
+    static bool Equals(const SizeStack &a, const SizeStack &b,
+                       SizeArena &arena) {
+        if (a.len != b.len) return false;
+        const SizeStack *ap = &a, *bp = &b;
+        SizeStack a_copy, b_copy;
+        if (a.tail_len != b.tail_len) {
+            if (a.tail_len == 32) {
+                a_copy = a;
+                a_copy.FlushTail(arena);
+                ap = &a_copy;
+            }
+            if (b.tail_len == 32) {
+                b_copy = b;
+                b_copy.FlushTail(arena);
+                bp = &b_copy;
+            }
+        }
+        for (size_t k = 0; k < ap->tail_len; ++k) {
+            if (ap->tail[k] != bp->tail[k]) return false;
+        }
+        const size_t blocks = ap->TreeBlocks();
+        return blocks == 0 ||
+               NodesEqual(ap->root, bp->root, ap->root_level, blocks);
+    }
+    static bool Leq(const SizeStack &a, const SizeStack &b, SizeArena &arena) {
+        if (a.len != b.len) return false;
+        const SizeStack *ap = &a, *bp = &b;
+        SizeStack a_copy, b_copy;
+        if (a.tail_len != b.tail_len) {
+            if (a.tail_len == 32) {
+                a_copy = a;
+                a_copy.FlushTail(arena);
+                ap = &a_copy;
+            }
+            if (b.tail_len == 32) {
+                b_copy = b;
+                b_copy.FlushTail(arena);
+                bp = &b_copy;
+            }
+        }
+        for (size_t k = 0; k < ap->tail_len; ++k) {
+            if (ap->tail[k] > bp->tail[k]) return false;
+        }
+        const size_t blocks = ap->TreeBlocks();
+        return blocks == 0 ||
+               NodesLeq(ap->root, bp->root, ap->root_level, blocks);
+    }
+};
 struct SizeState {
     bool known = true;
-    std::vector<size_t> main;
-    std::vector<size_t> alt;
+    SizeStack main;
+    SizeStack alt;
 };
 struct SizeCharge {
     VmCostUnits cost = 0;
@@ -12,21 +573,22 @@ struct SizeCharge {
     std::array<std::optional<SizeState>, 3> exits;
 };
 SizeState UnknownSizes() {
-    return {false, {}, {}};
+    SizeState s;
+    s.known = false;
+    return s;
 }
 // `a` is taken by value so that a caller done with it can move it in and
 // have it merged in place.
 std::optional<SizeState> MergeSizes(std::optional<SizeState> a,
-                                    const std::optional<SizeState> &b) {
+                                    const std::optional<SizeState> &b,
+                                    SizeArena &arena) {
     if (!a) return b;
     if (!b) return a;
     if (!a->known || !b->known || a->main.size() != b->main.size() ||
         a->alt.size() != b->alt.size())
         return UnknownSizes();
-    for (size_t i = 0; i < a->main.size(); ++i)
-        a->main[i] = std::max(a->main[i], b->main[i]);
-    for (size_t i = 0; i < a->alt.size(); ++i)
-        a->alt[i] = std::max(a->alt[i], b->alt[i]);
+    SizeStack::MergeMax(a->main, b->main, arena);
+    SizeStack::MergeMax(a->alt, b->alt, arena);
     return a;
 }
 bool SameHeight(const SizeState &a, const SizeState &b) {
@@ -45,8 +607,9 @@ SizeHeight HeightOf(const SizeState &state) {
 bool SameHeight(const SizeState &a, const SizeHeight &b) {
     return a.known && b.known && a.main.size() == b.main && a.alt.size() == b.alt;
 }
-bool SameSizes(const SizeState &a, const SizeState &b) {
-    return a.known == b.known && a.main == b.main && a.alt == b.alt;
+bool SameSizes(const SizeState &a, const SizeState &b, SizeArena &arena) {
+    return a.known == b.known && SizeStack::Equals(a.main, b.main, arena) &&
+           SizeStack::Equals(a.alt, b.alt, arena);
 }
 VmCostUnits CostAdd(VmCostUnits a, VmCostUnits b,
                     const VmCostProfile &profile) {
@@ -83,54 +646,50 @@ VmCostUnits RawMul(VmCostUnits a, VmCostUnits b) {
 // A price is 1.5 times the measured time in units of the reference hash, and
 // it covers the costliest batch the charge can be checked in. That is a batch
 // of one: a block, or a mempool acceptance, may hold a single deferred
-// signature. Measured by test_vm_cost_work (`batch` group, medians of five
-// runs on the M5 Max of 2026-12-15; the calibration record is in the lotus
-// repository, docs/lotus/research/plans/lotus-v2-resource-calibration.md):
-// one signature per script, BIP340 costs 207 checked at once and 207
-// deferred alone; short batches are checked one by one, so deferring saves
-// nothing until batches reach about a thousand signatures. P-256 653 to 703
-// across its rows. Ed25519 48,468 checked at once, 40,083 deferred alone
-// (the batch equation shares the doublings of [S]B and [h]A even for one
-// signature). secp256k1 ECDSA 208 to 213 in either form.
-constexpr VmCostUnits APPROVED_SIG_BIP340 = 210;
-constexpr VmCostUnits APPROVED_SIG_BIP340_VERIFY = 210;
-constexpr VmCostUnits APPROVED_SIG_P256 = 720;
-constexpr VmCostUnits APPROVED_SIG_P256_VERIFY = 720;
+// signature. Calibrated from benchmark build 9409 on c2d-highcpu-32 (AMD EPYC
+// Milan, SMT off, 7 runs, cost unit 201.1 ns):
+// - BIP340: worst measured 307 (1-of-1) and 4,849 (16-of-16) -> 320.
+// - secp256k1 ECDSA: worst measured 317 (1-of-1) and 5,003 (16-of-16) -> 330.
+// - P-256: worst measured 845 (1-of-1) and 13,342 (16-of-16) -> 870.
+// - Ed25519: 49,400 inline and 41,000 deferred (batch equation shares
+//   doublings of [S]B and [h]A even for one signature).
+constexpr VmCostUnits APPROVED_SIG_BIP340 = 320;
+constexpr VmCostUnits APPROVED_SIG_BIP340_VERIFY = 320;
+constexpr VmCostUnits APPROVED_SIG_P256 = 870;
+constexpr VmCostUnits APPROVED_SIG_P256_VERIFY = 870;
 constexpr VmCostUnits APPROVED_SIG_ED25519 = 49'400;
 constexpr VmCostUnits APPROVED_SIG_ED25519_VERIFY = 41'000;
-constexpr VmCostUnits APPROVED_SIG_ECDSA_K1 = 210;
-constexpr VmCostUnits APPROVED_SIG_ECDSA_K1_VERIFY = 210;
+constexpr VmCostUnits APPROVED_SIG_ECDSA_K1 = 330;
+constexpr VmCostUnits APPROVED_SIG_ECDSA_K1_VERIFY = 330;
 // BLS_G1_MSM (f7) and BLS_PAIRING_CHECK (f8): a fixed charge plus one per
 // term or pair, the count read from the constant pushed just before the
 // opcode, and the most an instruction takes when it is not a constant.
-// Measured by test_vm_cost_work (`bls` group) on the M5 Max of 2026-12-15,
-// in two runs under load (10 to 20, then about 40), as 1.5 times the time in
-// units of the hash timed beside each row. The slowest shape at each count
-// (repeated points, negations, repeated scalars): a multiplication costs at
-// most 1,022 alone, 2,233 for two terms, 3,711 for four, 14,121 for 16 and
-// 37,764 for 64 (the bucket method shares work, so one term is the dearest
-// per term). A pairing product costs at most 5,154 for one pair, 6,967 for
-// two, 12,442 for four, 20,517 for eight and 39,980 for 16.
-// Every point is decoded and subgroup-checked inside these times.
+// Pairing base/pair updated from benchmark build 9409 on c2d-highcpu-32 (AMD
+// EPYC Milan, SMT off, 7 runs, cost unit 201.1 ns): max k=8 pairing measured
+// 23,400 against 23,500 at 3,500 + 2,500*k; 3,600 + 2,600*k gives ~4.5%
+// headroom across k=1..16. Every point is decoded and subgroup-checked inside
+// these times.
 constexpr VmCostUnits APPROVED_BLS_MSM_BASE = 300;
 constexpr VmCostUnits APPROVED_BLS_MSM_TERM = 1'300;
-constexpr VmCostUnits APPROVED_BLS_PAIRING_BASE = 3'500;
-constexpr VmCostUnits APPROVED_BLS_PAIRING_PAIR = 2'500;
+constexpr VmCostUnits APPROVED_BLS_PAIRING_BASE = 3'600;
+constexpr VmCostUnits APPROVED_BLS_PAIRING_PAIR = 2'600;
 // ML-DSA (profiles 4 to 6) is not batched: both forms check inline and
-// cost the same. test_vm_cost_work mldsa, valid and failing signatures of
-// the right size, one and eight per script, three runs (load average
-// 14 to 20, the ratio taken against the hash timed beside each row):
-// ML-DSA-44 475 to 630, ML-DSA-65 694 to 1,127.
-constexpr VmCostUnits APPROVED_SIG_MLDSA44 = 650;
+// cost the same. Calibrated from benchmark build 9409 on c2d-highcpu-32 (AMD
+// EPYC Milan, SMT off, 7 runs, cost unit 201.1 ns): ML-DSA-44 worst measured
+// 701 (1-of-1), 11,162 (16-of-16), and 11,836 (17-of-17) -> 730; ML-DSA-65
+// (1,150) and ML-DSA-87 (2,000) both passed cleanly.
+constexpr VmCostUnits APPROVED_SIG_MLDSA44 = 730;
 constexpr VmCostUnits APPROVED_SIG_MLDSA44_VERIFY = APPROVED_SIG_MLDSA44;
 constexpr VmCostUnits APPROVED_SIG_MLDSA65 = 1'150;
 constexpr VmCostUnits APPROVED_SIG_MLDSA65_VERIFY = APPROVED_SIG_MLDSA65;
-// ML-DSA-87 (profile 6), the same way: rows of 924 to 1,563 outside load
-// spikes over ten runs (load average 52 to 140) and 1,171 to 1,558 over
-// eight more (10 to 18), ML-DSA-87 taking 1.5 to 1.76 times the time of
-// ML-DSA-65 in the same runs; 2,000 is above every row.
 constexpr VmCostUnits APPROVED_SIG_MLDSA87 = 2'000;
 constexpr VmCostUnits APPROVED_SIG_MLDSA87_VERIFY = APPROVED_SIG_MLDSA87;
+// Linear depth surcharge for ROLL (0x7e) under approved pricing: moving an
+// item from depth d shifts d stack handles. Depths below 32 pay 0; depth 980
+// pays 30 cu per ROLL (calibrated from benchmark build 9409 on c2d-highcpu-32).
+constexpr VmCostUnits RollDepthCost(size_t depth) {
+    return VmCostUnits(depth / 32);
+}
 // CHECKSHRINCS (fb) and CHECKSHRINCSVERIFY (fc), BIP 363. One formula for
 // both forms (a VERIFY check deferred alone costs what an inline one does):
 //   cost = V + ceil(APPROVED_SHRINCS_MESSAGE_PER_KIB * (m + min(c, 255)) / 1024)
@@ -494,6 +1053,8 @@ class SizePass {
     uint16_t input_count;
     uint16_t output_count;
     size_t limit;
+    size_t max_stack_items;
+    mutable SizeArena arena;
     VmCostUnits ScanCost(VmOpcode op) const {
         // A flat charge per transaction output, identical to the meter.
         return op == 0xeb ? CostMul(schedule.opcode[0xeb].per_tx_output,
@@ -581,6 +1142,8 @@ class SizePass {
             cost = CostAdd(cost,
                            CostMul(MerkleStepCost(selector), steps, schedule),
                            schedule);
+        } else if (op == 0x7e && schedule.approved_pricing) {
+            cost = CostAdd(cost, RollDepthCost(max_stack_items), schedule);
         }
         return cost;
     }
@@ -618,16 +1181,16 @@ class SizePass {
         auto &alt = state.alt;
         std::vector<size_t> operands, results;
         size_t proof_bound = 0;
+        size_t roll_depth = 0;
         auto pop = [&]() -> size_t {
             if (main.empty()) throw std::out_of_range("abstract underflow");
-            size_t value = main.back();
-            main.pop_back();
+            size_t value = main.Pop(arena);
             operands.push_back(value);
             return value;
         };
         auto push = [&](size_t value) {
             value = std::min(value, limit);
-            main.push_back(value);
+            main.Push(uint32_t(value), arena);
             results.push_back(value);
         };
         try {
@@ -637,12 +1200,11 @@ class SizePass {
                 push(16);
             else if (op == 0x60 || op == 0x66) {
             } else if (op == 0x70)
-                alt.push_back(pop());
+                alt.Push(uint32_t(pop()), arena);
             else if (op == 0x71) {
                 if (alt.empty())
                     throw std::out_of_range("abstract alt underflow");
-                size_t value = alt.back();
-                alt.pop_back();
+                size_t value = alt.Pop(arena);
                 operands.push_back(value);
                 push(value);
             } else if (op == 0x72) {
@@ -653,74 +1215,82 @@ class SizePass {
                 const size_t offset = op == 0x75 ? 4 : count;
                 if (main.size() < offset)
                     throw std::out_of_range("abstract underflow");
-                auto begin = main.end() - offset;
-                std::vector<size_t> copied(begin, begin + count);
-                for (size_t size : copied)
-                    push(size);
+                const size_t base = main.size() - offset;
+                std::array<uint32_t, 3> copied;
+                for (size_t k = 0; k < count; ++k)
+                    copied[k] = main.Get(base + k);
+                for (size_t k = 0; k < count; ++k) push(copied[k]);
             } else if (op == 0x76 || op == 0x77) {
                 const size_t count = op == 0x76 ? 6 : 4;
                 if (main.size() < count)
                     throw std::out_of_range("abstract underflow");
-                auto begin = main.end() - count;
-                operands.insert(operands.end(), begin, main.end());
-                std::rotate(begin, begin + 2, main.end());
+                std::array<uint32_t, 6> top;
+                for (size_t k = count; k-- > 0;) top[k] = main.Pop(arena);
+                for (size_t k = 0; k < count; ++k) operands.push_back(top[k]);
+                std::rotate(top.begin(), top.begin() + 2, top.begin() + count);
+                for (size_t k = 0; k < count; ++k) main.Push(top[k], arena);
             } else if (op == 0x78)
                 push(16);
             else if (op == 0x79)
                 pop();
             else if (op == 0x7a) {
                 if (main.empty()) throw std::out_of_range("abstract underflow");
-                operands.push_back(main.back());
-                push(main.back());
+                const size_t top = main.Back();
+                operands.push_back(top);
+                push(top);
             } else if (op == 0x7b) {
                 if (main.size() < 2)
                     throw std::out_of_range("abstract underflow");
-                operands.push_back(main[main.size() - 2]);
-                main.erase(main.end() - 2);
+                operands.push_back(main.Get(main.size() - 2));
+                main.Erase(main.size() - 2, arena);
             } else if (op == 0x7c) {
                 if (main.size() < 2)
                     throw std::out_of_range("abstract underflow");
-                operands.push_back(main[main.size() - 2]);
-                push(main[main.size() - 2]);
+                const size_t second = main.Get(main.size() - 2);
+                operands.push_back(second);
+                push(second);
             } else if (op == 0x7d || op == 0x7e) {
                 pop();
                 const auto literal = LiteralValue(previous);
                 if (literal && *literal >= 0 && *literal < Int(main.size())) {
                     const size_t index = size_t(*literal);
-                    const size_t selected = main[main.size() - 1 - index];
+                    roll_depth = index;
+                    const size_t pos = main.size() - 1 - index;
+                    const size_t selected = main.Get(pos);
                     operands.push_back(selected);
                     if (op == 0x7d)
                         push(selected);
                     else {
-                        main.erase(main.end() - 1 - index);
+                        main.Erase(pos, arena);
                         push(selected);
                     }
                 } else {
+                    roll_depth = main.empty() ? 0 : main.size() - 1;
                     const size_t largest =
-                        main.empty()
-                            ? limit
-                            : *std::max_element(main.begin(), main.end());
+                        main.empty() ? limit : size_t(main.MaxElement());
                     operands.push_back(largest);
                     if (op == 0x7d)
                         push(largest);
                     else
-                        std::fill(main.begin(), main.end(), largest);
+                        main.FillAll(uint32_t(largest), arena);
                 }
             } else if (op == 0x7f || op == 0x80 || op == 0x81) {
                 const size_t count = op == 0x7f ? 3 : 2;
                 if (main.size() < count)
                     throw std::out_of_range("abstract underflow");
-                auto begin = main.end() - count;
-                operands.insert(operands.end(), begin, main.end());
-                if (op == 0x7f)
-                    std::rotate(begin, begin + 1, main.end());
-                else if (op == 0x80)
-                    std::swap(main[main.size() - 1], main[main.size() - 2]);
-                else {
-                    const size_t a = main[main.size() - 2], b = main.back();
-                    main[main.size() - 2] = b;
-                    main.back() = a;
-                    push(b);
+                std::array<uint32_t, 3> top;
+                for (size_t k = count; k-- > 0;) top[k] = main.Pop(arena);
+                for (size_t k = 0; k < count; ++k) operands.push_back(top[k]);
+                if (op == 0x7f) {
+                    std::rotate(top.begin(), top.begin() + 1, top.begin() + 3);
+                    for (size_t k = 0; k < 3; ++k) main.Push(top[k], arena);
+                } else if (op == 0x80) {
+                    main.Push(top[1], arena);
+                    main.Push(top[0], arena);
+                } else {
+                    main.Push(top[1], arena);
+                    main.Push(top[0], arena);
+                    push(top[1]);
                 }
             } else if (op == 0x88) {
                 size_t b = pop(), a = pop();
@@ -742,7 +1312,7 @@ class SizePass {
                 push(std::clamp<size_t>(a, VM_MIN_NUMERIC_BYTES, VM_MAX_NUMERIC_BYTES));
             } else if (op == 0x8c) {
                 if (main.empty()) throw std::out_of_range("abstract underflow");
-                operands.push_back(main.back());
+                operands.push_back(main.Back());
                 push(16);
             } else if (op == 0x8d)
                 push(pop());
@@ -1100,6 +1670,8 @@ class SizePass {
                 CostMul(MerkleStepCost(LiteralValue(previous)),
                         std::min(cap, proof_bound / 32), schedule),
                 schedule);
+        } else if (op == 0x7e && schedule.approved_pricing) {
+            charged = CostAdd(charged, RollDepthCost(roll_depth), schedule);
         }
         return {std::move(state), charged};
     }
@@ -1109,13 +1681,28 @@ class SizePass {
         if (!vm_size_probe) return;
         auto &bounds = vm_size_probe->bounds;
         if (bounds.size() < code.size()) bounds.resize(code.size());
-        std::optional<SizeState> previous;
-        if (bounds[i])
-            previous = SizeState{bounds[i]->known, bounds[i]->main,
-                                 bounds[i]->alt};
-        const auto merged = MergeSizes(previous, entry);
-        bounds[i] = VmSizeProbe::Bounds{merged->known, merged->main,
-                                        merged->alt};
+        auto to_vec = [](const SizeStack &s) {
+            std::vector<size_t> out(s.size());
+            for (size_t k = 0; k < s.size(); ++k) out[k] = s.Get(k);
+            return out;
+        };
+        std::vector<size_t> emain = to_vec(entry.main);
+        std::vector<size_t> ealt = to_vec(entry.alt);
+        if (!bounds[i]) {
+            bounds[i] = VmSizeProbe::Bounds{entry.known, std::move(emain),
+                                            std::move(ealt)};
+            return;
+        }
+        auto &prev = *bounds[i];
+        if (!prev.known || !entry.known || prev.main.size() != emain.size() ||
+            prev.alt.size() != ealt.size()) {
+            prev = VmSizeProbe::Bounds{false, {}, {}};
+            return;
+        }
+        for (size_t k = 0; k < prev.main.size(); ++k)
+            prev.main[k] = std::max(prev.main[k], emain[k]);
+        for (size_t k = 0; k < prev.alt.size(); ++k)
+            prev.alt[k] = std::max(prev.alt[k], ealt[k]);
     }
     // A loop body charged in the unknown state makes no claim about sizes.
     void ProbeForget(size_t begin, size_t end) const {
@@ -1150,10 +1737,10 @@ class SizePass {
                 SizeState arm_start = std::move(starting);
                 const size_t condition =
                     arm_start.known && !arm_start.main.empty()
-                        ? arm_start.main.back()
+                        ? size_t(arm_start.main.Back())
                         : limit;
                 if (arm_start.known && !arm_start.main.empty())
-                    arm_start.main.pop_back();
+                    arm_start.main.Pop(arena);
                 else
                     arm_start = UnknownSizes();
                 const bool has_else = ins.peer != ins.end;
@@ -1178,58 +1765,61 @@ class SizePass {
                         RawAdd(worst, OpCost(0x63, {}, {}, schedule, false));
                 worst = RawAdd(worst, std::max(left.worst, right.worst));
                 if (out.state)
-                    out.state = MergeSizes(std::move(left.state), right.state);
+                    out.state = MergeSizes(std::move(left.state), right.state,
+                                           arena);
                 for (size_t d = 1; d <= 2; ++d)
-                    out.exits[d] =
-                        MergeSizes(out.exits[d],
-                                   MergeSizes(left.exits[d], right.exits[d]));
+                    out.exits[d] = MergeSizes(
+                        std::move(out.exits[d]),
+                        MergeSizes(std::move(left.exits[d]), right.exits[d],
+                                   arena),
+                        arena);
                 i = ins.end;
                 previous = nullptr;
             } else if (op == 0x69) {
                 SizeState entry = std::move(starting);
                 if (entry.known && !entry.main.empty())
-                    entry.main.pop_back();
+                    entry.main.Pop(arena);
                 else
                     entry = UnknownSizes();
                 SizeState body_start = entry;
-                if (body_start.known) body_start.main.push_back(16);
+                if (body_start.known) body_start.main.Push(16, arena);
                 auto inner_entries = entries;
                 inner_entries.push_back(HeightOf(entry));
                 auto body = Analyze(i + 1, ins.peer, body_start, inner_entries);
-                auto joined = MergeSizes(body.state, body.exits[1]);
+                auto joined = MergeSizes(body.state, body.exits[1], arena);
                 SizeState post = UnknownSizes();
                 if (joined && SameHeight(*joined, entry)) {
-                    SizeState widened = entry;
-                    for (size_t j = 0; j < widened.main.size(); ++j)
-                        if (joined->main[j] > widened.main[j])
-                            widened.main[j] = limit;
-                    for (size_t j = 0; j < widened.alt.size(); ++j)
-                        if (joined->alt[j] > widened.alt[j])
-                            widened.alt[j] = limit;
+                    SizeState widened;
+                    widened.known = true;
+                    widened.main = SizeStack::Widen(entry.main, joined->main,
+                                                    uint32_t(limit), arena);
+                    widened.alt = SizeStack::Widen(entry.alt, joined->alt,
+                                                   uint32_t(limit), arena);
                     // The walk is a function of its starting state alone, so
                     // when no bound grew the second walk is the first.
                     SizeCharge second;
-                    if (SameSizes(widened, entry)) {
+                    if (SameSizes(widened, entry, arena)) {
                         second = std::move(body);
                     } else {
                         SizeState second_start = widened;
-                        second_start.main.push_back(16);
+                        second_start.main.Push(16, arena);
                         second = Analyze(i + 1, ins.peer,
                                          std::move(second_start), inner_entries);
                     }
                     auto second_joined =
-                        MergeSizes(second.state, second.exits[1]);
+                        MergeSizes(second.state, second.exits[1], arena);
                     bool stable =
                         second_joined && SameHeight(*second_joined, widened);
                     if (stable) {
-                        for (size_t j = 0; j < widened.main.size(); ++j)
-                            stable &= second_joined->main[j] <= widened.main[j];
-                        for (size_t j = 0; j < widened.alt.size(); ++j)
-                            stable &= second_joined->alt[j] <= widened.alt[j];
+                        stable =
+                            SizeStack::Leq(second_joined->main, widened.main,
+                                           arena) &&
+                            SizeStack::Leq(second_joined->alt, widened.alt,
+                                           arena);
                     }
                     if (stable) {
                         body = std::move(second);
-                        post = *MergeSizes(entry, second_joined);
+                        post = *MergeSizes(entry, second_joined, arena);
                     } else {
                         body = std::move(second);
                         body.cost = body.worst;
@@ -1240,7 +1830,7 @@ class SizePass {
 #endif
                     }
                 } else if (!joined) {
-                    auto merged = MergeSizes(entry, body.exits[1]);
+                    auto merged = MergeSizes(entry, body.exits[1], arena);
                     post = merged ? *merged : UnknownSizes();
                 } else {
                     body.cost = body.worst;
@@ -1262,8 +1852,8 @@ class SizePass {
                                          body.worst)));
                 if (out.state) out.state = std::move(post);
                 for (size_t d = 2; d <= 2; ++d)
-                    out.exits[d - 1] =
-                        MergeSizes(out.exits[d - 1], body.exits[d]);
+                    out.exits[d - 1] = MergeSizes(std::move(out.exits[d - 1]),
+                                                  body.exits[d], arena);
                 i = ins.peer;
                 previous = nullptr;
             } else {
@@ -1278,17 +1868,19 @@ class SizePass {
                     // it is popped from, and the condition likewise.
                     const size_t depth_bound =
                         starting.known && !starting.main.empty()
-                            ? starting.main.back()
+                            ? size_t(starting.main.Back())
                             : limit;
                     const size_t cond_bound =
                         starting.known && starting.main.size() >= 2
-                            ? starting.main[starting.main.size() - 2]
+                            ? size_t(starting.main.Get(starting.main.size() - 2))
                             : limit;
                     // Pop in place: `starting` becomes the state after.
-                    if (starting.known && starting.main.size() >= popped)
-                        starting.main.resize(starting.main.size() - popped);
-                    else
+                    if (starting.known && starting.main.size() >= popped) {
+                        for (size_t k = 0; k < popped; ++k)
+                            starting.main.Pop(arena);
+                    } else {
                         starting = UnknownSizes();
+                    }
                     const SizeState &after = starting;
                     const auto literal = LiteralValue(previous);
                     const bool only_one =
@@ -1297,10 +1889,11 @@ class SizePass {
                         if (only_one && depth != 1) continue;
                         if (SameHeight(after, entries[entries.size() - depth]))
                             out.exits[depth] = MergeSizes(
-                                std::move(out.exits[depth]), after);
+                                std::move(out.exits[depth]), after, arena);
                         else
                             out.exits[depth] = MergeSizes(
-                                std::move(out.exits[depth]), UnknownSizes());
+                                std::move(out.exits[depth]), UnknownSizes(),
+                                arena);
                     }
                     if (op == 0x6b) {
                         const std::array<size_t, 1> operand{depth_bound};
@@ -1314,10 +1907,10 @@ class SizePass {
                 } else if (op == 0x65) {
                     const size_t bound =
                         starting.known && !starting.main.empty()
-                            ? starting.main.back()
+                            ? size_t(starting.main.Back())
                             : limit;
                     if (starting.known && !starting.main.empty())
-                        starting.main.pop_back();
+                        starting.main.Pop(arena);
                     else
                         starting = UnknownSizes();
                     const std::array<size_t, 1> operand{bound};
@@ -1357,12 +1950,13 @@ public:
              const PreparedVmTransaction *prepared = nullptr)
         : code(code), schedule(schedule), prepared(prepared), script_length(script_length),
           input_count(input_count), output_count(output_count),
-          limit(vm.max_element_bytes) {}
+          limit(vm.max_element_bytes), max_stack_items(vm.max_stack_items) {}
     VmCostUnits Charge(const std::vector<VmBytes> &arguments, bool mint) const {
         SizeState initial;
         for (const auto &arg : arguments)
-            initial.main.push_back(arg.size());
-        if (mint) initial.main.push_back(16);
+            initial.main.Push(
+                uint32_t(std::min<size_t>(arg.size(), UINT32_MAX)), arena);
+        if (mint) initial.main.Push(16, arena);
         return Analyze(0, code.size(), std::move(initial), {}).cost;
     }
 };
