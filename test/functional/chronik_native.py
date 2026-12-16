@@ -83,7 +83,7 @@ class ChronikNativeTest(BitcoinTestFramework):
                 for v in rpc_cb["vout"]
             ],
         )
-        assert_equal(cb.block.hash, bytes.fromhex(block_hash))
+        assert_equal(cb.block.hash, bytes.fromhex(block_hash)[::-1])
         assert_equal(cb.block.height, rpc_block["height"])
 
     def run_test(self):
@@ -117,12 +117,12 @@ class ChronikNativeTest(BitcoinTestFramework):
         assert_equal(decoded["size"], len(raw))
 
         def check_spend(tx):
-            assert_equal(tx.txid, bytes.fromhex(txid))
+            assert_equal(tx.txid, bytes.fromhex(txid)[::-1])
             assert_equal(tx.version, 7)
             assert_equal(tx.is_coinbase, False)
             assert_equal(len(tx.inputs), 1)
             txin = tx.inputs[0]
-            assert_equal(txin.prev_out.txid, bytes.fromhex(utxo["txid"]))
+            assert_equal(txin.prev_out.txid, bytes.fromhex(utxo["txid"])[::-1])
             assert_equal(txin.prev_out.out_idx, utxo["vout"])
             assert_equal(txin.is_legacy, False)
             assert_equal(txin.sats, coin_sats)
@@ -143,16 +143,16 @@ class ChronikNativeTest(BitcoinTestFramework):
 
         self.log.info("Broadcast: the mempool and a txid subscription see it")
         chronik_sub_txid(ws, node, txid)
-        assert_equal(chronik.broadcast_tx(raw).ok().txid, bytes.fromhex(txid))
+        assert_equal(chronik.broadcast_tx(raw).ok().txid, bytes.fromhex(txid)[::-1])
         msg = ws.recv()
         assert_equal(msg.tx.msg_type, pb.TX_ADDED_TO_MEMPOOL)
-        assert_equal(msg.tx.txid, bytes.fromhex(txid))
+        assert_equal(msg.tx.txid, bytes.fromhex(txid)[::-1])
         unconfirmed = chronik.tx(txid).ok()
         check_spend(unconfirmed)
         assert not unconfirmed.HasField("block")
         assert_equal(
             chronik.tx(utxo["txid"]).ok().outputs[utxo["vout"]].spent_by.txid,
-            bytes.fromhex(txid),
+            bytes.fromhex(txid)[::-1],
         )
         assert_equal(chronik.raw_tx(txid).ok().raw_tx, raw)
 
@@ -164,32 +164,32 @@ class ChronikNativeTest(BitcoinTestFramework):
         txs = [m.tx for m in msgs if m.HasField("tx")]
         assert_equal(len(blocks), 1)
         assert_equal(blocks[0].msg_type, pb.BLK_CONNECTED)
-        assert_equal(blocks[0].block_hash, bytes.fromhex(block_hash))
+        assert_equal(blocks[0].block_hash, bytes.fromhex(block_hash)[::-1])
         assert_equal(blocks[0].block_height, height)
         assert_equal(len(txs), 1)
         assert_equal(txs[0].msg_type, pb.TX_CONFIRMED)
-        assert_equal(txs[0].txid, bytes.fromhex(txid))
+        assert_equal(txs[0].txid, bytes.fromhex(txid)[::-1])
 
         confirmed = chronik.tx(txid).ok()
         check_spend(confirmed)
-        assert_equal(confirmed.block.hash, bytes.fromhex(block_hash))
+        assert_equal(confirmed.block.hash, bytes.fromhex(block_hash)[::-1])
         assert_equal(confirmed.block.height, height)
         assert_equal(chronik.raw_tx(txid).ok().raw_tx, raw)
         block = chronik.block(block_hash).ok()
-        assert_equal(block.block_info.hash, bytes.fromhex(block_hash))
+        assert_equal(block.block_info.hash, bytes.fromhex(block_hash)[::-1])
         assert_equal(block.block_info.height, height)
         assert_equal(block.block_info.num_txs, 2)
         block_txs = chronik.block_txs(block_hash).ok().txs
         assert_equal(
             [t.txid for t in block_txs],
-            [bytes.fromhex(t) for t in node.getblock(block_hash)["tx"]],
+            [bytes.fromhex(t)[::-1] for t in node.getblock(block_hash)["tx"]],
         )
         check_spend(block_txs[1])
         self.check_coinbase(chronik, block_hash)
 
         self.log.info("The branch queries find native outputs by branch root")
         self.wait_for_index()
-        root = b64(lotus_v2_branch_leaf(V2_OP_TRUE))
+        root = b64(lotus_v2_branch_leaf(V2_OP_TRUE)[::-1])
         spent = (b64(bytes.fromhex(utxo["txid"])), utxo["vout"])
         created = (b64(bytes.fromhex(txid)), 0)
 
