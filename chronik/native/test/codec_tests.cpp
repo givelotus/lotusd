@@ -572,6 +572,7 @@ BOOST_AUTO_TEST_CASE(db_value_structs_golden) {
 
 BOOST_AUTO_TEST_CASE(hex_and_bytes) {
     BOOST_CHECK_EQUAL(HexEncode(Bytes{0x00, 0xab, 0xff}), "00abff");
+    BOOST_CHECK_EQUAL(HexEncodeRev(Bytes{0x00, 0xab, 0xff}), "ffab00");
     BOOST_CHECK(*HexDecode("00ABff") == (Bytes{0x00, 0xab, 0xff}));
     BOOST_CHECK(!HexDecode("abc"));
     BOOST_CHECK(!HexDecode("zz"));
