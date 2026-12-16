@@ -269,7 +269,7 @@ class BlockSizeLimitTest(BitcoinTestFramework):
         assert size <= limit, (size, limit)
         # The block is full: not one more of the pending transactions fits.
         # What bounds it is its cost capacity, twice the size limit in cost
-        # units. A transaction costs 2 units per byte and 210 for the coin it
+        # units. A transaction costs 2 units per byte and 320 for the coin it
         # spends, so the transactions exhaust the capacity a little before
         # their bytes reach the size limit. What is left is less than one
         # more transaction and the room kept beside them: the header, the
@@ -280,7 +280,7 @@ class BlockSizeLimitTest(BitcoinTestFramework):
         assert mined > 0
         left = capacity - mined * self.padded_cost
         assert 0 <= left < self.padded_cost + 2 * kept_room, (mined, left, limit)
-        assert size > limit - kept_room - 5_100 - mined * 210 // 2, (size, limit)
+        assert size > limit - kept_room - 5_100 - mined * 320 // 2, (size, limit)
 
         self.restart_node(
             0,

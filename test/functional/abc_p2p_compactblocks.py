@@ -40,11 +40,13 @@ from test_framework.util import assert_equal
 
 # Empty blocks mined after the first one, so that enough coinbases are mature
 # to pay the fee floor of the large block (see fund_block).
-EXTRA_MATURITY_BLOCKS = 240
-# The coinbases that pay the fee floor of the large block. A block of that
-# size owes about 180 times the issue of one block, and each coinbase holds
-# one block's issue. A transaction takes at most 256 inputs.
-LARGE_BLOCK_COINS = 200
+EXTRA_MATURITY_BLOCKS = 900
+# The coinbases consolidated into fee coins for the large block. At 320 cu per
+# signature, the 16 MB block of 70,000 transactions owes about 745 times a
+# block's issue. Since a transaction takes at most 256 inputs, we consolidate
+# 4 batches of 220 mature coinbases into 4 outputs in a prior block.
+LARGE_BLOCK_BATCHES = 4
+LARGE_BLOCK_BATCH_SIZE = 220
 
 
 class PreviousSpendableOutput:
@@ -96,6 +98,9 @@ class FullBlockTest(BitcoinTestFramework):
             "-maxmempool=99999",
             f"-regtestblocksizefloor={excessive_block_size}",
             "-acceptnonstdtxn=1",
+            "-debugexclude=mempool",
+            "-debugexclude=validation",
+            "-debugexclude=txpackages",
         ]
     ]
     # UBSAN will cause this test to timeout without this.
@@ -319,6 +324,42 @@ class FullBlockTest(BitcoinTestFramework):
         while spendable_outputs:
             out.append(get_spendable_output())
 
+        # Consolidate mature coinbases into 4 large outputs so b2's root
+        # transaction stays within the 256-input limit while covering b2's
+        # steep congestion fee floor.
+        height = self.block_heights[self.tip.hash_int] + 1
+        consol_coinbase = create_coinbase(height)
+        consol_block = create_block(
+            self.tip.hash_int, consol_coinbase, self.tip.nTime + 1
+        )
+        consol_txs = []
+        for batch in range(LARGE_BLOCK_BATCHES):
+            start = 2 + batch * LARGE_BLOCK_BATCH_SIZE
+            batch_coins = out[start : start + LARGE_BLOCK_BATCH_SIZE]
+            tx = CTransaction()
+            tx.vin = [
+                CTxIn(COutPoint(c.tx.txid_int, c.n)) for c in batch_coins
+            ]
+            total = sum(c.tx.vout[c.n].nValue for c in batch_coins)
+            tx.vout = [CTxOut(total, CScript([OP_TRUE]))]
+            consol_txs.append(tx)
+        consol_costs = [
+            legacy_cost(len(tx.serialize()), len(tx.vin)) for tx in consol_txs
+        ]
+        consol_block_cost = sum(consol_costs)
+        for tx, cost in zip(consol_txs, consol_costs):
+            fee = block_floor_fee(node, cost, consol_block_cost)
+            tx.vout[0].nValue -= fee
+        self.add_transactions_to_block(consol_block, consol_txs)
+        make_conform_to_ctor(consol_block)
+        consol_block.hashMerkleRoot = consol_block.calc_merkle_root()
+        consol_block.solve()
+        self.tip = consol_block
+        self.block_heights[consol_block.hash_int] = height
+        self.blocks[4999] = consol_block
+        default_p2p.send_blocks_and_test([self.tip], node)
+        fee_coins = [PreviousSpendableOutput(tx, 0) for tx in consol_txs]
+
         # Check that compact block also work for big blocks
         # Wait for SENDCMPCT
         def received_sendcmpct():
@@ -365,7 +406,7 @@ class FullBlockTest(BitcoinTestFramework):
         b2 = block(
             2,
             spend=out[1],
-            fee_coins=out[2 : 2 + LARGE_BLOCK_COINS],
+            fee_coins=fee_coins,
             extra_txns=70000,
             block_size=self.excessive_block_size - 1000,
         )

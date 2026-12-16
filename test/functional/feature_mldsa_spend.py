@@ -18,7 +18,7 @@ an independent pure-Python ML-DSA (test_framework/fips204.py).
 The node runs the launch rules and requires standard transactions. The test
 checks that
 - a spend under each parameter set passes the mempool and is mined;
-- the script's static charge includes the parameter set's price, 650,
+- the script's static charge includes the parameter set's price, 730,
   1,150 or 2,000 units, and the relay fee follows from it;
 - a signature by another key, of another message, cut short by a byte, or
   empty, makes CHECKDATASIGVERIFY fail, and every entry point refuses it;
@@ -49,7 +49,7 @@ REJECT = "mandatory-script-verify-flag-failed (Witness program failed)"
 SIGHASH, CHECKDATASIGVERIFY = b"\xc2", b"\xc6"
 # name, selector, its push, key size, signature size, price
 PARAMETER_SETS = [
-    ("ML-DSA-44", 4, b"\x51", 1312, 2420, 650),
+    ("ML-DSA-44", 4, b"\x51", 1312, 2420, 730),
     ("ML-DSA-65", 5, b"\x52", 1952, 3309, 1150),
     ("ML-DSA-87", 6, b"\x53", 2592, 4627, 2000),
 ]

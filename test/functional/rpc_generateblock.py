@@ -85,7 +85,7 @@ class GenerateBlockTest(BitcoinTestFramework):
 
         self.log.info("Fail to generate block with out of order txs")
         raw1 = node.createrawtransaction(
-            [{"txid": txid, "vout": 0}], [{address: 999900}]
+            [{"txid": txid, "vout": 0}], [{address: 999800}]
         )
         signed_raw1 = node.signrawtransactionwithwallet(raw1)["hex"]
         txid1 = node.sendrawtransaction(signed_raw1)

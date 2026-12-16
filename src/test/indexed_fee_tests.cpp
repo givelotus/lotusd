@@ -937,10 +937,10 @@ BOOST_AUTO_TEST_CASE(script_charge_needs_no_coin) {
     keyhash.resize(35, 0);
     keyhash.push_back(0x92);
     keyhash.push_back(0xbb);
-    BOOST_CHECK_EQUAL(charge(keyhash, {VmBytes(64), VmBytes(32)}), 256U);
+    BOOST_CHECK_EQUAL(charge(keyhash, {VmBytes(64), VmBytes(32)}), 366U);
     // An empty script is the form that spends a legacy pay-to-key-hash
     // coin: one signature check.
-    BOOST_CHECK_EQUAL(charge({}, {VmBytes(64), VmBytes(33)}), 210U);
+    BOOST_CHECK_EQUAL(charge({}, {VmBytes(64), VmBytes(33)}), 320U);
     // A script the VM will not run pays for its bytes: a truncated push,
     // an opcode that is never valid on chain, and an unassigned opcode.
     BOOST_CHECK_EQUAL(charge(ParseHex("20aabb"), {}), 3U);
@@ -1068,21 +1068,23 @@ BOOST_AUTO_TEST_CASE(required_fee_is_cost_at_the_rate) {
     BOOST_REQUIRE(linear);
     // The whole cost: 2 per byte, and one signature check for the coin this
     // transaction of the inherited format spends.
-    BOOST_CHECK_EQUAL(*linear, 2 * draft->GetTotalSize() + 210);
+    BOOST_CHECK_EQUAL(*linear, 2 * draft->GetTotalSize() + 320);
     const uint64_t cost = *linear;
     const CBlockIndex *tip = Active().m_chain.Tip();
-    const uint64_t rate = GetV2IndexedFeeRate(tip).atoms_per_kcu;
-    const int64_t dust = int64_t(GetV2IndexedFeeRate(tip).dust_limit_atoms);
+    const V2IndexedFeeRate rates = GetV2IndexedFeeRate(tip);
+    const uint64_t rate = rates.atoms_per_kcu;
+    const uint64_t floor_rate = rates.floor_atoms_per_kcu;
+    const int64_t dust = int64_t(rates.dust_limit_atoms);
     BOOST_CHECK_EQUAL(CoinsRemoved(*draft), 0U);
     const Amount fee = V2IndexedRelayFee(*draft, tip);
     BOOST_CHECK_EQUAL(fee / SATOSHI, int64_t((cost * rate + 999) / 1000));
     BOOST_CHECK(V2IndexedRelayFee(*linear, 0, 0, tip) == fee);
-    // A coin removed would take the dust limit off it, down to a quarter:
+    // A coin removed would take the dust limit off it, down to the floor:
     // this transaction costs less than a dust limit, so it would pay the
-    // quarter.
+    // floor.
     BOOST_CHECK_LT(fee / SATOSHI, dust);
     BOOST_CHECK_EQUAL(V2IndexedRelayFee(*linear, 0, 1, tip) / SATOSHI,
-                      int64_t((cost * rate + 3999) / 4000));
+                      int64_t((cost * floor_rate + 999) / 1000));
     // Each token output adds twice the dust limit of the next block.
     BOOST_CHECK(V2IndexedRelayFee(*linear, 3, 0, tip) ==
                 fee + 6 * dust * SATOSHI);

@@ -22,7 +22,7 @@ amount down.
 """
 
 BYTE_COST = 2
-SIGNATURE_CHECK_COST = 210
+SIGNATURE_CHECK_COST = 320
 # Tests pay this many times what the node asks, so that a rate that moved by a
 # block or two since it was read still admits the transaction.
 FEE_MARGIN = 2

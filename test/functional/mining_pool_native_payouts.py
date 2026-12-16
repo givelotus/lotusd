@@ -28,9 +28,9 @@ from test_framework.v7tx import (
 from test_framework.xpiaddr import encode
 
 # What the spend of a pool reward pays. It is about 265 bytes and its script
-# checks one signature (210 cost units), about 740 cost units in all; this is
-# the relay fee of 800 on a quiet chain, with a margin.
-SPEND_FEE = quiet_relay_fee(800)
+# checks one signature (320 cost units), about 890 cost units in all; this is
+# the relay fee of 1,000 on a quiet chain, with a margin.
+SPEND_FEE = quiet_relay_fee(1000)
 
 
 def native_identity(number):
