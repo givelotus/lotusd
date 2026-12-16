@@ -397,7 +397,8 @@ int Feed(char **argv) {
                            int64_t(time(nullptr)), uint64_t(0), WithParams(CNetAddr::V1, CService{}),
                            uint64_t(NODE_NONE), WithParams(CNetAddr::V1, CService{}),
                            FastRandomContext().rand64(), std::string("/snowstorm-sustained-feed:0.1/"),
-                           int32_t(0), true, uint64_t(i)));
+                           int32_t(0), true, uint64_t(i),
+                           cfg.GetChainParams().GenesisBlock().GetHash()));
     }
     const auto ready_by{Clock::now() + std::chrono::seconds{30}};
     while (true) {

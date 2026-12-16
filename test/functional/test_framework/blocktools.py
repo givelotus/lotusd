@@ -12,6 +12,7 @@ from typing import Optional, Union
 from .currency import RpcCurrency, default_rpc_currency
 from .key import ECKey
 from .messages import (
+    REGTEST_GENESIS_BLOCK_HASH,
     XEC,
     CBlock,
     COutPoint,
@@ -38,7 +39,7 @@ from .util import assert_equal, satoshi_round
 
 # Genesis block data (regtest)
 TIME_GENESIS_BLOCK = 1296688602
-GENESIS_BLOCK_HASH = "a5333ff94c5e5c1d82649917d3f6ed5def793feebd91a9afbf4ec7e349d5c440"
+GENESIS_BLOCK_HASH = REGTEST_GENESIS_BLOCK_HASH
 GENESIS_BLOCK_HEADER = "0000000000000000000000000000000000000000000000000000000000000000ffff7f20dae5494d0000010000000000000002000000fe000000000000000000000000000000c4d11d3dea01f1f8504bd7eda30ef112c3c4ad928cc1fb0d908f559a33bc48b4e4296fc83db7d7299f9a7a0f0c1b3db04b2932b6af2e818f321da0c0907ef638"
 GENESIS_CB_TXID = "dffc1d20fd7abcb0ccf96ea5e61b347d6d1587a71084dfb664a5046e5c305e2c"
 # The key of the legacy genesis coinbase. The Lotus genesis coinbase pays no
