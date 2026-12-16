@@ -837,6 +837,12 @@
       "status": "implemented"
     },
     {
+      "byte": "97",
+      "name": "POPCOUNT",
+      "group": "bytes",
+      "status": "implemented"
+    },
+    {
       "byte": "98",
       "name": "1ADD",
       "group": "arithmetic",
@@ -1008,6 +1014,12 @@
       "byte": "b4",
       "name": "SQRT",
       "group": "arithmetic",
+      "status": "implemented"
+    },
+    {
+      "byte": "b7",
+      "name": "KECCAK256",
+      "group": "cryptography",
       "status": "implemented"
     },
     {
