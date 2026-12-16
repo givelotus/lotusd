@@ -81,7 +81,8 @@ inline const uint8_t kTyped[] = {
     0x8e, 0x8f, 0x90, 0x91, 0x93, 0x94, 0x95, 0x96, 0x97, 0xb5, 0xb6, 0xb7, 0xb8,
     0xb9, 0xba, 0xbe, 0x83, 0xf9, 0xfa,
     0xc3, 0x7a, 0x7c, 0x80, 0x7f, 0x81, 0x73, 0x74, 0x7d, 0x7e, 0x70, 0x78,
-    0x7b, 0x79, 0xc0, 0xc1, 0xc7, 0xf7, 0xf8, 0xbd, 0xc6, 0xc4, 0xc5, 0x61,
+    0x7b, 0x79, 0xc0, 0xc1, 0xc7, 0xf7, 0xf8, 0xbd, 0xc6, 0xc4, 0xc5, 0xfd,
+    0xfe, 0x61,
     0x69, 0x6d,
     0x6b, 0x65, 0x92,
     0xa7, 0x75, 0x76, 0x77, 0x72, 0xc9, 0xca,
@@ -553,6 +554,34 @@ struct Generator {
                 }
                 Emit(op);
                 if (op == 0xc4) stack.push_back(BOOL);
+                break;
+            }
+            case 0xfd:   // CHECKDATAMULTISIG: bitfield, m signatures,
+            case 0xfe: { // the message, n keys; VERIFY pushes nothing
+                const int algorithm = int(Pick(4));
+                const size_t n = 1 + Pick(5), m = 1 + Pick(n);
+                Bytes bitfield((n + 7) / 8);
+                for (size_t k = 0; k < m; ++k)
+                    bitfield[k / 8] |= uint8_t(1u << (k % 8));
+                Data(std::move(bitfield));
+                for (size_t k = 0; k < m; ++k)
+                    Data(Bytes(Pick(2) ? 64 : 0, uint8_t(rng())));
+                Data(Bytes(32, 9));
+                for (size_t k = 0; k < n; ++k)
+                    Data(Bytes(algorithm == 0 || algorithm == 2 ? 32 : 33, 2));
+                if (Pick(4)) {
+                    Emit(uint16_t(0x4d + m));
+                    Emit(uint16_t(0x4d + n));
+                    Emit(uint16_t(algorithm ? 0x4d + algorithm : 0));
+                } else {
+                    // Constants that are not: priced for 64 signatures.
+                    Small(int(m), int(m));
+                    Small(int(n), int(n));
+                    Small(algorithm, algorithm);
+                    Emit(0x60);
+                }
+                Emit(op);
+                if (op == 0xfd) stack.push_back(BOOL);
                 break;
             }
             case 0x65:
