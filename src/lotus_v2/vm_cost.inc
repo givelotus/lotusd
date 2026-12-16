@@ -765,6 +765,22 @@ class SizePass {
                 pop();
                 // Any argument of any witness: the element limit.
                 push(limit);
+            } else if (op == 0x86) { // READCOIN: j field -> item
+                // A literal field just before fixes the item's size; any
+                // other field is bounded by the element limit (field 10,
+                // the coin's output, and a legacy coin's wire).
+                const auto field = LiteralValue(previous);
+                pop();
+                pop();
+                size_t size = limit;
+                if (field) {
+                    const Int f = *field;
+                    if (f == 0 || f == 1 || f == 4 || f == 9 || f == 12)
+                        size = 16;
+                    else if (f == 2 || f == 3 || (f >= 5 && f <= 8) || f == 11)
+                        size = 32;
+                }
+                push(size);
             } else if (op == 0xec) { // TXTOKENBALANCE
                 pop();
                 push(16);
@@ -814,7 +830,7 @@ class SizePass {
                        op == 0xd8 || op == 0xda || op == 0xe0 || op == 0xe1 ||
                        op == 0xe3 || op == 0xe5 || op == 0xe8 || op == 0xe9 ||
                        op == 0xea || op == 0xf1 || op == 0xde || op == 0xf5 ||
-                       op == 0xf6) {
+                       op == 0xf6 || op == 0x85) {
                 if (op == 0xd1 || op == 0xd3 || op == 0xd4 || op == 0xd5 ||
                     op == 0xd6 || op == 0xd8 || op == 0xda || op == 0xde ||
                     op == 0xe0 ||

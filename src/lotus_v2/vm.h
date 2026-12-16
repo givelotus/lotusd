@@ -106,6 +106,11 @@ struct VmExecutionContext {
     // reused across runs.
     DeferredRecords *effects = nullptr;
     const VmSignatureVerifier *signature_verifier = nullptr;
+    // The coins of the transaction's read inputs (tx.reads), in order, as
+    // they stand in the coin set of the block's parent. Only READCOIN (0x86)
+    // reads them; null when the caller resolved none, which makes READCOIN an
+    // operational error.
+    const ResolvedCoins *reads = nullptr;
 };
 
 struct VmOpcodeCost {
@@ -125,6 +130,11 @@ struct VmCostProfile {
     // Costs for two-byte `ff xx` opcodes, indexed by the selector byte. No
     // two-byte opcode is assigned yet, so every entry is currently unused.
     std::array<VmOpcodeCost, 256> ext_opcode{};
+    // Static charge of each read input (flags 05) beside its wire bytes: the
+    // lookup of its coin in the parent's coin set. Counted in the
+    // transaction's script charge, so in L(tx), the fee floor and the
+    // block's script budget.
+    uint64_t read_input = 0;
     // P05 field-size hints for db/dc/e6/e7. With an execution context, an
     // absent vector for the transaction's own outputs (e6, e7) is the
     // serialized field; a caller vector may only be larger. An absent vector
@@ -148,7 +158,7 @@ bool ValidateVmCostProfile(const VmProfile &, const VmCostProfile &, std::string
 // SHA-256 of the P03 opcode registry snapshot (opcodes.json) this VM
 // allocates, as recorded in vm_test/opcode_coverage.json.
 inline constexpr const char *VM_OPCODE_REGISTRY_SHA256 =
-    "373e25b08b6dbd6313248927a07d04e308efc3fcdb9830d662c726c2e07a274f";
+    "90d3c084262f059e3d6c0915f8a5f8e4f11f1e194da33d31c417a3022d70b144";
 // On-chain meaning of a single opcode byte in the current allocation.
 enum class VmOpcodeClass {
     Success,        // unassigned: OP_SUCCESS_N
@@ -225,9 +235,16 @@ public:
     VmExecutionContext Invocation(size_t input, size_t witness,
         std::optional<PositiveDelta> delta = std::nullopt,
         BatchSigCollector *batch_sigs = nullptr) const {
-        return {tx_, profile_, chain_, coins_, input, witness, delta, this,
-                batch_sigs};
+        VmExecutionContext context{tx_, profile_, chain_, coins_, input,
+                                   witness, delta, this, batch_sigs};
+        context.reads = &reads_;
+        return context;
     }
+    // The coins of tx.reads, in order. The resolved coins given to
+    // PrepareChecked list the inputs' coins and then, when the transaction
+    // has read inputs, the read coins: the wire order of its inputs. Given
+    // only the inputs' coins, the reads have none and READCOIN fails.
+    const ResolvedCoins &ReadCoins() const { return reads_; }
     const VmCostProfile &Cost() const { return cost_; }
     size_t MaxFieldBound(uint8_t op) const { return field_maxima_[op]; }
     bool TryGetFieldSizeAt(uint8_t op, size_t idx, size_t &out_size) const;
@@ -239,8 +256,14 @@ public:
     // the transaction profile and cost schedule unchanged when reusing it.
     bool MatchesIdentityAndCoins(const Hash &txhash, const ChainId &chain,
                                  const ResolvedCoins &coins) const {
-        return ready_ && signing_.Identities().txhash == txhash &&
-               chain_ == chain && coins_ == coins;
+        if (!ready_ || signing_.Identities().txhash != txhash ||
+            chain_ != chain)
+            return false;
+        if (coins.size() == coins_.size()) return reads_.empty() && coins_ == coins;
+        return coins.size() == coins_.size() + reads_.size() &&
+               std::equal(coins_.begin(), coins_.end(), coins.begin()) &&
+               std::equal(reads_.begin(), reads_.end(),
+                          coins.begin() + coins_.size());
     }
     bool Owns(const VmExecutionContext &context) const {
         return ready_ && &context.tx == &tx_ && &context.tx_profile == &profile_ &&
@@ -254,6 +277,7 @@ private:
     TxProfile profile_{};
     ChainId chain_{};
     ResolvedCoins coins_;
+    ResolvedCoins reads_;
     VmCostProfile cost_;
     PreparedSigningContext signing_;
     std::array<size_t, 256> field_maxima_{};
