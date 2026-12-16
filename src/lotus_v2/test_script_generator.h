@@ -78,7 +78,8 @@ inline const uint8_t kTyped[] = {
     0x98, 0x99, 0x9a, 0x9b, 0x9d, 0xb3, 0xb4, 0x8b, 0x9c, 0x9e, 0x9f, 0xa0,
     0xa0, 0xa0, 0xa1, 0xa2, 0xa3, 0xa6, 0xa8, 0xa9, 0xaa, 0xab, 0xac, 0xad,
     0xae, 0xa4, 0xa5, 0xaf, 0xb0, 0xb1, 0xb2, 0x88, 0x89, 0x8a, 0x8c, 0x8d,
-    0x8e, 0x8f, 0x90, 0x91, 0x93, 0x94, 0x95, 0x96, 0xb8, 0xb9, 0xba, 0xbe,
+    0x8e, 0x8f, 0x90, 0x91, 0x93, 0x94, 0x95, 0x96, 0xb5, 0xb6, 0xb8, 0xb9,
+    0xba, 0xbe,
     0xc3, 0x7a, 0x7c, 0x80, 0x7f, 0x81, 0x73, 0x74, 0x7d, 0x7e, 0x70, 0x78,
     0x7b, 0x79, 0xc0, 0xc1, 0xc7, 0xbd, 0xc6, 0xc4, 0xc5, 0x61, 0x69, 0x6d,
     0x6b, 0x65, 0x92,
@@ -415,6 +416,50 @@ struct Generator {
                     Emit(0x60);
                 }
                 Emit(op); stack.push_back(BYTES); break;
+            }
+            case 0xb5: { // WOTS_PK: sig msg pk_seed adrs_base N(params) -> pk_out
+                const uint32_t hash_alg = uint32_t(Pick(2));
+                const uint32_t n_code = uint32_t(Pick(2));
+                const size_t n = n_code ? 32 : 16;
+                // Tweaked WOTS-TW (b=4, mode=0, adrs_mode=1): L=35 (n=16) or 67 (n=32)
+                const size_t L = n_code ? 67 : 35;
+                const uint32_t params =
+                    hash_alg | (n_code << 2) | (1u << 3) | (0u << 5) | (1u << 7);
+                Data(Bytes(L * n, uint8_t(rng())));
+                Data(Bytes(n, uint8_t(rng())));
+                Data(Bytes(n, uint8_t(rng())));
+                Bytes adrs(22, 0);
+                adrs[9] = 0;
+                Data(std::move(adrs));
+                Bytes num(16, 0);
+                num[0] = uint8_t(params & 0xff);
+                num[1] = uint8_t((params >> 8) & 0xff);
+                Data(std::move(num));
+                if (!Pick(4)) Emit(0x60);
+                Emit(op);
+                stack.push_back(BYTES);
+                break;
+            }
+            case 0xb6: { // TWEAK_MERKLE: leaf auth_path pk_seed adrs_base N(params) -> root
+                const uint32_t hash_alg = uint32_t(Pick(2));
+                const uint32_t n_code = uint32_t(Pick(2));
+                const uint32_t adrs_mode = uint32_t(Pick(2));
+                const uint32_t hash_leaf = uint32_t(Pick(2));
+                const size_t n = n_code ? 32 : 16;
+                const uint32_t params = hash_alg | (n_code << 2) |
+                                        (adrs_mode << 3) | (hash_leaf << 4);
+                const size_t k = Pick(5);
+                Data(Bytes(n, uint8_t(rng())));
+                Data(Bytes(k * n, uint8_t(rng())));
+                Data(Bytes(n, uint8_t(rng())));
+                Data(Bytes(22, 0));
+                Bytes num(16, 0);
+                num[0] = uint8_t(params & 0xff);
+                Data(std::move(num));
+                if (!Pick(4)) Emit(0x60);
+                Emit(op);
+                stack.push_back(BYTES);
+                break;
             }
             case 0xc7: { // SMT_ROOT
                 Data(Bytes(32, uint8_t(rng())));
