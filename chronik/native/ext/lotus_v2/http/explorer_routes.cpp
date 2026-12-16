@@ -1708,6 +1708,12 @@ Dispatch(std::string_view path, Params params, const HttpRequest &req,
                         pb.set_kind("mint");
                         resolved->set_availability("not_applicable");
                         break;
+                    case INPUT_READ:
+                        // A read consumes nothing; its coin is the outpoint's
+                        // output, which the outputs route serves.
+                        pb.set_kind("read");
+                        resolved->set_availability("not_applicable");
+                        break;
                     default:
                         throw Unavailable();
                 }

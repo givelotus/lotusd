@@ -228,6 +228,9 @@ CTxMemPool::txiter CTxMemPool::addUnchecked(
         }
     }
 
+    for (const COutPoint &read : tx->vread) {
+        m_readers.emplace(read, tx->GetId());
+    }
     for (uint32_t i = 0; i < tx->vout.size(); ++i) {
         if (!tx->vout[i].IsNull() && !tx->vout[i].scriptPubKey.IsUnspendable()) {
             m_utxo_fast_filter.AddUnspent(tx->GetId().begin(), i);
@@ -291,6 +294,9 @@ void CTxMemPool::removeUnchecked(txiter it, MemPoolRemovalReason reason) {
             if (!tx.vout[i].IsNull() && !tx.vout[i].scriptPubKey.IsUnspendable())
                 m_utxo_fast_filter.RemoveUnspent(txid.begin(), i);
         }
+    }
+    for (const COutPoint &read : tx.vread) {
+        m_readers.erase({read, txid});
     }
     for (const CTxIn &txin : tx.vin) {
         // A mint names its token, not a coin: the entry claimed nothing.
@@ -393,6 +399,38 @@ void CTxMemPool::removeRecursive(const CTransaction &origTx,
     RemoveStaged(setAllRemoves, reason);
 }
 
+std::vector<TxId> CTxMemPool::GetReaders(const COutPoint &outpoint) const {
+    AssertLockHeld(cs);
+    std::vector<TxId> readers;
+    for (auto it = m_readers.lower_bound({outpoint, TxId{}});
+         it != m_readers.end() && it->first == outpoint; ++it) {
+        readers.push_back(it->second);
+    }
+    return readers;
+}
+
+void CTxMemPool::removeReadersOfSpent(const std::vector<CTransactionRef> &vtx) {
+    AssertLockHeld(cs);
+    if (m_readers.empty()) return;
+    std::vector<TxId> evict;
+    for (const CTransactionRef &tx : vtx) {
+        for (const CTxIn &txin : tx->vin) {
+            if (txin.nFlags == 3) continue;
+            for (auto it = m_readers.lower_bound({txin.prevout, TxId{}});
+                 it != m_readers.end() && it->first == txin.prevout; ++it) {
+                evict.push_back(it->second);
+            }
+        }
+    }
+    for (const TxId &txid : evict) {
+        if (auto it = mapTx.find(txid); it != mapTx.end()) {
+            const CTransactionRef reader = (*it)->GetSharedTx();
+            ClearPrioritisation(txid);
+            removeRecursive(*reader, MemPoolRemovalReason::CONFLICT);
+        }
+    }
+}
+
 void CTxMemPool::removeConflicts(const CTransaction &tx) {
     // Remove transactions which depend on inputs of tx, recursively
     AssertLockHeld(cs);
@@ -484,6 +522,7 @@ void CTxMemPool::_clear() {
     mapTx.clear();
     m_size.store(0, std::memory_order_release);
     m_next_tx.clear();
+    m_readers.clear();
     mapTx.get_allocator().resource()->ReleaseUnusedChunks();
     m_removal_sequence.fetch_add(1, std::memory_order_release);
     m_utxo_fast_filter.ClearMempool();
@@ -1250,7 +1289,8 @@ size_t CTxMemPool::DynamicMemoryUsageLocked() const {
     return mapTx.get_allocator().resource()->TotalAllocatedBytes() +
            memusage::MallocUsage(sizeof(CTxMemPoolEntry)) * mapTx.size() +
            memusage::DynamicUsage(mapNextTx) + m_tx_tree.nodeMemoryUsage() +
-           memusage::DynamicUsage(mapDeltas) + cachedInnerUsage;
+           memusage::DynamicUsage(mapDeltas) + memusage::DynamicUsage(m_readers) +
+           cachedInnerUsage;
 }
 
 size_t CTxMemPool::DynamicMemoryUsage() const {
