@@ -759,13 +759,15 @@ int main(int argc, char **argv) {
                 double hash = TimeHash();
                 const Script one =
                     DataSigLoop(1, 1, signature, message, key, algorithm, op);
+                const double one_seconds = PlainSeconds(one, 1, 2048, charged);
                 PriceRow(std::string(name) + form + ", one per script",
-                         PlainSeconds(one, 1, 2048, charged), charged, hash);
+                         one_seconds, charged, hash);
                 hash = TimeHash();
                 const Script loop =
                     DataSigLoop(2, 4, signature, message, key, algorithm, op);
+                const double loop_seconds = PlainSeconds(loop, 8, 256, charged);
                 PriceRow(std::string(name) + form + ", eight per script",
-                         PlainSeconds(loop, 8, 256, charged), charged, hash);
+                         loop_seconds, charged, hash);
                 // A wrong signature of the right size does as much work: a
                 // byte of z flipped, past the 32-, 48- or 64-byte challenge.
                 VmBytes wrong = signature;
@@ -774,9 +776,10 @@ int main(int argc, char **argv) {
                     hash = TimeHash();
                     const Script bad = DataSigLoop(1, 1, wrong, message, key,
                                                    algorithm, op);
+                    const double bad_seconds =
+                        PlainSeconds(bad, 1, 2048, charged);
                     PriceRow(std::string(name) + " plain, failing signature",
-                             PlainSeconds(bad, 1, 2048, charged), charged,
-                             hash);
+                             bad_seconds, charged, hash);
                 }
             }
         }
@@ -844,11 +847,11 @@ int main(int argc, char **argv) {
             bool ok = false;
         };
         std::vector<Profile> profiles{
-            {0, "BIP340", {}, {}, 210, 210},
-            {1, "P-256", {}, {}, 720, 720},
+            {0, "BIP340", {}, {}, 320, 320},
+            {1, "P-256", {}, {}, 870, 870},
             {2, "Ed25519", {}, {}, 49'400, 41'000},
-            {3, "secp256k1 ECDSA", {}, {}, 210, 210},
-            {4, "ML-DSA-44", {}, {}, 650, 650},
+            {3, "secp256k1 ECDSA", {}, {}, 330, 330},
+            {4, "ML-DSA-44", {}, {}, 730, 730},
             {5, "ML-DSA-65", {}, {}, 1'150, 1'150},
             {6, "ML-DSA-87", {}, {}, 2'000, 2'000}};
         profiles[0].ok = Secp256k1Sign(message, true, profiles[0].key,
@@ -1008,6 +1011,15 @@ int main(int argc, char **argv) {
                        deep, false);
         }
         {
+            // 999 arguments, 4,000 pushes, then 1,190 non-empty IF 0 DROP ENDIF.
+            Script s;
+            s.Ops(0x00, 4000);
+            for (int i = 0; i < 1190; ++i)
+                s.Op(0x00).Op(0x61).Op(0x00).Op(0x79).Op(0x64);
+            StaticCase("static pass alone: 1,190 IF 0 DROP ENDIF, 5,000 items",
+                       s, deep, false);
+        }
+        {
             Script s;
             s.Ops(0x00, 4000);
             for (int i = 0; i < 1990; ++i) s.Op(0x00).Op(0x60).Op(0x7d);
@@ -1044,15 +1056,15 @@ int main(int argc, char **argv) {
 
     if (want("stack")) {
         {
-            // ROLL from the bottom of a 982-item stack.
+            // ROLL from the bottom of a 982-item stack (within invocation cap).
             Script s;
             s.Ops(0x00, 980);
             Script body;
             body.Num(980).Op(0x7e);
-            Script loop = Loop2(256, 256, body);
+            Script loop = Loop2(160, 160, body);
             loop.bytes.pop_back();
             s.Append(loop).Ops(0x72, 490).Op(0x4e);
-            RunCase("ROLL 980 deep, 65,536 times", s);
+            RunCase("ROLL 980 deep, 25,600 times", s);
         }
         {
             // Copy and release an 8,192-byte element.
@@ -1392,8 +1404,28 @@ int main(int argc, char **argv) {
             sink = sink + out[0];
         });
         per_kib("POPCOUNT", [&] {
-            int64_t count = 0;
-            for (uint8_t byte : input) count += std::popcount(byte);
+            uint64_t count = 0;
+            const uint8_t *p = input.data();
+            size_t n = input.size();
+            auto swar = [](uint64_t x) {
+                x -= (x >> 1) & 0x5555555555555555ULL;
+                x = (x & 0x3333333333333333ULL) +
+                    ((x >> 2) & 0x3333333333333333ULL);
+                x = (x + (x >> 4)) & 0x0f0f0f0f0f0f0f0fULL;
+                return (x * 0x0101010101010101ULL) >> 56;
+            };
+            while (n >= 8) {
+                uint64_t word;
+                std::memcpy(&word, p, 8);
+                count += swar(word);
+                p += 8;
+                n -= 8;
+            }
+            if (n > 0) {
+                uint64_t tail = 0;
+                std::memcpy(&tail, p, n);
+                count += swar(tail);
+            }
             sink = sink + uint8_t(count);
         });
     }
@@ -1443,6 +1475,13 @@ int main(int argc, char **argv) {
         }
     }
 
+    if (want("hash")) {
+        Script smt;
+        smt.Op(0xc7).Op(0x79).Op(0x4e);
+        RunCase("SMT_ROOT 256 siblings", smt,
+                {Filled(32, 1), Filled(32, 2), Filled(32, 0xff), Filled(8192, 3)});
+    }
+
     if (want("pq")) {
         auto pack_wots = [](uint32_t hash_alg, uint32_t n_code, uint32_t w_code,
                             uint32_t mode, uint32_t adrs_mode,
@@ -1451,6 +1490,21 @@ int main(int argc, char **argv) {
                               (mode << 5) | (adrs_mode << 7) |
                               (target_sum << 9));
         };
+        {
+            // With zero seed, address, message and counter the first
+            // sixteen SHA256 bytes give a nibble sum of 222.
+            Script s;
+            s.Num(pack_wots(0, 0, 1, 1, 1, 222)).Op(0xb5).Op(0x79).Op(0x4e);
+            RunCase("WOTS_PK WOTS+C SHA256 n=16 b=4", s,
+                    {Filled(514, 0), Filled(32, 0), Filled(16, 0), Filled(22, 0)});
+        }
+        {
+            Script s;
+            s.Num(pack_wots(1, 1, 0, 0, 1, 0)).Op(0xb5).Op(0x79).Op(0x4e);
+            RunCase("WOTS_PK WOTS-TW BLAKE3 n=32 b=2 L=133", s,
+                    {Filled(133 * 32, 0xaa), Filled(32, 0), Filled(32, 0x99),
+                     Filled(22, 0)});
+        }
         // WOTS_PK: WOTS-TW (n=16, b=4, L=35, worst-case msg = 0^16 -> 525 steps, 1074 cu)
         for (uint32_t alg : {0u, 1u}) {
             const char *name = alg == 0
@@ -1637,17 +1691,18 @@ int main(int argc, char **argv) {
             double charged = 0;
             double hash = TimeHash();
             if (!verify) {
-                PriceRow(std::string(name) + ", checked at once",
-                         spend.Time(64, 8, false, false, charged), charged,
-                         hash);
+                const double seconds = spend.Time(64, 8, false, false, charged);
+                PriceRow(std::string(name) + ", checked at once", seconds,
+                         charged, hash);
                 continue;
             }
             for (const size_t batch : {64, 1024, 8192}) {
                 hash = TimeHash();
+                const double seconds =
+                    spend.Time(64, batch / 64, true, false, charged);
                 PriceRow(std::string(name) + ", batch of " +
                              std::to_string(batch),
-                         spend.Time(64, batch / 64, true, false, charged),
-                         charged, hash);
+                         seconds, charged, hash);
             }
         }
         // A 1-of-64: one signature paid for, 64 keys named. Only the
@@ -1662,9 +1717,9 @@ int main(int argc, char **argv) {
             } else {
                 double charged = 0;
                 const double hash = TimeHash();
-                PriceRow("CHECKMULTISIG 1-of-64, checked at once",
-                         spend.Time(64, 8, false, false, charged), charged,
-                         hash);
+                const double seconds = spend.Time(64, 8, false, false, charged);
+                PriceRow("CHECKMULTISIG 1-of-64, checked at once", seconds,
+                         charged, hash);
             }
         }
 
@@ -1753,18 +1808,18 @@ int main(int argc, char **argv) {
             double charged = 0;
             double hash = TimeHash();
             if (op == 0xbb) {
-                PriceRow("CHECKSIG, one per script, checked at once",
-                         spend.TimeGroups(1, 512, false, charged), charged,
-                         hash);
+                const double seconds = spend.TimeGroups(1, 512, false, charged);
+                PriceRow("CHECKSIG, one per script, checked at once", seconds,
+                         charged, hash);
                 continue;
             }
             for (const size_t size : sizes) {
                 hash = TimeHash();
+                const double seconds = spend.TimeGroups(
+                    size, GroupsFor(size, 8192), true, charged);
                 PriceRow("CHECKSIGVERIFY, one per script, batch of " +
                              std::to_string(size),
-                         spend.TimeGroups(size, GroupsFor(size, 8192), true,
-                                          charged),
-                         charged, hash);
+                         seconds, charged, hash);
             }
         }
         for (const auto &p : profiles) {
@@ -1776,18 +1831,18 @@ int main(int argc, char **argv) {
                                               p.key, p.algorithm, 0xc6);
             double charged = 0;
             double hash = TimeHash();
+            const double plain_seconds =
+                PlainSeconds(plain, 1, slow ? 16 : 512, charged);
             PriceRow(std::string(p.name) + " plain, one per script",
-                     PlainSeconds(plain, 1, slow ? 16 : 512, charged), charged,
-                     hash);
+                     plain_seconds, charged, hash);
             for (const size_t size : sizes) {
                 hash = TimeHash();
+                const double seconds = GroupedSeconds(
+                    verify, size, GroupsFor(size, slow ? 16 : 8192), charged);
                 PriceRow(std::string(p.name) +
                              " VERIFY, one per script, batch of " +
                              std::to_string(size),
-                         GroupedSeconds(verify, size,
-                                        GroupsFor(size, slow ? 16 : 8192),
-                                        charged),
-                         charged, hash);
+                         seconds, charged, hash);
             }
         }
     }
@@ -1809,9 +1864,10 @@ int main(int argc, char **argv) {
             s.Op(0x4e);
             double charged = 0;
             const double hash = TimeHash();
-            PriceRow("BLS_G1_MSM, " + std::to_string(k) + " terms",
-                     BlsSeconds(s, std::min<size_t>(per, 8), k > 16 ? 8 : 32,
-                                charged),
+            const double seconds =
+                BlsSeconds(s, std::min<size_t>(per, 8), k > 16 ? 8 : 32,
+                           charged);
+            PriceRow("BLS_G1_MSM, " + std::to_string(k) + " terms", seconds,
                      charged, hash);
         }
         // Inputs that make the bucket method do its slow cases: one point
@@ -1843,10 +1899,11 @@ int main(int argc, char **argv) {
                                               "a point and its negation",
                                               "one repeated scalar",
                                               "one repeated term"};
+                const double seconds =
+                    BlsSeconds(one, 1, k > 16 ? 8 : 32, charged);
                 PriceRow("BLS_G1_MSM, " + std::to_string(k) + " terms, " +
                              names[shape],
-                         BlsSeconds(one, 1, k > 16 ? 8 : 32, charged),
-                         charged, hash);
+                         seconds, charged, hash);
             }
         }
         for (const size_t k : {1, 2, 3, 4, 8, 16}) {
@@ -1859,9 +1916,10 @@ int main(int argc, char **argv) {
             s.Op(0x4e);
             double charged = 0;
             const double hash = TimeHash();
+            const double seconds =
+                BlsSeconds(s, std::min<size_t>(per, 4), 8, charged);
             PriceRow("BLS_PAIRING_CHECK, " + std::to_string(k) + " pairs",
-                     BlsSeconds(s, std::min<size_t>(per, 4), 8, charged),
-                     charged, hash);
+                     seconds, charged, hash);
         }
     }
 
