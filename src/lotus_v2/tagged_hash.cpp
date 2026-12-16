@@ -35,6 +35,9 @@ constexpr std::string_view TagView(HashDomain domain) noexcept {
     case HashDomain::TxIdFallback: return "Lotus/txid/nonstructural";
     case HashDomain::ReconSipKey: return "Lotus/recon/sipkey";
     case HashDomain::Chain: return "Lotus/chain";
+    case HashDomain::SmtNode: return "Lotus/smt-node";
+    case HashDomain::SmtKey: return "Lotus/smt-key";
+    case HashDomain::SmtLeaf: return "Lotus/smt-leaf";
     }
     std::abort();
 }

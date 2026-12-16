@@ -135,4 +135,18 @@ for w_a, w_b in ((16, 32), (32, 16), (17, 64), (64, 256), (256, 512), (512, 1024
 check(0x8b, (b"\x00" * 1025,), None, bigint=True)
 count += 1
 
+# SLICE (0x95) and SPLICE (0x96)
+for _ in range(100):
+    data = rng.randbytes(rng.randrange(0, 65))
+    off = rng.randrange(-2, len(data) + 3)
+    length = rng.randrange(-2, len(data) + 3)
+    ok = off >= 0 and length >= 0 and off + length <= len(data)
+    check(0x95, (data, number(off), number(length)),
+          (data[off:off + length],) if ok else None)
+    repl = rng.randbytes(rng.randrange(0, 33))
+    splice_ok = ok and (len(data) - length + len(repl) <= 128)
+    check(0x96, (data, repl, number(off), number(length)),
+          (data[:off] + repl + data[off + length:],) if splice_ok else None)
+    count += 2
+
 print(f"{count} independent byte-operation vectors agree with native VM")
