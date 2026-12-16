@@ -539,7 +539,10 @@ private:
                     SubsGroup &group = subs->SubsExt(type.group);
                     auto &members = m_ext[type.group];
                     const std::string desc =
-                        type.log_name + " " + HexEncode(sub.ext_member);
+                        type.log_name + " " +
+                        (sub.ext_member.size() == 32
+                             ? HexEncodeRev(sub.ext_member)
+                             : HexEncode(sub.ext_member));
                     if (sub.is_unsub) {
                         LogDebug("WS unsubscribe from " + desc + "\n");
                         if (members.erase(sub.ext_member) > 0) {
