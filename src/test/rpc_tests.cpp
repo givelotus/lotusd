@@ -14,6 +14,7 @@
 #include <config.h>
 #include <interfaces/chain.h>
 #include <lotus_v2/utxo_tree_store.h>
+#include <lotus_v2/vm.h>
 #include <logging.h>
 #include <node/context.h>
 #include <node/kernel_notifications.h>
@@ -119,6 +120,13 @@ UniValue RPCTestingSetup::CallRPC(const std::string &args) {
 }
 
 BOOST_FIXTURE_TEST_SUITE(rpc_tests, RPCTestingSetup)
+
+BOOST_AUTO_TEST_CASE(vm_profile_digest_uses_hash_display_order) {
+    const auto digest = lotus::v2::VmProfileDigest(NodeV2VmProfile(), NodeV2VmCost());
+    const std::vector<uint8_t> displayed(digest.rbegin(), digest.rend());
+    BOOST_CHECK_EQUAL(CallRPC("getvmprofile")["profile_digest"].get_str(),
+                      HexStr(displayed));
+}
 
 BOOST_AUTO_TEST_CASE(genesis_transactions_are_not_retrievable) {
     const auto &genesis = m_node.chainman->GetParams().GenesisBlock();
