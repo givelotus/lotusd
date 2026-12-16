@@ -10,10 +10,13 @@
 
 #include <chain.h>
 #include <consensus/consensus.h>
+#include <consensus/tx_check.h>
+#include <consensus/tx_verify.h>
 #include <consensus/validation.h>
 #include <key.h>
 #include <lotus_v2/signing.h>
 #include <lotus_v2/vm.h>
+#include <policy/reader_budget.h>
 #include <timedata.h>
 #include <txmempool.h>
 #include <validation.h>
@@ -185,6 +188,17 @@ std::vector<uint8_t> PriceScript(Amount price) {
 
 BOOST_FIXTURE_TEST_SUITE(read_inputs_tests, ReadInputsSetup)
 
+BOOST_AUTO_TEST_CASE(package_reader_budget) {
+    PackageReaderBudget budget;
+    const COutPoint a(m_coinbase_txns[0]->GetId(), 0);
+    const COutPoint b(m_coinbase_txns[1]->GetId(), 0);
+    const size_t waiting = MAX_MEMPOOL_READERS_PER_COIN - 1;
+    BOOST_CHECK(budget.Reserve(a, waiting));
+    BOOST_CHECK(!budget.Reserve(a, waiting));
+    BOOST_CHECK(budget.Reserve(b, waiting));
+    BOOST_CHECK(!budget.Reserve(b, MAX_MEMPOOL_READERS_PER_COIN));
+}
+
 BOOST_AUTO_TEST_CASE(coinbase_cannot_include_reads) {
     auto tx = m_coinbase_txns[0]->ToV2Transaction();
     std::string error;
@@ -196,6 +210,18 @@ BOOST_AUTO_TEST_CASE(coinbase_cannot_include_reads) {
     tx.reads.push_back(read);
     BOOST_CHECK(!EncodeTransaction(tx, DefaultTxProfile, wire, error));
     BOOST_CHECK_EQUAL(error, "coinbase shape");
+}
+
+BOOST_AUTO_TEST_CASE(expired_coin_remains_readable) {
+    const COutPoint read(m_coinbase_txns[0]->GetId(), 0);
+    const ::Coin coin(m_coinbase_txns[0]->vout[0], 1, true, 0, 1000);
+    BOOST_REQUIRE(!coin.IsExpired(999));
+    BOOST_REQUIRE(coin.IsExpired(1000));
+    for (int height : {999, 1000, 1001}) {
+        TxValidationState state;
+        BOOST_CHECK_MESSAGE(Consensus::CheckReadCoin(read, coin, height, state),
+                            state.ToString());
+    }
 }
 
 BOOST_AUTO_TEST_CASE(a_read_coin_stays_in_the_coin_set) {
@@ -273,6 +299,23 @@ BOOST_AUTO_TEST_CASE(a_block_spending_a_read_coin_evicts_its_readers) {
     BOOST_CHECK(InPool(bystander));
     LOCK(m_node.mempool->cs);
     BOOST_CHECK(!m_node.mempool->HasReaders());
+}
+
+BOOST_AUTO_TEST_CASE(reads_count_toward_the_input_cap) {
+    std::vector<COutPoint> reads;
+    for (uint32_t i = 0; i + 1 < MAX_V2_TX_INPUTS; ++i) {
+        reads.emplace_back(TxId(uint256S("22")), i);
+    }
+    CMutableTransaction tx =
+        Tx({{m_coinbase_txns[0], 0}}, {{10 * COIN}}, reads);
+    {
+        TxValidationState state;
+        BOOST_CHECK(CheckRegularTransaction(CTransaction(tx), state));
+    }
+    tx.vread.emplace_back(TxId(uint256S("33")), 0);
+    TxValidationState state;
+    BOOST_CHECK(!CheckRegularTransaction(CTransaction(tx), state));
+    BOOST_CHECK_EQUAL(state.GetRejectReason(), "bad-txns-too-many-inputs");
 }
 
 BOOST_AUTO_TEST_CASE(an_immature_coinbase_cannot_be_read) {
