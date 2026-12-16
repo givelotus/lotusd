@@ -95,7 +95,7 @@ void Ext2Framing() {
     CHECK(VmExt2(0x12) == 0xff12 && IsVmExt2(VmExt2(0)) && !IsVmExt2(0xff));
 }
 // The P03 registry (docs/lotus/tools/opcodes.json) leaves exactly these
-// 24 single-byte OP_SUCCESS_N; check_opcode_coverage.py checks the registry
+// 22 single-byte OP_SUCCESS_N; check_opcode_coverage.py checks the registry
 // itself against vm_test/opcode_coverage.json. 0x6d is COND_BREAK, not one
 // of them.
 const std::vector<uint8_t> REGISTRY_SUCCESS_BYTES{
