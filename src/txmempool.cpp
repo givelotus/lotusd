@@ -412,23 +412,34 @@ std::vector<TxId> CTxMemPool::GetReaders(const COutPoint &outpoint) const {
 void CTxMemPool::removeReadersOfSpent(const std::vector<CTransactionRef> &vtx) {
     AssertLockHeld(cs);
     if (m_readers.empty()) return;
-    std::vector<TxId> evict;
+    // One staged removal for every evicted reader and its descendants.
+    setEntries evict;
     for (const CTransactionRef &tx : vtx) {
         for (const CTxIn &txin : tx->vin) {
             if (txin.nFlags == 3) continue;
             for (auto it = m_readers.lower_bound({txin.prevout, TxId{}});
                  it != m_readers.end() && it->first == txin.prevout; ++it) {
-                evict.push_back(it->second);
+                if (auto entry = mapTx.find(it->second); entry != mapTx.end()) {
+                    CalculateDescendants(entry, evict);
+                }
             }
         }
     }
-    for (const TxId &txid : evict) {
-        if (auto it = mapTx.find(txid); it != mapTx.end()) {
-            const CTransactionRef reader = (*it)->GetSharedTx();
-            ClearPrioritisation(txid);
-            removeRecursive(*reader, MemPoolRemovalReason::CONFLICT);
-        }
+    if (evict.empty()) return;
+    for (txiter it : evict) {
+        ClearPrioritisation((*it)->GetTx().GetId());
     }
+    RemoveStaged(evict, MemPoolRemovalReason::CONFLICT);
+}
+
+size_t CTxMemPool::CountReaders(const COutPoint &outpoint) const {
+    AssertLockHeld(cs);
+    size_t count = 0;
+    for (auto it = m_readers.lower_bound({outpoint, TxId{}});
+         it != m_readers.end() && it->first == outpoint; ++it) {
+        ++count;
+    }
+    return count;
 }
 
 void CTxMemPool::removeConflicts(const CTransaction &tx) {
@@ -1051,6 +1062,22 @@ bool CTxMemPool::setAvalancheFinalized(const CTxMemPoolEntryRef &tx,
                                : strprintf(
                                      " for parent %s",
                                      entry->GetSharedTx()->GetId().ToString()));
+                return false;
+            }
+        }
+        // A read coin's block must be final too: a reorg past it would leave
+        // a finalized reader with nothing to read.
+        for (const COutPoint &read : entry->GetTx().vread) {
+            const Coin &coin = active_chainstate.CoinsTip().AccessCoin(read);
+            if (coin.IsSpent()) continue;
+            const CBlockIndex *pindex =
+                active_chainstate.m_chain[coin.GetHeight()];
+            if (!active_chainstate.IsBlockAvalancheFinalized(pindex)) {
+                LogEvent(
+                    BCLog::AVALANCHE,
+                    "avalanche_finalized_tx_delayed_unfinalized_read",
+                    "Delay storing finalized tx {txid} as it reads a coin from a non-finalized block")
+                    .Field(BCLog::LogField::TxId, tx->GetTx().GetId());
                 return false;
             }
         }
