@@ -180,8 +180,9 @@ using DeferredSigVerifier = bool (*)(std::span<const DeferredSigItem>);
 // multi-scalar multiplication batch verification (Strauss / Pippenger via
 // secp256k1_schnorrsig_verify_batch and secp256k1_schnorr_verify_batch) and
 // bisection fallback to pinpoint the exact failing signature index. It also
-// holds the data signatures of CHECKDATASIGVERIFY's other profiles, which
-// are checked after the scripts, in parallel (DeferredSigItem).
+// holds the data signatures of CHECKDATASIGVERIFY's profiles 1 to 3, which
+// are checked after the scripts, in parallel (DeferredSigItem). ML-DSA
+// profiles are never deferred.
 class BatchSigCollector {
 public:
     BatchSigCollector() = default;
