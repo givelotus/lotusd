@@ -37,6 +37,7 @@ class ModifiedVersionTimestampP2PInterface(P2PInterface):
         vt.addrTo.port = self.dstport
         vt.addrFrom.ip = "0.0.0.0"
         vt.addrFrom.port = 0
+        vt.genesis_hash = self.genesis_hash
 
         # Will be sent right after connection_made
         self.on_connection_send_msg = vt

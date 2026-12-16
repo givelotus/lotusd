@@ -20,7 +20,13 @@ from io import BytesIO
 from urllib.parse import urlparse
 
 from .messages import msg_sendaddrv2, msg_verack, msg_version, sha256
-from .p2p import MESSAGE_HEADER_SIZE, MESSAGEMAP, NET_MAGIC_BYTES
+from .p2p import (
+    MESSAGE_HEADER_SIZE,
+    MESSAGEMAP,
+    NET_GENESIS_HASHES,
+    NET_MAGIC_BYTES,
+    P2P_VERSION,
+)
 from .ws_transport import P2P_V2_PROTOCOL, WebSocketLayer, p2p_zstd_dict
 
 
@@ -140,12 +146,18 @@ class P2PWebSocketClient:
         timeout=30,
         header=None,
         ws=None,
+        genesis_hash=None,
     ):
         del srcdir  # (the dictionary is found next to the framework)
         parsed = urlparse(url)
         tls = parsed.scheme == "wss"
         port = parsed.port or (443 if tls else 80)
         self.magic = NET_MAGIC_BYTES[net]
+        self.genesis_hash = (
+            genesis_hash
+            if genesis_hash is not None
+            else NET_GENESIS_HASHES.get(net, 0)
+        )
         if ws is None:
             sock = socket.create_connection((parsed.hostname, port), timeout=timeout)
             if tls:
@@ -282,13 +294,23 @@ class P2PWebSocketClient:
             if t == msgtype:
                 return msg
 
-    def handshake(self, version=70016, *, addr_recv=None, sendaddrv2=False):
+    def handshake(
+        self,
+        version=P2P_VERSION,
+        *,
+        addr_recv=None,
+        sendaddrv2=False,
+        genesis_hash=None,
+    ):
         """P2P handshake. `addr_recv` (ip, port) is the node's address as we
         claim to see it; with `sendaddrv2` we ask for ADDRv2 (BIP155)."""
         ver = msg_version()
         ver.nVersion = version
         ver.strSubVer = "/p2p_websocket.py/"
         ver.relay = 1
+        ver.genesis_hash = (
+            self.genesis_hash if genesis_hash is None else genesis_hash
+        )
         if addr_recv is not None:
             ver.addrTo.ip, ver.addrTo.port = addr_recv
         self.send_message(ver)

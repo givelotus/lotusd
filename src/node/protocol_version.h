@@ -11,10 +11,13 @@ static const int INIT_PROTO_VERSION = 209;
 //! Avalanche can poll up to 1024 items per message starting with this version
 static const int AVALANCHE_MAX_ELEMENT_BUMP_VERSION = 70017;
 
+//! Genesis block hash is appended to VERSION starting with this version
+static const int GENESIS_HASH_VERSION = 70018;
+
 //! disconnect from peers older than this proto version
-static const int MIN_PEER_PROTO_VERSION = 70016;
+static const int MIN_PEER_PROTO_VERSION = GENESIS_HASH_VERSION;
 
 //! network protocol versioning
-static const int PROTOCOL_VERSION = AVALANCHE_MAX_ELEMENT_BUMP_VERSION;
+static const int PROTOCOL_VERSION = GENESIS_HASH_VERSION;
 
 #endif // BITCOIN_NODE_PROTOCOL_VERSION_H

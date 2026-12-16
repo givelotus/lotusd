@@ -34,6 +34,7 @@ from test_framework.messages import (
     MSG_TX,
     MSG_TYPE_MASK,
     NODE_NETWORK,
+    REGTEST_GENESIS_BLOCK_HASH,
     CBlockHeader,
     msg_addr,
     msg_addrv2,
@@ -120,10 +121,10 @@ def p2p_msg_overhead(msgtype):
 
 
 # The minimum P2P version that this test framework supports
-MIN_P2P_VERSION_SUPPORTED = 70016
+MIN_P2P_VERSION_SUPPORTED = 70018
 # The P2P version that this test framework implements and sends in its `version`
-# message. Past avalanche poll size bump
-P2P_VERSION = 70017
+# message. Includes the 32-byte genesis block hash.
+P2P_VERSION = 70018
 # The services that this test framework offers in its `version` message
 P2P_SERVICES = NODE_NETWORK
 # The P2P user agent string that this test framework sends in its `version`
@@ -207,6 +208,10 @@ DISK_MAGIC_BYTES = {
     "regtest": b"\x8d\x99\xbf\xcc",
 }
 
+NET_GENESIS_HASHES = {
+    "regtest": int(REGTEST_GENESIS_BLOCK_HASH, 16),
+}
+
 
 class P2PConnection(asyncio.Protocol):
     """A low-level connection object to a node's P2P interface.
@@ -233,7 +238,9 @@ class P2PConnection(asyncio.Protocol):
     def is_connected(self):
         return self._transport is not None
 
-    def peer_connect_helper(self, dstaddr, dstport, net, timeout_factor):
+    def peer_connect_helper(
+        self, dstaddr, dstport, net, timeout_factor, genesis_hash=None
+    ):
         assert not self.is_connected
         self.timeout_factor = timeout_factor
         self.dstaddr = dstaddr
@@ -243,12 +250,21 @@ class P2PConnection(asyncio.Protocol):
         self.on_connection_send_msg_is_raw = False
         self.recvbuf = b""
         self.magic_bytes = NET_MAGIC_BYTES[net]
+        self.genesis_hash = (
+            genesis_hash
+            if genesis_hash is not None
+            else NET_GENESIS_HASHES.get(net, 0)
+        )
         # P2P over WebSocket (see P2P_TRANSPORT), set up per connection.
         self.ws = None
         self.ws_pending = []
 
-    def peer_connect(self, dstaddr, dstport, *, net, timeout_factor):
-        self.peer_connect_helper(dstaddr, dstport, net, timeout_factor)
+    def peer_connect(
+        self, dstaddr, dstport, *, net, timeout_factor, genesis_hash=None
+    ):
+        self.peer_connect_helper(
+            dstaddr, dstport, net, timeout_factor, genesis_hash=genesis_hash
+        )
 
         loop = NetworkThread.network_event_loop
         logger.debug(f"Connecting to Bitcoin ABC Node: {self.dstaddr}:{self.dstport}")
@@ -258,9 +274,17 @@ class P2PConnection(asyncio.Protocol):
         return lambda: loop.call_soon_threadsafe(loop.create_task, coroutine)
 
     def peer_accept_connection(
-        self, connect_id, connect_cb=lambda: None, *, net, timeout_factor
+        self,
+        connect_id,
+        connect_cb=lambda: None,
+        *,
+        net,
+        timeout_factor,
+        genesis_hash=None,
     ):
-        self.peer_connect_helper("0", 0, net, timeout_factor)
+        self.peer_connect_helper(
+            "0", 0, net, timeout_factor, genesis_hash=genesis_hash
+        )
 
         logger.debug(f"Listening for Bitcoin ABC Node with id: {connect_id}")
         return lambda: NetworkThread.listen(self, connect_cb, idx=connect_id)
@@ -510,6 +534,7 @@ class P2PInterface(P2PConnection):
         vt.addrTo.port = self.dstport
         vt.addrFrom.ip = "0.0.0.0"
         vt.addrFrom.port = 0
+        vt.genesis_hash = self.genesis_hash
 
         # Will be sent in connection_made callback
         self.on_connection_send_msg = vt
