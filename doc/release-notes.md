@@ -1,4 +1,9 @@
-# Lotus 20.0.0-preview.8: before you upgrade
+# Lotus 20.0.0-preview.9: before you upgrade
+
+`preview.8` was tagged but never released: its release qualification caught
+a coherency-check bug in vendored `libmdbx` under concurrent readers on
+layered filesystems. This preview carries everything that was in it, plus
+that fix and the Snowstorm read-input update below.
 
 - Every node must upgrade, and the public testnet resets. Raising the
   BIP340 signature price from 210 to 320 cost units increases the consensus
@@ -45,6 +50,9 @@
 - Snowstorm read inputs: a transaction reading a coin is accepted while a
   frozen batch spends that coin, so an oracle coin can be read until the
   block that replaces it.
+- Vendored `libmdbx` coherency check: fixed reversed `ptr_dist` arguments
+  in `coherency_check()` so concurrent readers verify root-page transaction
+  ids and retry cleanly on layered filesystems.
 - Mainnet symbolic genesis transactions are restored to Satoshi's 2009
   genesis key (symbolic only, adding nothing to the UTXO set or supply;
   mainnet's genesis nonce and id are still not set, so mainnet cannot be
