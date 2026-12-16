@@ -66,7 +66,7 @@ namespace {
 
     // Genesis allocation for C_account, byte for byte the P03 registry
     // (docs/lotus/tools/opcodes.json, sha256 recorded in
-    // vm_test/opcode_coverage.json): 243 assigned bytes, 13 OP_SUCCESS_N.
+    // vm_test/opcode_coverage.json): 247 assigned bytes, 9 OP_SUCCESS_N.
     // This is a pre-genesis reallocation (67/68 retired, new bytes added);
     // after genesis, only unassigned bytes may become assigned (soft fork).
     // 0x6c (EMITLOG) counts as assigned but the scan rejects it on-chain, and
@@ -77,7 +77,7 @@ namespace {
                op == 0x83 || op == 0x85 || op == 0x86 ||
                (op >= 0x88 && op <= 0x97) ||
                (op >= 0x98 && op <= 0xdf) || (op >= 0xe0 && op <= 0xef) ||
-               (op >= 0xf0 && op <= 0xfc) || op == 0xff;
+               op >= 0xf0;
     }
     constexpr uint8_t OP_EMITLOG = 0x6c;
     // Current enforcement allocation. A future activated view may add bytes.
@@ -692,6 +692,10 @@ namespace {
     // CHECKMULTISIG (c4): the most public keys one instruction names. The
     // bitfield is then at most 8 bytes.
     constexpr size_t VM_CHECKMULTISIG_MAX_KEYS = 64;
+    // CHECKDATAMULTISIG (fd) and CHECKDATAMULTISIGVERIFY (fe): CHECKMULTISIG's
+    // key selection over one CHECKDATASIG profile, with its count limits.
+    constexpr uint8_t VM_CHECKDATAMULTISIG = 0xfd,
+                      VM_CHECKDATAMULTISIGVERIFY = 0xfe;
     // BLS_G1_MSM (f7) and BLS_PAIRING_CHECK (f8): the most terms and pairs
     // one instruction takes.
     constexpr size_t VM_BLS_MSM_MAX_TERMS = 64;
@@ -980,6 +984,15 @@ namespace {
     size_t DataSignatureBytes(uint8_t algorithm) {
         return algorithm >= 4 ? MlDsaSignatureBytes(MlDsaProfile(algorithm))
                               : 64;
+    }
+    // The size of a profile's public key: 32 (x-only), 33 (SEC1 compressed
+    // P-256), 32 (Ed25519), 33 (SEC1 compressed secp256k1), 1,312 and 1,952
+    // (ML-DSA-44 and -65). CHECKDATAMULTISIG checks only this size for a key
+    // the bitfield does not select.
+    size_t DataKeyBytes(uint8_t algorithm) {
+        constexpr std::array<size_t, 4> classical{32, 33, 32, 33};
+        return algorithm >= 4 ? MlDsaPublicKeyBytes(MlDsaProfile(algorithm))
+                              : classical[algorithm];
     }
 
     // Profile 1: SEC1-compressed P-256 key. Whether it is a point is decided
@@ -3149,6 +3162,79 @@ namespace {
                             throw VmFailure("CHECKMULTISIGVERIFY false");
                         break;
                     }
+                    case 0xfd:   // CHECKDATAMULTISIG
+                    case 0xfe: { // CHECKDATAMULTISIGVERIFY
+                        // bitfield sig_1..sig_m message key_1..key_n N(m)
+                        // N(n) N(algorithm): CHECKMULTISIG's operands with
+                        // the message between signatures and keys, as
+                        // CHECKDATASIG places it, and its algorithm on top.
+                        // The bitfield selects keys as for CHECKMULTISIG; a
+                        // key it does not select is only checked for the
+                        // profile's key size. Each selected pair goes
+                        // through CHECKDATASIG's own checks: a malformed
+                        // selected key is a script error, a signature that
+                        // does not verify (of any size) is false.
+                        const Int algorithm = Numeric(Pop());
+                        const Int n = Numeric(Pop());
+                        const Int m = Numeric(Pop());
+                        if (algorithm < 0 || algorithm > 5)
+                            throw VmFailure("CHECKDATAMULTISIG algorithm");
+                        if (n < 1 || n > Int(VM_CHECKMULTISIG_MAX_KEYS) ||
+                            m < 1 || m > n)
+                            throw VmFailure("CHECKDATAMULTISIG counts");
+                        step_selector = DataMultisigSelector(algorithm, m);
+                        Require(size_t(n) + size_t(m) + 2);
+                        std::vector<VmBytes> keys(static_cast<size_t>(n));
+                        for (size_t k = keys.size(); k-- > 0;) keys[k] = Pop();
+                        const VmBytes message = Pop();
+                        std::vector<VmBytes> signatures(static_cast<size_t>(m));
+                        for (size_t k = signatures.size(); k-- > 0;)
+                            signatures[k] = Pop();
+                        const VmBytes bitfield = Pop();
+                        if (message.size() != 32)
+                            throw VmFailure("CHECKDATAMULTISIG message width");
+                        const size_t key_bytes =
+                            DataKeyBytes(uint8_t(algorithm));
+                        for (const auto &key : keys)
+                            if (key.size() != key_bytes)
+                                throw VmFailure("CHECKDATAMULTISIG key width");
+                        if (bitfield.size() != (keys.size() + 7) / 8)
+                            throw VmFailure(
+                                "CHECKDATAMULTISIG bitfield width");
+                        size_t selected = 0;
+                        for (size_t bit = 0; bit < 8 * bitfield.size(); ++bit) {
+                            if (!((bitfield[bit / 8] >> (bit % 8)) & 1))
+                                continue;
+                            if (bit >= keys.size())
+                                throw VmFailure(
+                                    "CHECKDATAMULTISIG bitfield range");
+                            ++selected;
+                        }
+                        if (selected != signatures.size())
+                            throw VmFailure("CHECKDATAMULTISIG bitfield count");
+                        // Every selected pair is checked, so a malformed
+                        // selected key is a script error even after a
+                        // signature that does not verify. Only the VERIFY
+                        // form defers, as CHECKDATASIGVERIFY does: BIP340
+                        // and Ed25519 to the batch, the ECDSA profiles to
+                        // the deferred checks, ML-DSA never.
+                        const bool deferrable =
+                            op == VM_CHECKDATAMULTISIGVERIFY;
+                        bool result = true;
+                        size_t next = 0;
+                        for (size_t k = 0; k < keys.size(); ++k) {
+                            if (!((bitfield[k / 8] >> (k % 8)) & 1)) continue;
+                            if (!CheckDataSignature(uint8_t(algorithm), keys[k],
+                                                    message, signatures[next++],
+                                                    deferrable))
+                                result = false;
+                        }
+                        if (op == VM_CHECKDATAMULTISIG)
+                            Push(Number(result ? 1 : 0));
+                        else if (!result)
+                            throw VmFailure("CHECKDATAMULTISIGVERIFY false");
+                        break;
+                    }
                     case 0xc3: { // STATEHASH: item_1..item_k N(k) -> Hash32
                         const Int k = Numeric(Pop());
                         if (k < 0 || k > Int(VM_STATEHASH_MAX_ITEMS))
@@ -4362,6 +4448,10 @@ VmCostProfile ApprovedVmCostProfile(VmCostUnits max_invocation_cost) {
     // selector; these entries only mark the opcodes as priced.
     c.opcode[0xbd] = {uint64_t(APPROVED_SIG_ED25519), 0, 0};
     c.opcode[0xc6] = {uint64_t(APPROVED_SIG_ED25519_VERIFY), 0, 0};
+    // CHECKDATAMULTISIG and CHECKDATAMULTISIGVERIFY: CHECKDATASIG's price
+    // for their algorithm, once per signature (ApprovedCheckDataSigCost).
+    c.opcode[0xfd] = {uint64_t(APPROVED_SIG_ED25519), 0, 0};
+    c.opcode[0xfe] = {uint64_t(APPROVED_SIG_ED25519_VERIFY), 0, 0};
     c.opcode[0xc0] = {uint64_t(APPROVED_MERKLE_BASE), 0, 0};
     c.opcode[0xc1] = {uint64_t(APPROVED_MERKLE_BASE), 0, 0};
     c.opcode[0xc7] = {515, 0, 0};  // SMT_ROOT (3 + 2 * 256)
