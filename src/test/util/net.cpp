@@ -48,7 +48,9 @@ void ConnmanTestMsg::Handshake(CNode &node, bool successfully_connected,
                      //
                      relay_txs,
                      // dummy extra entropy
-                     uint64_t{1}),
+                     uint64_t{1},
+                     // chain genesis block hash
+                     config->GetChainParams().GenesisBlock().GetHash()),
     };
 
     (void)connman.ReceiveMsgFrom(node, msg_version);
