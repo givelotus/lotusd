@@ -179,7 +179,7 @@ CMutableTransaction::CMutableTransaction()
     : nVersion{CTransaction::CURRENT_VERSION}, nLockTime{0}, nV2Lock{0} {}
 CMutableTransaction::CMutableTransaction(const CTransaction &tx)
     : vin(tx.vin.begin(), tx.vin.end()), vout(tx.vout.begin(), tx.vout.end()),
-      nVersion{tx.nVersion}, nLockTime{tx.nLockTime}, nV2Lock{tx.nV2Lock} {}
+      vread(tx.vread.begin(), tx.vread.end()), nVersion{tx.nVersion}, nLockTime{tx.nLockTime}, nV2Lock{tx.nV2Lock} {}
 
 namespace {
 /**
@@ -206,6 +206,13 @@ lotus::v2::Transaction ToV2TransactionImpl(const TxType &tx) {
                                    ? V0LeafV2Output(out.nValue, out.scriptPubKey)
                                    : out.ToV2Output());
     }
+    v2tx.reads.reserve(tx.vread.size());
+    for (const auto &read : tx.vread) {
+        lotus::v2::ReadInput r;
+        std::memcpy(r.prev_txid.data(), read.GetTxId().begin(), 32);
+        r.prev_index = read.GetN();
+        v2tx.reads.push_back(r);
+    }
     return v2tx;
 }
 } // namespace
@@ -227,6 +234,12 @@ CMutableTransaction::FromV2Transaction(const lotus::v2::Transaction &tx) {
     mtx.vout.reserve(tx.outputs.size());
     for (const auto &out : tx.outputs) {
         mtx.vout.push_back(CTxOut::FromV2Output(out));
+    }
+    mtx.vread.reserve(tx.reads.size());
+    for (const auto &read : tx.reads) {
+        uint256 prev_hash;
+        std::memcpy(prev_hash.begin(), read.prev_txid.data(), 32);
+        mtx.vread.emplace_back(TxId(prev_hash), read.prev_index);
     }
     return mtx;
 }
@@ -344,7 +357,7 @@ TxHash CMutableTransaction::GetHash() const {
 }
 
 void CTransaction::InitHashes() {
-    if (nVersion == 7 && !vin.empty() && vin.size() <= 16 &&
+    if (nVersion == 7 && vread.empty() && !vin.empty() && vin.size() <= 16 &&
         !vout.empty() && vout.size() <= 16 && (nV2Lock & 0xffU) <= 2 &&
         ((nV2Lock & 0xffU) != 0 || nV2Lock == 0)) {
         bool fast_ok = true;
@@ -502,6 +515,7 @@ TransactionWire SerializeWire(const CMutableTransaction &tx,
     wire.bytes = buf;
     wire.n_inputs = tx.vin.size();
     wire.n_outputs = tx.vout.size();
+    wire.n_reads = tx.vread.size();
     wire.source = &tx;
     for (const CTxIn &in : tx.vin) {
         if (IsLongScript(in.scriptSig.size())) {
@@ -531,22 +545,29 @@ constexpr uint8_t NULL_TRANSACTION_WIRE[] = {1, 0, 0, 0, 0, 0, 0, 0, 0, 0};
  */
 struct StorageOffsets {
     size_t vout;
+    size_t vread;
     size_t scripts;
     size_t wire;
     size_t total;
 };
 StorageOffsets Offsets(size_t n_inputs, size_t n_outputs,
-                       size_t long_script_bytes, size_t wire_bytes) {
+                       size_t long_script_bytes, size_t wire_bytes,
+                       size_t n_reads = 0) {
     StorageOffsets offsets;
     offsets.vout = (n_inputs * sizeof(CTxIn) + alignof(CTxOut) - 1) &
                    ~(alignof(CTxOut) - 1);
-    offsets.scripts = offsets.vout + n_outputs * sizeof(CTxOut);
+    offsets.vread = offsets.vout + n_outputs * sizeof(CTxOut);
+    offsets.vread = (offsets.vread + alignof(COutPoint) - 1) &
+                    ~(alignof(COutPoint) - 1);
+    offsets.scripts = offsets.vread + n_reads * sizeof(COutPoint);
     offsets.wire = offsets.scripts + long_script_bytes;
     offsets.total = offsets.wire + wire_bytes;
     return offsets;
 }
 static_assert(alignof(CTxIn) <= alignof(std::max_align_t) &&
-              alignof(CTxOut) <= alignof(std::max_align_t));
+              alignof(CTxOut) <= alignof(std::max_align_t) &&
+              alignof(COutPoint) <= alignof(std::max_align_t));
+static_assert(std::is_trivially_destructible_v<COutPoint>);
 
 
 /**
@@ -615,6 +636,7 @@ TransactionWire ScanTransactionWire(Span<const uint8_t> bytes,
     TransactionWire wire{bytes.first(bytes.size() - reader.size()),
                          static_cast<uint32_t>(decoded.vin.size()),
                          static_cast<uint32_t>(decoded.vout.size())};
+    wire.n_reads = static_cast<uint32_t>(decoded.vread.size());
     wire.movable_source = retained;
     for (const auto &in : decoded.vin)
         if (IsLongScript(in.scriptSig.size())) wire.long_script_bytes += in.scriptSig.size();
@@ -625,13 +647,13 @@ TransactionWire ScanTransactionWire(Span<const uint8_t> bytes,
 
 size_t CTransaction::StorageSize(const TransactionWire &wire) {
     return Offsets(wire.n_inputs, wire.n_outputs, wire.long_script_bytes,
-                   wire.bytes.size())
+                   wire.bytes.size(), wire.n_reads)
         .total;
 }
 
 size_t CTransaction::GetStorageSize() const {
     return Offsets(vin.size(), vout.size(), m_long_script_bytes,
-                   m_wire_data ? m_serialize_size : 0)
+                   m_wire_data ? m_serialize_size : 0, vread.size())
         .total;
 }
 
@@ -639,7 +661,7 @@ CTransaction::Layout CTransaction::Place(const TransactionWire &wire,
                                          void *storage, bool owned) {
     const StorageOffsets offsets =
         Offsets(wire.n_inputs, wire.n_outputs, wire.long_script_bytes,
-                wire.bytes.size());
+                wire.bytes.size(), wire.n_reads);
     auto *base = static_cast<std::byte *>(storage);
     auto *scripts = reinterpret_cast<uint8_t *>(base + offsets.scripts);
     size_t scripts_used = 0;
@@ -654,7 +676,9 @@ CTransaction::Layout CTransaction::Place(const TransactionWire &wire,
         decoded = &parsed;
         movable = &parsed;
     }
-    if (decoded->vin.size() != wire.n_inputs || decoded->vout.size() != wire.n_outputs)
+    if (decoded->vin.size() != wire.n_inputs ||
+        decoded->vout.size() != wire.n_outputs ||
+        decoded->vread.size() != wire.n_reads)
         throw std::ios_base::failure("native transaction storage framing mismatch");
     Layout layout;
     layout.nVersion = decoded->nVersion;
@@ -706,6 +730,15 @@ CTransaction::Layout CTransaction::Place(const TransactionWire &wire,
     layout.vout = {
         std::launder(reinterpret_cast<const CTxOut *>(base + offsets.vout)),
         wire.n_outputs};
+    {
+        auto *reads = reinterpret_cast<COutPoint *>(base + offsets.vread);
+        for (uint32_t i = 0; i < wire.n_reads; ++i) {
+            ::new (static_cast<void *>(reads + i)) COutPoint(decoded->vread[i]);
+        }
+        layout.vread = {std::launder(reinterpret_cast<const COutPoint *>(
+                            base + offsets.vread)),
+                        wire.n_reads};
+    }
     assert(scripts_used == wire.long_script_bytes);
     uint8_t *wire_dst = reinterpret_cast<uint8_t *>(base + offsets.wire);
     if (!wire.bytes.empty()) {
@@ -730,7 +763,8 @@ CTransaction::Layout CTransaction::OwnedLayout(const TransactionWire &wire) {
 }
 
 CTransaction::CTransaction(const Layout &layout)
-    : vin(layout.vin), vout(layout.vout), nVersion(layout.nVersion),
+    : vin(layout.vin), vout(layout.vout), vread(layout.vread),
+      nVersion(layout.nVersion),
       nLockTime(layout.nLockTime), nV2Lock(layout.nV2Lock),
       hash(), m_witness_hash(), m_outputs_hash(),
       m_long_script_bytes(layout.long_script_bytes),
@@ -742,7 +776,8 @@ CTransaction::CTransaction(const Layout &layout)
  * TODO: remove the need for this default constructor entirely.
  */
 CTransaction::CTransaction()
-    : vin(), vout(), nVersion(CTransaction::CURRENT_VERSION), nLockTime(0),
+    : vin(), vout(), vread(), nVersion(CTransaction::CURRENT_VERSION),
+      nLockTime(0),
       nV2Lock(0), hash(), m_witness_hash(), m_outputs_hash(),
       m_long_script_bytes(0), m_wire_data(nullptr), m_owns_storage(false) {
     SizeComputer counter;
