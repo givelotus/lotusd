@@ -151,6 +151,26 @@ def v7_input(prevout, script=b"", arguments=None, sequence=SEQUENCE_FINAL):
     return txin
 
 
+def v7_read(prevout):
+    """A read input (flags 05): names a coin the transaction reads without
+    spending it. Reads go after every other input."""
+    txin = CTxIn(prevout, b"", SEQUENCE_FINAL)
+    txin.nFlags = 5
+    txin.nPathIndex = 0
+    txin.vWitnesses = []
+    return txin
+
+
+def _read_leaf(txin):
+    core = (
+        ser_uint256(txin.prevout.txid)
+        + (txin.prevout.n & 0xFFFFFFFF).to_bytes(4, "little")
+        + (0xFFFFFFFF).to_bytes(4, "little")
+        + b"\x05"
+    )
+    return lotus_v2_tagged_hash("Lotus/inputcore", core)
+
+
 def new_v7_tx(lock=0):
     tx = CTransaction()
     tx.nVersion = 7
@@ -185,10 +205,12 @@ def signing_message(
 ):
     """The V2 signing message of a spend invocation of a version 7 tx.
 
-    coins are the spent coins (LegacyCoin or V2Coin) in input order.
+    coins are the spent coins (LegacyCoin or V2Coin) in input order, one
+    for each input that is not a read.
     """
     assert tx.nVersion == 7 and mode in (0, 1, 2)
-    assert len(coins) == len(tx.vin)
+    reads = [txin for txin in tx.vin if getattr(txin, "nFlags", 1) == 5]
+    assert len(coins) == len(tx.vin) - len(reads)
     txin = tx.vin[input_index]
     coin = coins[input_index]
     script = bytes(txin.vWitnesses[witness_index][0])
@@ -230,6 +252,8 @@ def signing_message(
         preimage += (
             (7).to_bytes(4, "little") + lock.to_bytes(8, "little") + own + outputs
         )
+        if reads:
+            preimage += lotus_v2_indexed_tree_root([_read_leaf(r) for r in reads])
     return lotus_v2_tagged_hash("Lotus/sighash", preimage + selector)
 
 
