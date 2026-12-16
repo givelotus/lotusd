@@ -1834,6 +1834,15 @@ bool MemPoolAccept::PreChecks(ATMPArgs &args, Workspace &ws,
                 }
             }
         }
+        // The prepared path returns before the standardness checks below,
+        // so it applies the reserved-opcode rule itself.
+        if (all_matched && m_pool.m_opts.require_standard &&
+            RevealsReservedOpcode(tx, [&](size_t i) -> const CTxOut & {
+                return prepared_coins[i].GetTxOut();
+            })) {
+            return state.Invalid(TxValidationResult::TX_NOT_STANDARD,
+                                 RESERVED_OPCODE_REJECT_REASON);
+        }
         if (all_matched) {
             ws.m_has_mempool_parents = has_mempool_parents;
             ws.m_base_fees = native.BaseFee();
