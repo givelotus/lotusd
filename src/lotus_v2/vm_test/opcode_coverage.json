@@ -1,6 +1,6 @@
 {
   "schema": "lotus/v2/native-vm-opcode-coverage/v1",
-  "spec_sha256": "bc3a96abb1f7c257a2ee89d16447c2bddc1469fec4e3dcda7c341d32ca01f369",
+  "spec_sha256": "ee9e396729ad4dca3be871af047150e9d6af95fd2bd034562fa622f43af933fc",
   "entries": [
     {
       "byte": "00",
@@ -747,6 +747,12 @@
       "status": "implemented"
     },
     {
+      "byte": "83",
+      "name": "MULMOD",
+      "group": "arithmetic",
+      "status": "implemented"
+    },
+    {
       "byte": "88",
       "name": "CAT",
       "group": "bytes",
@@ -1422,6 +1428,18 @@
       "byte": "f8",
       "name": "BLS_PAIRING_CHECK",
       "group": "cryptography",
+      "status": "implemented"
+    },
+    {
+      "byte": "f9",
+      "name": "MODEXP",
+      "group": "arithmetic",
+      "status": "implemented"
+    },
+    {
+      "byte": "fa",
+      "name": "MODINV",
+      "group": "arithmetic",
       "status": "implemented"
     },
     {
