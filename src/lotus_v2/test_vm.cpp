@@ -6,6 +6,7 @@
 #include "test_script_generator.h"
 
 #include <algorithm>
+#include <cstring>
 #include <iostream>
 #include <set>
 #include <stdexcept>
