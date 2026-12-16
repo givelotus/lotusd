@@ -174,6 +174,8 @@ void DisconnectedBlockTransactions::removeForBlock(
         }
         pool.ClearPrioritisation(tx->GetId());
     }
+    // A reader of a coin the block spends would read a coin that is gone.
+    pool.removeReadersOfSpent(vtx);
 
     pool.updateFeeForBlock();
 
