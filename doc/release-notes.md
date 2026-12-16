@@ -1,3 +1,52 @@
+# Lotus 20.0.0-preview.8: before you upgrade
+
+- Every node must upgrade, and the public testnet resets. Raising the
+  BIP340 signature price from 210 to 320 cost units increases the consensus
+  fee floor on existing transactions and rejects the earlier public testnet
+  chain at block 201 (`bad-txns-fee-below-floor`). Nodes running preview.7
+  or older will also be disconnected during the P2P handshake (protocol
+  version 70018 below).
+- New opcodes active at genesis:
+  - CHECKSHRINCS (`0xfb`) and CHECKSHRINCSVERIFY (`0xfc`), BIP 363 v0.2.0.
+  - CHECKDATAMULTISIG (`0xfd`) and CHECKDATAMULTISIGVERIFY (`0xfe`),
+    supporting all `CHECKDATASIG` signature algorithms.
+  - ML-DSA-87 as `CHECKDATASIG` / `CHECKDATASIGVERIFY` /
+    `CHECKDATAMULTISIG` / `CHECKDATAMULTISIGVERIFY` algorithm `6` (FIPS 204).
+- Verified opcode prices calibrated on dedicated quiet hardware
+  (`c2d-highcpu-32`, AMD EPYC Milan, SMT off; all 415/415 measured rows
+  pass with 0 below the 1.5x requirement):
+  - Signatures (both plain and `VERIFY` forms): BIP340 `320` (was 210),
+    secp256k1 ECDSA `330` (was 210), P-256 `870` (was 720), ML-DSA-44 `730`
+    (was 650), ML-DSA-65 `1,150`, ML-DSA-87 `2,000` (Ed25519 `49,400` /
+    `41,000` and SHRINCS unchanged).
+  - `BLS_PAIRING_CHECK` (`0xf8`): `3,600 + 2,600 * k` (was `3,500 + 2,500 * k`;
+    `BLS_G1_MSM` unchanged at `300 + 1,300 * k`).
+  - `MODEXP` (`0xf9`): quadratic limb factor raised from `6` to `8`.
+  - `POPCOUNT` (`0x97`): optimized with 64-bit SWAR over 8-byte chunks and
+    priced at `{1, 6, 0}` (6 cost units per KiB, replacing `{1, 1, 1}`).
+  - `ROLL` (`0x7e`): linear depth surcharge `depth / 32` under approved
+    pricing in both static analysis and runtime metering (0 for depth < 32).
+  - Static size analysis (`SizePass`): replaced flat stack copies with a
+    linear-time persistent 32-ary `SizeStack` (zero consensus change).
+- P2P `VERSION` handshake genesis check (`PROTOCOL_VERSION` and
+  `MIN_PEER_PROTO_VERSION` bumped to `70018`): every P2P `VERSION` payload
+  now carries the active chain's 32-byte genesis block hash immediately
+  after `extraEntropy`, strictly inside the encrypted P2P `VERSION`
+  payload (zero bytes changed outside TLS). Peers advertising an older
+  protocol version or a missing, truncated, or mismatched genesis hash are
+  disconnected cleanly before `VERACK`.
+- Standalone hash text order restored: standalone 32-byte hash identifiers
+  in text forms (RPC, REST, Chronik URLs and Proto3 JSON, wallet, CLI, and
+  logs) are byte-reversed again; digest-order text from `preview.7` is no
+  longer accepted, while binary wire and on-disk forms stay unchanged (see
+  the detailed note below).
+- Mining pool vardiff tightening allows up to 4x tightening per share on
+  non-regtest bursts.
+- Mainnet symbolic genesis transactions are restored to Satoshi's 2009
+  genesis key (symbolic only, adding nothing to the UTXO set or supply;
+  mainnet's genesis nonce and id are still not set, so mainnet cannot be
+  started yet).
+
 # Lotus 20.0.0-preview.7: before you upgrade
 
 preview.6 was tagged but never released: its release builds stopped on a
