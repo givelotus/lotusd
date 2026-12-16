@@ -38,7 +38,7 @@ class ChronikResyncTest(BitcoinTestFramework):
 
         for i in range(0, 101):
             proto_block = chronik.block(i).ok()
-            assert_equal(proto_block.block_info.hash.hex(), block_hashes[i])
+            assert_equal(proto_block.block_info.hash[::-1].hex(), block_hashes[i])
 
         chronik.block(101).err(404)
 
@@ -87,7 +87,7 @@ class ChronikResyncTest(BitcoinTestFramework):
 
         for i in range(0, 150):
             proto_block = chronik.block(i).ok()
-            assert_equal(proto_block.block_info.hash.hex(), block_hashes[i])
+            assert_equal(proto_block.block_info.hash[::-1].hex(), block_hashes[i])
 
         chronik.block(150).err(404)
 
@@ -116,7 +116,7 @@ class ChronikResyncTest(BitcoinTestFramework):
         assert os.path.isdir(preserved)
         assert_equal(node.getbestblockhash(), GENESIS_BLOCK_HASH)
         assert_equal(
-            chronik.block(0).ok().block_info.hash.hex(), GENESIS_BLOCK_HASH
+            chronik.block(0).ok().block_info.hash[::-1].hex(), GENESIS_BLOCK_HASH
         )
         chronik.block(1).err(404)
 
@@ -125,7 +125,7 @@ class ChronikResyncTest(BitcoinTestFramework):
         new_hashes = self.generatetoaddress(node, 10, ADDRESS_ECREG_UNSPENDABLE)
         for height, block_hash in enumerate(new_hashes, start=1):
             proto_block = chronik.block(height).ok()
-            assert_equal(proto_block.block_info.hash.hex(), block_hash)
+            assert_equal(proto_block.block_info.hash[::-1].hex(), block_hash)
             assert_equal(proto_block.block_info.height, height)
             assert block_hash != block_hashes[height]
         chronik.block(11).err(404)
@@ -142,7 +142,7 @@ class ChronikResyncTest(BitcoinTestFramework):
             sorted(["chronik", os.path.basename(preserved)]),
         )
         assert_equal(
-            chronik.block(10).ok().block_info.hash.hex(), new_hashes[-1]
+            chronik.block(10).ok().block_info.hash[::-1].hex(), new_hashes[-1]
         )
 
         # Reindexing with -chronik wipes the Chronik data and indexes again
