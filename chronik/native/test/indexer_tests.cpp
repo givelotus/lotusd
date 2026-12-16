@@ -27,8 +27,12 @@
 #include <boost/test/unit_test.hpp>
 
 #include <atomic>
+#include <chrono>
+#include <exception>
 #include <filesystem>
 #include <fstream>
+#include <mutex>
+#include <string>
 #include <thread>
 
 using namespace chronik::native;
@@ -781,28 +785,51 @@ BOOST_AUTO_TEST_CASE(avalanche_tx_finalized_and_invalidated) {
 BOOST_AUTO_TEST_CASE(snapshots_consistent_with_writer) {
     Env env("indexer-concurrent", 2);
     auto ix = env.OpenSynced();
+    std::atomic<bool> started{false};
     std::atomic<bool> done{false};
     std::atomic<int> violations{0};
     std::atomic<int> reads{0};
+    std::mutex err_mu;
+    std::string first_error;
+    auto record_error = [&](const std::string &msg) {
+        std::lock_guard<std::mutex> lock(err_mu);
+        if (first_error.empty()) {
+            first_error = msg;
+        }
+        done = true;
+    };
     std::thread reader([&] {
-        int32_t last = -1;
-        while (!done.load()) {
-            auto snap = ix->Impl().Snapshot();
-            auto tip = index::BlockReader(snap.Store(), snap.Txn()).Tip();
-            if (!tip || tip->height < last) {
-                ++violations;
-            }
-            last = tip ? tip->height : -1;
-            // Every mempool tx must be unconfirmed in this view
-            index::TxReader txs(snap.Store(), snap.Txn());
-            for (const auto &[txid, mtx] : snap.Mempool().Txs()) {
-                if (txs.TxNumByTxid(txid)) {
+        started = true;
+        try {
+            int32_t last = -1;
+            while (!done.load()) {
+                auto snap = ix->Impl().Snapshot();
+                auto tip = index::BlockReader(snap.Store(), snap.Txn()).Tip();
+                if (!tip || tip->height < last) {
                     ++violations;
                 }
+                last = tip ? tip->height : -1;
+                // Every mempool tx must be unconfirmed in this view
+                index::TxReader txs(snap.Store(), snap.Txn());
+                for (const auto &[txid, mtx] : snap.Mempool().Txs()) {
+                    if (txs.TxNumByTxid(txid)) {
+                        ++violations;
+                    }
+                }
+                ++reads;
             }
-            ++reads;
+        } catch (const std::exception &e) {
+            record_error(std::string("reader: ") + e.what());
+        } catch (...) {
+            record_error("reader: unknown exception");
         }
     });
+    const auto start_deadline =
+        std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (!started.load() && !done.load() &&
+           std::chrono::steady_clock::now() < start_deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
     for (int i = 0; i < 30; ++i) {
         TxRef tx = SpendCoinbase(env.host, env.host.TipHeight(), 1);
         ix->OnTxAddedToMempool(tx, i);
@@ -810,8 +837,15 @@ BOOST_AUTO_TEST_CASE(snapshots_consistent_with_writer) {
         env.host.Extend(block);
         ix->OnBlockConnected(block);
     }
+    const auto read_deadline =
+        std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (reads.load() == 0 && !done.load() &&
+           std::chrono::steady_clock::now() < read_deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
     done = true;
     reader.join();
+    BOOST_REQUIRE_MESSAGE(first_error.empty(), first_error);
     BOOST_CHECK_EQUAL(violations.load(), 0);
     BOOST_CHECK_GT(reads.load(), 0);
     BOOST_CHECK_EQUAL(Tip(*ix)->height, 31);
