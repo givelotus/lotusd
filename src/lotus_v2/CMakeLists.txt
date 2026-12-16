@@ -169,6 +169,19 @@ add_custom_target(check-lotus-v2-incremental-utxo
     DEPENDS test_lotus_v2_incremental_utxo
 )
 
+# ML-DSA (FIPS 204), the pinned pq-crystals reference code (vendor/mldsa,
+# README.lotus there). Each parameter set is the same sources compiled with
+# its DILITHIUM_MODE, which puts every symbol in that mode's namespace; the
+# SHAKE code is shared. randombytes() is renamed to the node's hook in
+# mldsa.cpp: verification never calls it. The rest is in mldsa.cmake.
+include("${CMAKE_CURRENT_SOURCE_DIR}/mldsa.cmake")
+lotus_add_mldsa(lotus_mldsa)
+
+add_executable(test_lotus_mldsa test_mldsa.cpp)
+target_link_libraries(test_lotus_mldsa PRIVATE lotus_mldsa univalue)
+add_test(NAME mldsa
+    COMMAND test_lotus_mldsa ${CMAKE_CURRENT_SOURCE_DIR}/mldsa_test)
+
 # Complete development validation boundary, available to the daemon integration.
 # Linking/building this target alone does not enable a chain or network profile.
 find_package(OpenSSL REQUIRED COMPONENTS Crypto)
@@ -188,7 +201,7 @@ target_include_directories(lotus_v2_validation PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}" .. ../leveldb)
 target_link_libraries(lotus_v2_validation PUBLIC
     lotus_v2_sparse_state lotus_v2_incremental_utxo lotus_v2_mdbx Boost::headers secp256k1 leveldb OpenSSL::Crypto crypto
-    lotus_v2_blst)
+    lotus_v2_blst lotus_mldsa)
 
 # Wallet interchange only: no transaction or block consensus changes.
 add_library(lotus_v2_psbt STATIC psbt.cpp psbt_signing.cpp)
