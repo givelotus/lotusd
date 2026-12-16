@@ -14,8 +14,8 @@
 
 namespace admission_test {
 
-static constexpr Amount FEE_PER_INPUT = 8000 * SATOSHI;
-static constexpr Amount FEE_PER_OUTPUT = 1100 * SATOSHI;
+static constexpr Amount FEE_PER_INPUT = 9500 * SATOSHI;
+static constexpr Amount FEE_PER_OUTPUT = 1500 * SATOSHI;
 static constexpr Amount FEE_BASE = 1000 * SATOSHI;
 
 Wallet MakeWallet() {
