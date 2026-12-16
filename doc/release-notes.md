@@ -280,20 +280,25 @@ Lotus:
   the kind `expired_spend` (`flags` 6) with the coin it took; and `TxInput`
   on the transaction routes sets `expired_spend`. A spend by the coin's own
   script is reported as before.
-- Every 32-byte hash is shown and accepted as the hex of its bytes in digest
-  order: the bytes as hashed and as sent on the wire, never reversed. This
-  covers block ids, transaction ids and hashes, token ids, proof and
-  delegation ids, state and Merkle roots, in JSON-RPC results and arguments,
-  REST paths and results, Chronik's URL paths, WebSocket subscriptions and
-  messages, the wallet, `lotus-cli`, `lotus-tx`, log lines and error
-  messages. The form printed before, with the bytes last first, is no longer
-  accepted: it names a different hash, and a lookup with it answers "not
-  found". Chronik's protobuf bytes fields already carried the bytes in digest
-  order and are unchanged. Nothing on the wire or on disk changes.
-- Chain work and proof-of-work targets are numbers and are still written in
-  hex with the most significant digit first: `chainwork`, the `target` of
-  `getblocktemplate`, the pool's `share_target`, `network_target` and
-  `target`, and `-minimumchainwork`.
+- Standalone hash identifiers in text forms are byte-reversed again.
+  `20.0.0-preview.7` shipped digest-order text hex; this release restores the
+  reversed byte order everywhere a standalone hash is written or accepted as
+  text: block ids, transaction ids and hashes, token ids, proof and delegation
+  ids, and state and Merkle roots across JSON-RPC results and arguments, REST
+  paths and results, Chronik URL paths, Proto3 JSON (`Accept: application/json`
+  and `Content-Type: application/json`), WebSocket string subscriptions, the
+  wallet, `lotus-cli`, `lotus-tx`, structured and text log fields, error
+  messages, and `decodepsbt`. The digest-order text form from `preview.7` is
+  no longer accepted: it parses to a different hash, and lookups with it
+  answer "not found". Binary forms are unchanged and keep raw digest bytes:
+  protobuf `bytes` payloads, network messages, on-disk storage, serialized
+  transactions and blocks, raw hex of whole structures (`scriptPubKey.hex`,
+  raw tx/block hex, PSBT maps), keys, signatures, push data, and `xpi1...`
+  addresses.
+- Chain work and proof-of-work targets and limits remain numbers written in
+  hex with the most significant digit first (`chainwork`, `getblocktemplate`
+  `target`, pool `share_target` / `network_target` / `target`, and
+  `-minimumchainwork`), so a block hash and its target read the same way.
 - `getblock`, `getrawtransaction`, `decoderawtransaction` and `gettxout` show
   each version 7 output's own fields in an `output` object: `flags`, `value`
   in atoms as an integer, `has_token` and `token_id`, `is_burn`, `has_state`
