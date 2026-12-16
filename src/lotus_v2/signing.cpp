@@ -192,6 +192,12 @@ bool ComputeIdentitiesValidated(const Transaction &tx,
         core_leaves.push_back(InputCoreLeaf(core));
         full_leaves.push_back(InputFullLeaf(full));
     }
+    for (const auto &read : tx.reads) {
+        core.clear();
+        EncodeReadInput(read, core);
+        core_leaves.push_back(InputCoreLeaf(core));
+        full_leaves.push_back(InputFullLeaf(core));
+    }
     IdentityDigests computed;
     computed.inputs_root = IndexedTreeRoot(core_leaves);
     computed.full_inputs_root = IndexedTreeRoot(full_leaves);
@@ -207,8 +213,9 @@ bool ComputeIdentitiesValidated(const Transaction &tx,
     header[0] = 7;
     for (size_t i = 0; i < 8; ++i)
         header[4 + i] = uint8_t(tx.lock >> (8 * i));
-    header[12] = uint8_t(tx.inputs.size());
-    header[13] = uint8_t(tx.inputs.size() >> 8);
+    const size_t wire_inputs = tx.inputs.size() + tx.reads.size();
+    header[12] = uint8_t(wire_inputs);
+    header[13] = uint8_t(wire_inputs >> 8);
     header[14] = uint8_t(tx.outputs.size());
     header[15] = uint8_t(tx.outputs.size() >> 8);
     computed.txid = TransactionId(chain_id, header, computed.inputs_root,
@@ -269,6 +276,18 @@ bool ComputeCoinsRoot(const Transaction &tx, const ResolvedCoins &resolved,
     return true;
 }
 
+Hash ComputeReadsRoot(const Transaction &tx) {
+    std::vector<Hash> leaves;
+    leaves.reserve(tx.reads.size());
+    std::vector<uint8_t> wire;
+    for (const auto &read : tx.reads) {
+        wire.clear();
+        EncodeReadInput(read, wire);
+        leaves.push_back(InputCoreLeaf(wire));
+    }
+    return IndexedTreeRoot(leaves);
+}
+
 bool ComputeOwnInputHash(const Transaction &tx, const TxProfile &profile,
                          const ResolvedCoins &resolved, size_t input_index,
                          Hash &result, std::string &error) {
@@ -305,6 +324,7 @@ SigningPreparationStatus PrepareSigningContextChecked(
         prepared.output_leaves_ = ids->output_leaves;
         prepared.own_input_hashes_.resize(tx.inputs.size());
         prepared.invocations_.resize(tx.inputs.size());
+        if (!tx.reads.empty()) prepared.reads_root_ = ComputeReadsRoot(tx);
 
         static const Hash kOpTrueBranchLeaf = []() {
             const std::array<uint8_t, 1> s{0x4e};
@@ -535,9 +555,14 @@ bool SigningMessage(const PreparedSigningContext &prepared, size_t input_index,
         error = "partial mode unavailable";
         return false;
     }
-    const size_t expected_len =
-        invocation.kind == 3 ? 178 : mode == 0 ? 138 : 150;
-    std::array<uint8_t, 178> preimage{};
+    // Modes 01 and 02 commit to the read inputs when there are any, so that
+    // nobody can add, remove or swap a read after a partial signature.
+    const bool commit_reads = mode != 0 && prepared.reads_root_.has_value();
+    const size_t expected_len = invocation.kind == 3 ? 178
+                                : mode == 0          ? 138
+                                : commit_reads       ? 182
+                                                     : 150;
+    std::array<uint8_t, 182> preimage{};
     uint8_t *dst = preimage.data();
     std::memcpy(dst, prepared.chain_id_.data(), 32);
     dst += 32;
@@ -568,6 +593,10 @@ bool SigningMessage(const PreparedSigningContext &prepared, size_t input_index,
             ? prepared.outputs_root_ : prepared.output_leaves_[input_index];
         std::memcpy(dst, output_commitment.data(), 32);
         dst += 32;
+        if (commit_reads) {
+            std::memcpy(dst, prepared.reads_root_->data(), 32);
+            dst += 32;
+        }
     }
     if (invocation.kind == 3) {
         if (invocation.selector.size() != 81) {
