@@ -1,6 +1,6 @@
 {
   "schema": "lotus/v2/native-vm-opcode-coverage/v1",
-  "spec_sha256": "4973e6f3902c2f941e732967d80b6ce051471197074df2faf3282a7251881d13",
+  "spec_sha256": "41488f21895f61eec82fc0cc90d17a22e6a4a8f779edd88a904c8a3ab39639cf",
   "entries": [
     {
       "byte": "00",
@@ -1008,6 +1008,18 @@
       "byte": "b4",
       "name": "SQRT",
       "group": "arithmetic",
+      "status": "implemented"
+    },
+    {
+      "byte": "b5",
+      "name": "WOTS_PK",
+      "group": "cryptography",
+      "status": "implemented"
+    },
+    {
+      "byte": "b6",
+      "name": "TWEAK_MERKLE",
+      "group": "cryptography",
       "status": "implemented"
     },
     {
