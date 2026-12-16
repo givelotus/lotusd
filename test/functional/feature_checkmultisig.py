@@ -51,7 +51,7 @@ ATOMS = 10**6
 COIN_ATOMS = 1000 * ATOMS
 COINS = 12
 CHECKMULTISIG = b"\xc4"
-SIG_PRICE = 210
+SIG_PRICE = 320
 REJECT = "mandatory-script-verify-flag-failed (Witness program failed)"
 
 SECRETS = [bytes(31) + bytes([i]) for i in (1, 2, 3)]
@@ -201,7 +201,7 @@ class CheckMultisigTest(BitcoinTestFramework):
         # three keys and not for the most an instruction may check.
         spent = self.spend(0, [0, 2], fee=1)
         script_charge = len(MULTISIG) + 2 * 5 + 2 * SIG_PRICE
-        assert_equal(script_charge, 532)
+        assert_equal(script_charge, 752)
         assert_equal(cost, 2 * len(spent.serialize()) + script_charge)
 
         self.log.info("Wrong pair, wrong order and malformed bitfields are refused")
