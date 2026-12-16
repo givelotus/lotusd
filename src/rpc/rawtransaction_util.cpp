@@ -386,6 +386,20 @@ std::vector<RPCResult> DecodeTxDoc(const std::string &txid_field_doc,
               }},
          }},
         {RPCResult::Type::ARR,
+         "reads",
+         /*optional=*/true,
+         "Read inputs: coins the transaction reads without spending (only "
+         "if it has any)",
+         {
+             {RPCResult::Type::OBJ,
+              "",
+              "",
+              {
+                  {RPCResult::Type::STR_HEX, "txid", "The coin's transaction id"},
+                  {RPCResult::Type::NUM, "vout", "The coin's output number"},
+              }},
+         }},
+        {RPCResult::Type::ARR,
          "vout",
          "",
          {

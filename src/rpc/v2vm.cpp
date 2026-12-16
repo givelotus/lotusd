@@ -25,6 +25,8 @@
 #include <rpc/util.h>
 #include <txmempool.h>
 #include <util/strencodings.h>
+#include <consensus/tx_verify.h>
+#include <consensus/validation.h>
 #include <validation.h>
 
 #include <univalue.h>
@@ -92,7 +94,7 @@ CMutableTransaction DecodeV7(const std::string &hex) {
 }
 
 // The coin spent by each input, from the chain tip and mempool; mints have
-// none.
+// none. Then the coin of each read input.
 lotus::v2::ResolvedCoins ResolveCoins(const NodeContext &node,
                                       const CMutableTransaction &mtx) {
     const CTxMemPool &mempool = EnsureMemPool(node);
@@ -113,6 +115,18 @@ lotus::v2::ResolvedCoins ResolveCoins(const NodeContext &node,
                                          i));
         }
         resolved.emplace_back(coin->GetTxOut().ToV2Output());
+    }
+    // Then the read coins, as the next block would read them: confirmed
+    // coins only.
+    for (size_t r = 0; r < mtx.vread.size(); ++r) {
+        const Coin &coin = tip.AccessCoin(mtx.vread[r]);
+        TxValidationState state;
+        if (!Consensus::CheckReadCoin(mtx.vread[r], coin,
+                                      chainman.ActiveHeight() + 1, state)) {
+            throw JSONRPCError(RPC_VERIFY_ERROR,
+                               strprintf("Read %u: %s", r, state.ToString()));
+        }
+        resolved.emplace_back(coin.GetTxOut().ToV2Output());
     }
     return resolved;
 }

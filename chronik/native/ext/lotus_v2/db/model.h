@@ -214,9 +214,11 @@ struct StoredInputMeta;
 /**
  * Input selectors (InputFact::flags): 1 spend, 2 coinbase, 3 mint; 4 and 5
  * the spend and the coinbase of a legacy transaction; 6 an expired spend, an
- * input that took a coin after its expiry height without its script.
+ * input that took a coin after its expiry height without its script; 7 a
+ * read input, which names a coin without consuming it.
  */
 inline constexpr uint8_t INPUT_EXPIRED_SPEND = 6;
+inline constexpr uint8_t INPUT_READ = 7;
 /** Whether an input with this selector consumes a coin. */
 constexpr bool SpendsCoin(uint8_t flags) {
     return flags == 1 || flags == 4 || flags == INPUT_EXPIRED_SPEND;

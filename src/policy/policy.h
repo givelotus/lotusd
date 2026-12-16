@@ -33,6 +33,12 @@ static constexpr Amount DEFAULT_BLOCK_MIN_TX_FEE_PER_KB(1000 * SATOSHI);
  * The maximum size for transactions we're willing to relay/mine.
  */
 static constexpr unsigned int MAX_STANDARD_TX_SIZE{100000};
+/**
+ * The most waiting transactions that may read one coin. A block that spends
+ * the coin evicts them all, unpaid, so this bounds the work and the free
+ * relay that one spend can cause.
+ */
+static constexpr size_t MAX_MEMPOOL_READERS_PER_COIN{1000};
 
 /**
  * Biggest 'standard' txin is a 15-of-15 P2SH multisig with compressed
