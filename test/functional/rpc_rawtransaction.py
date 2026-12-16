@@ -71,7 +71,7 @@ class RawTransactionsTest(BitcoinTestFramework):
             -5,
             "The genesis block coinbase is not considered an ordinary transaction",
             self.nodes[0].getrawtransaction,
-            block["merkleroot"],
+            block["tx"][0],
         )
 
         self.log.info(
