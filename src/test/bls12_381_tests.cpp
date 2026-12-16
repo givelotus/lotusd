@@ -9,8 +9,10 @@
 // repository.
 
 #include <lotus_v2/bls12_381.h>
+#include <lotus_v2/vm.h>
 
 #include <test/data/bls12_381_vectors.json.h>
+#include <test/data/bls_opcode_vectors.json.h>
 #include <util/strencodings.h>
 
 #include <univalue.h>
@@ -122,6 +124,51 @@ BOOST_AUTO_TEST_CASE(scalar_edges) {
     BOOST_CHECK(!bls::IsValidScalar(s));
     s.assign(33, 0);
     BOOST_CHECK(!bls::IsValidScalar(s));
+}
+
+// The opcodes in scripts, against the shared script vectors (the reference's
+// gen_bls_opcode_vectors.py): the Groth16 and KZG checks of the compiler's
+// gallery, negation by XOR, counts that are not constants, and failures. The
+// static charge must be the reference's to the unit.
+BOOST_AUTO_TEST_CASE(opcode_vectors) {
+    namespace v2 = lotus::v2;
+    UniValue doc;
+    BOOST_REQUIRE(doc.read(json_tests::bls_opcode_vectors) && doc.isObject());
+    const v2::VmProfile profile{8192, 64, 8192, 1000, 1000, 1 << 20, 64,
+                                1'000'000};
+    const v2::VmCostProfile approved = v2::ApprovedVmCostProfile(1'000'000);
+    auto args_of = [](const UniValue &row) {
+        std::vector<v2::VmBytes> args;
+        for (const UniValue &a : row["args_hex"].getValues()) {
+            const auto bytes = ParseHex(a.get_str());
+            args.emplace_back(bytes.begin(), bytes.end());
+        }
+        return args;
+    };
+    const v2::VmBytes one = [] {
+        v2::VmBytes b(16, 0);
+        b[0] = 1;
+        return b;
+    }();
+    for (const UniValue &row : doc["valid"].getValues()) {
+        BOOST_TEST_CONTEXT(row["name"].get_str()) {
+            const auto script = ParseHex(row["script_hex"].get_str());
+            const auto r = v2::EvaluateVmCharged(script, args_of(row), profile,
+                                                 approved, 1, 1);
+            BOOST_CHECK(r.invocation.status == v2::VmStatus::Success);
+            BOOST_CHECK(r.invocation.final_stack == std::vector<v2::VmBytes>{one});
+            BOOST_CHECK(r.accounting_cost ==
+                        v2::VmCostUnits(row["static_cost"].getInt<int64_t>()));
+        }
+    }
+    for (const UniValue &row : doc["errors"].getValues()) {
+        BOOST_TEST_CONTEXT(row["name"].get_str()) {
+            const auto script = ParseHex(row["script_hex"].get_str());
+            const auto r = v2::EvaluateVmCharged(script, args_of(row), profile,
+                                                 approved, 1, 1);
+            BOOST_CHECK(r.invocation.status == v2::VmStatus::Invalid);
+        }
+    }
 }
 
 BOOST_AUTO_TEST_SUITE_END()
