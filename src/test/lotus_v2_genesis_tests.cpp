@@ -361,10 +361,10 @@ BOOST_AUTO_TEST_CASE(chain_parameters_keep_their_bytes) {
     const auto snapshot_299 = regtest->AssumeutxoForHeight(299).value();
     BOOST_CHECK_EQUAL(
         raw(snapshot_299.hash_serialized),
-        "dbd4c8038085bec01d6f892161a32a8dec8dbc7a0c0db75e265af1bd52111eec");
+        "8cf7976c94608b950b3fff5555ecf9645fd74caebcc100bc6052f7cfcf49fc48");
     BOOST_CHECK_EQUAL(
         raw(snapshot_299.blockhash),
-        "cca3c548ff462d7db7f7a224ff30df62dabdd0fead363823759c96f65aec9d0a");
+        "eac39f0124ee099fca067b41248d910f52504d56347dbca8ffed9e71c2527e08");
 }
 
 // Not a test: finds the nonces of the testnet and regtest genesis blocks.
