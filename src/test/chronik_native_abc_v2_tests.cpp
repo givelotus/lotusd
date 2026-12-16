@@ -98,6 +98,54 @@ BOOST_FIXTURE_TEST_CASE(test_legacy_facts_preserve_wire_and_coin_kind,
     }
 }
 
+BOOST_FIXTURE_TEST_CASE(test_mainnet_genesis_v2_conversion_no_prevout,
+                        BasicTestingSetup) {
+    const auto params = CreateChainParams(ArgsManager{}, ChainType::MAIN);
+    const ScopedV2ChainId scoped_chain_id(params->V2ChainId());
+    const CBlock &genesis = params->GenesisBlock();
+    const BlockHash genesis_hash = genesis.GetHash();
+
+    DataStream stream{};
+    stream << genesis;
+    const auto raw = MakeUCharSpan(stream);
+
+    CBlockIndex bindex(genesis);
+    bindex.phashBlock = &genesis_hash;
+    bindex.pprev = nullptr;
+    bindex.nHeight = 0;
+    bindex.nTx = uint32_t(genesis.vtx.size());
+    {
+        LOCK(::cs_main);
+        bindex.nFile = 0;
+        bindex.nDataPos = 0;
+    }
+
+    const ffi::NativeBlock native =
+        cn::abc::ConvertV2NativeBlock(genesis, bindex, raw);
+    BOOST_REQUIRE_EQUAL(native.transactions.size(), 2U);
+
+    // Tx 0: version 7 coinbase paying 50 coins.
+    const ffi::NativeTx &cb = native.transactions[0];
+    BOOST_CHECK(cb.txid == Bytes(genesis.vtx[0]->GetId()));
+    BOOST_CHECK(cb.inputs.empty());
+    BOOST_REQUIRE_EQUAL(cb.full_inputs.size(), 1U);
+    BOOST_CHECK_EQUAL(cb.full_inputs[0].flags, 2);
+    BOOST_REQUIRE_EQUAL(cb.outputs.size(), 1U);
+
+    // Tx 1: version 1 symbolic spend of Bitcoin's genesis coinbase, treated as
+    // having no prevout (flags = 5, empty spends).
+    const ffi::NativeTx &ret = native.transactions[1];
+    BOOST_CHECK(ret.txid == Bytes(genesis.vtx[1]->GetId()));
+    BOOST_CHECK(ret.inputs.empty());
+    BOOST_REQUIRE_EQUAL(ret.full_inputs.size(), 1U);
+    BOOST_CHECK_EQUAL(ret.full_inputs[0].flags, 5);
+    BOOST_REQUIRE_EQUAL(ret.outputs.size(), 1U);
+    const auto out = cn::lotus_v2::Output::Decode(ret.outputs[0].wire);
+    BOOST_REQUIRE(out);
+    BOOST_CHECK(out->legacy_script.has_value());
+    BOOST_CHECK_EQUAL(out->value, uint64_t(50 * COIN / SATOSHI));
+}
+
 BOOST_FIXTURE_TEST_CASE(test_v2_native_block_conversion, TestChain100Setup) {
     ChainstateManager &chainman = *Assert(m_node.chainman);
     const CBlockIndex &tip = Tip(chainman);
