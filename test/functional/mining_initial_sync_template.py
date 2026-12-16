@@ -61,8 +61,11 @@ class MiningInitialSyncTemplateTest(BitcoinTestFramework):
         self.log.info("getrawunsolvedblock does too")
         address = native_identity(2)[0]
         unsolved = node.getrawunsolvedblock(address)
-        # The block's header names the genesis block as its parent.
-        assert_equal(unsolved["blockhex"][:64], node.getbestblockhash())
+        # The block's wire header names the genesis block in digest order; RPC reverses it.
+        assert_equal(
+            bytes.fromhex(unsolved["blockhex"][:64])[::-1].hex(),
+            node.getbestblockhash(),
+        )
 
         self.log.info("The pool gives a job by RPC and over HTTP")
         job = node.getminingjob("rpc")

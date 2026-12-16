@@ -30,7 +30,7 @@ from test_framework.test_framework import BitcoinTestFramework
 
 DEFAULT_ASMAP_FILENAME = "ip_asn.map"  # defined in src/init.cpp
 ASMAP = "../../src/test/data/asmap.raw"  # path to unit test skeleton asmap
-VERSION = "5358a1acf0359bc993c5aed3aa66b990cdf4d760d6dc7bb1f3469f1aa21fc6fe"
+VERSION = "fec61fa21a9f46f3b17bdcd660d7f4cd90b966aad3aec593c99b35f0aca15853"
 
 
 def expected_messages(filename):
