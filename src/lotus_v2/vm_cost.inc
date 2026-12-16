@@ -121,6 +121,33 @@ VmCostUnits ApprovedCheckDataSigCost(const std::optional<Int> &selector,
 }
 constexpr bool IsCheckMultisig(VmOpcode op) { return op == 0xc4 || op == 0xc5; }
 constexpr bool IsCheckDataSig(VmOpcode op) { return op == 0xbd || op == 0xc6; }
+constexpr bool IsCheckShrincs(VmOpcode op) { return op == 0xfb || op == 0xfc; }
+// Part B (soft-fork proposal, inactive at genesis): CHECKSHRINCS (0xfb) and
+// CHECKSHRINCSVERIFY (0xfc) exact static pricing.
+// `operands` is in pop order: mode (0), pubkey (1), ctx (2), msg (3), sig (4).
+VmCostUnits ApprovedCheckShrincsCost(const std::optional<Int> &selector,
+                                     std::span<const size_t> operands) {
+    const size_t ctx_bound = operands.size() > 2 ? operands[2] : VM_HARD_ELEMENT_BYTES;
+    const size_t msg_bound = operands.size() > 3 ? operands[3] : VM_HARD_ELEMENT_BYTES;
+    const size_t sig_bound = operands.size() > 4 ? operands[4] : VM_HARD_ELEMENT_BYTES;
+    const VmCostUnits h_msg_cu =
+        (VmCostUnits(5) * (VmCostUnits(msg_bound) + VmCostUnits(ctx_bound)) +
+         1023) /
+        1024;
+    const std::optional<Int> mode =
+        (selector && *selector >= 0 && *selector <= 2) ? selector
+                                                       : std::nullopt;
+    VmCostUnits v_cu = 0;
+    if ((mode && *mode == 1) ||
+        (mode && *mode == 0 && sig_bound < SHRINCS_SL_SIG_SIZE)) {
+        const size_t depth_bound =
+            std::min<size_t>(255, sig_bound > 532 ? (sig_bound - 532) / 16 : 0);
+        v_cu = 10 + 2 * (254 + VmCostUnits(depth_bound));
+    } else {
+        v_cu = 10 + 2 * VmCostUnits(2792); // 5594 cu stateless worst case
+    }
+    return v_cu + h_msg_cu;
+}
 VmCostUnits OpCost(VmOpcode op, std::span<const size_t> operands,
                    std::span<const size_t> results,
                    const VmCostProfile &profile, bool enforce = true,
@@ -131,6 +158,8 @@ VmCostUnits OpCost(VmOpcode op, std::span<const size_t> operands,
         if (IsCheckDataSig(op))
             return ApprovedCheckDataSigCost(selector, op == 0xc6);
         if (op == 0xb5) return APPROVED_WOTS_PK_BASE;
+        if (IsCheckShrincs(op))
+            return ApprovedCheckShrincsCost(selector, operands);
         if (op == 0xb6 || op == 0xc0 || op == 0xc1) return APPROVED_MERKLE_BASE;
     }
     // CHECKMULTISIG and CHECKMULTISIGVERIFY pay their base once per
@@ -713,6 +742,16 @@ class SizePass {
                 pop();
                 pop();
                 if (op == 0xbd) push(16);
+            } else if (IsCheckShrincs(op)) {
+                // CHECKSHRINCS (0xfb) / CHECKSHRINCSVERIFY (0xfc):
+                // pops mode, pubkey, ctx, msg, sig; 0xfb pushes Boolean (16 B),
+                // 0xfc pushes nothing.
+                pop(); // mode
+                pop(); // pubkey
+                pop(); // ctx
+                pop(); // msg
+                pop(); // sig
+                if (op == 0xfb) push(16);
             } else if (IsCheckMultisig(op)) {
                 const auto counts = MultisigCounts(previous);
                 if (!counts) return {UnknownSizes(), Worst(op)};
@@ -832,9 +871,10 @@ class SizePass {
         }
         VmCostUnits charged = CostAdd(
             OpCost(op, operands, results, schedule, true,
-                   IsCheckDataSig(op) || IsCheckMultisig(op)
+                   IsCheckDataSig(op) || IsCheckMultisig(op) ||
+                           IsCheckShrincs(op)
                        ? PriceSelector(op, previous)
-                                            : std::nullopt),
+                       : std::nullopt),
             ScanCost(op), schedule);
         if (op == 0xb5) {
             const auto lit = LiteralValue(previous);

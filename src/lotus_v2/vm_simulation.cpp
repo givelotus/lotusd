@@ -122,7 +122,8 @@ SimulationResult EvaluateVmSimulated(const SimTransaction &draft,
             DeferredRecords records;
             context.effects = &records;
             const auto vm = detail::EvaluateVmSimulationInvocation(
-                witness.script, witness.arguments, draft.vm, context, hooks);
+                witness.script, witness.arguments, draft.vm, context, hooks,
+                options.fork_flags);
             result.effects.Merge(records);
             per_input[i].Merge(std::move(records));
             invocation.status = vm.status;

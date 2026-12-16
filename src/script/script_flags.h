@@ -104,6 +104,10 @@ enum {
 
     // A utility flag to decide whether we must enforce sigcheck limits.
     SCRIPT_ENFORCE_SIGCHECKS = (1U << 23),
+
+    // Part B soft fork: activate CHECKSHRINCS (0xfb) and CHECKSHRINCSVERIFY
+    // (0xfc) in place of OP_SUCCESS_251 / OP_SUCCESS_252.
+    SCRIPT_VERIFY_SHRINCS = (1U << 24),
 };
 
 #endif // BITCOIN_SCRIPT_SCRIPT_FLAGS_H

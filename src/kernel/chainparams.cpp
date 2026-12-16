@@ -201,6 +201,9 @@ public:
         consensus.BIP65Height = 0;
         consensus.BIP66Height = 0;
         consensus.CSVHeight = 0;
+        // Part B SHRINCS soft fork: UNSET on mainnet (requires >= 6 months'
+        // notice after BIP 363 reaches Complete status).
+        consensus.shrincsActivationHeight = std::nullopt;
         consensus.powLimit = Uint256FromNumericHex(
             "00000000ffffffffffffffffffffffffffffffffffffffffffffffffffffffff");
         // two weeks
@@ -324,6 +327,9 @@ public:
         consensus.BIP65Height = 0;
         consensus.BIP66Height = 0;
         consensus.CSVHeight = 0;
+        // Part B SHRINCS soft fork: UNSET on mainnet (requires >= 6 months'
+        // notice after BIP 363 reaches Complete status).
+        consensus.shrincsActivationHeight = std::nullopt;
         consensus.powLimit = Uint256FromNumericHex(
             "00007fffffffffffffffffffffffffffffffffffffffffffffffffffffffffff");
         // two weeks
@@ -437,6 +443,19 @@ public:
         consensus.BIP65Height = 0;
         consensus.BIP66Height = 0;
         consensus.CSVHeight = 0;
+        // Part B SHRINCS soft fork: active from height 0 on regtest by default
+        // for automated tests; overridable via -shrincsactivationheight (-1
+        // disables activation to test pre-activation behavior).
+        if (opts.regtest_shrincs_activation_height.has_value()) {
+            if (*opts.regtest_shrincs_activation_height >= 0) {
+                consensus.shrincsActivationHeight =
+                    *opts.regtest_shrincs_activation_height;
+            } else {
+                consensus.shrincsActivationHeight = std::nullopt;
+            }
+        } else {
+            consensus.shrincsActivationHeight = 0;
+        }
         consensus.powLimit = Uint256FromNumericHex(
             "7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff");
         // two weeks

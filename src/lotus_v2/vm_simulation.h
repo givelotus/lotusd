@@ -32,6 +32,7 @@ enum class SimSignatures { Verify, AssumeValid };
 
 struct SimOptions {
     SimSignatures signatures = SimSignatures::Verify;
+    uint32_t fork_flags = VM_FORK_NONE;
 };
 
 struct SimTransaction {
@@ -141,7 +142,7 @@ namespace detail {
     VmResult EvaluateVmSimulationInvocation(
         std::span<const uint8_t> script, const std::vector<VmBytes> &arguments,
         const VmProfile &profile, const VmExecutionContext &context,
-        VmSimulationHooks &hooks);
+        VmSimulationHooks &hooks, uint32_t fork_flags = VM_FORK_NONE);
 } // namespace detail
 
 } // namespace lotus::v2

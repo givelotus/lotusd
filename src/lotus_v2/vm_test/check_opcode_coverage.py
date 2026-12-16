@@ -49,7 +49,9 @@ assert cases == {int(e["byte"], 16) for e in entries
                  if e["status"] == "implemented"} | {0x60, 0x65, 0x66, 0x6b,
                                                      0x6d,
                                                      # EMITLOG: simulation only
-                                                     0x6c}
+                                                     0x6c,
+                                                     # Part B soft-fork gated (OP_SUCCESS at genesis)
+                                                     0xfb, 0xfc}
 assert 'throw VmFailure("assigned opcode not implemented",\n                                        true)' in source
 
 if len(sys.argv) >= 3:

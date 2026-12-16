@@ -15,6 +15,7 @@
 #include <chrono>
 #include <cstdint>
 #include <limits>
+#include <optional>
 #include <utility>
 #include <vector>
 
@@ -88,6 +89,14 @@ struct Params {
     int BIP66Height;
     /** Block height at which CSV (BIP68, BIP112 and BIP113) becomes active */
     int CSVHeight;
+
+    /**
+     * Block height at which the Part B SHRINCS opcode soft fork
+     * (CHECKSHRINCS 0xfb / CHECKSHRINCSVERIFY 0xfc) becomes active.
+     * Unset (std::nullopt) on mainnet and testnet until BIP 363 reaches
+     * Complete status and a release gives at least 6 months' notice.
+     */
+    std::optional<int> shrincsActivationHeight;
 
     /** Whether a quarter of each coinbase goes to the staking reward winner. */
     bool enableStakingRewards;

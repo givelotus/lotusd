@@ -34,6 +34,9 @@ void ReadChainArgs(const ArgsManager &args,
     if (const auto window{args.GetIntArg("-regtestblocksizewindow")}) {
         options.regtest_block_size_window = uint32_t(*window);
     }
+    if (const auto height{args.GetIntArg("-shrincsactivationheight")}) {
+        options.regtest_shrincs_activation_height = int(*height);
+    }
 }
 
 std::unique_ptr<const CChainParams> CreateChainParams(const ArgsManager &args,

@@ -4631,7 +4631,8 @@ V2IndexedFeeRate GetV2IndexedFeeRate(const CBlockIndex *tip) {
 }
 
 bool V2BlockScriptCostWithinBudget(const CBlock &block,
-                                   uint64_t max_block_size) {
+                                   uint64_t max_block_size,
+                                   uint32_t script_flags) {
     const uint64_t budget = GetMaxBlockScriptCost(max_block_size);
     uint64_t total = 0;
     for (const CTransactionRef &tx : block.vtx) {
@@ -4642,6 +4643,34 @@ bool V2BlockScriptCostWithinBudget(const CBlock &block,
             return false;
         }
         total += cost;
+    }
+    if ((script_flags & SCRIPT_VERIFY_SHRINCS) != 0) {
+        // Post-activation C_enforce block script-cost budget check. Computed
+        // without touching g_v2_tx_cost_cache so C_account remains permanently
+        // frozen on genesis rules.
+        uint64_t total_enforce = 0;
+        for (const CTransactionRef &tx : block.vtx) {
+            uint64_t cost = 0;
+            if (tx->nVersion != 7) {
+                cost = V2TransactionScriptCost(*tx).value_or(0);
+            } else {
+                lotus::v2::VmCostUnits invocation = 0;
+                std::string error;
+                if (lotus::v2::TransactionEnforcementInvocationCost(
+                        tx->ToV2Transaction(), lotus::v2::DefaultTxProfile,
+                        NodeV2VmProfile(), NodeV2VmCost(),
+                        lotus::v2::VM_FORK_SHRINCS, invocation, error)) {
+                    if (invocation > budget) {
+                        return false;
+                    }
+                    cost = static_cast<uint64_t>(invocation);
+                }
+            }
+            if (cost > budget - total_enforce) {
+                return false;
+            }
+            total_enforce += cost;
+        }
     }
     return true;
 }
@@ -5142,9 +5171,10 @@ bool Chainstate::ActivateVerifiedFastSyncPivot(
 static bool CheckBlockScriptCostAndDust(const CBlock &block,
                                         uint64_t size_limit,
                                         uint64_t dust_limit,
-                                        BlockValidationState &state) {
+                                        BlockValidationState &state,
+                                        uint32_t script_flags = 0) {
     // The charges are read from the transactions.
-    if (!V2BlockScriptCostWithinBudget(block, size_limit)) {
+    if (!V2BlockScriptCostWithinBudget(block, size_limit, script_flags)) {
         return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS,
                              "bad-blk-script-cost",
                              "the block's scripts cost more than a block may "
@@ -5539,7 +5569,8 @@ bool Chainstate::PeelFastSyncBlock(
         BlockValidationState limits_state;
         if (!CheckBlockScriptCostAndDust(
                 block, m_blockman.NextBlockSizeLimit(parent_index).limit,
-                dust_limit, limits_state)) {
+                dust_limit, limits_state,
+                GetNextBlockScriptFlags(parent_index, m_chainman))) {
             err_out = "Invalid peeled block: " + limits_state.ToString();
             return false;
         }
@@ -6400,6 +6431,9 @@ CScriptCheck::CheckInput(lotus::v2::DeferredRecords &records) {
                 return std::make_pair(ScriptError::EVAL_FALSE,
                                       make_debug_str());
             }
+            const uint32_t vm_forks = (nFlags & SCRIPT_VERIFY_SHRINCS) != 0
+                                          ? lotus::v2::VM_FORK_SHRINCS
+                                          : lotus::v2::VM_FORK_NONE;
             for (size_t j = 0; j < path.size(); ++j) {
                 const auto &w = ptxTo->vin[nIn].vWitnesses[j];
                 auto ctx = prepared_vm.Invocation(nIn, j, {}, m_sig_collector);
@@ -6410,7 +6444,8 @@ CScriptCheck::CheckInput(lotus::v2::DeferredRecords &records) {
                         w.script, w.arguments, kDefaultVmProfile,
                         prepared_vm.Cost(),
                         static_cast<uint16_t>(v2tx.inputs.size()),
-                        static_cast<uint16_t>(v2tx.outputs.size()), &ctx);
+                        static_cast<uint16_t>(v2tx.outputs.size()), &ctx,
+                        nullptr, vm_forks);
                 if ((vm_res.invocation.status != lotus::v2::VmStatus::Success &&
                      vm_res.invocation.status !=
                          lotus::v2::VmStatus::AutomaticSuccess) ||
@@ -6452,11 +6487,15 @@ CScriptCheck::CheckInput(lotus::v2::DeferredRecords &records) {
         auto ctx = prepared_vm.Invocation(nIn, 0, delta, m_sig_collector);
         ctx.effects = &records;
         ctx.signature_verifier = &signature_verifier;
+        const uint32_t vm_forks = (nFlags & SCRIPT_VERIFY_SHRINCS) != 0
+                                      ? lotus::v2::VM_FORK_SHRINCS
+                                      : lotus::v2::VM_FORK_NONE;
         const lotus::v2::VmChargedResult vm_res =
             lotus::v2::EvaluateVmCharged(
                 w.script, w.arguments, kDefaultVmProfile, prepared_vm.Cost(),
                 static_cast<uint16_t>(v2tx.inputs.size()),
-                static_cast<uint16_t>(v2tx.outputs.size()), &ctx);
+                static_cast<uint16_t>(v2tx.outputs.size()), &ctx, nullptr,
+                vm_forks);
         if ((vm_res.invocation.status != lotus::v2::VmStatus::Success &&
              vm_res.invocation.status !=
                  lotus::v2::VmStatus::AutomaticSuccess) ||
@@ -6847,6 +6886,14 @@ static uint32_t GetNextBlockScriptFlags(const CBlockIndex *pindex,
         flags |= SCRIPT_ENABLE_REPLAY_PROTECTION;
     }
 
+    // Part B soft fork: height-gated activation of CHECKSHRINCS (0xfb) and
+    // CHECKSHRINCSVERIFY (0xfc). Unset on mainnet and testnet at genesis.
+    const int next_height = pindex ? pindex->nHeight + 1 : 0;
+    if (consensusparams.shrincsActivationHeight.has_value() &&
+        next_height >= *consensusparams.shrincsActivationHeight) {
+        flags |= SCRIPT_VERIFY_SHRINCS;
+    }
+
     return flags;
 }
 
@@ -7186,7 +7233,7 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
         }
         if (!CheckBlockScriptCostAndDust(
                 block, m_blockman.NextBlockSizeLimit(pindex->pprev).limit,
-                dust_limit, state)) {
+                dust_limit, state, flags)) {
             return false;
         }
     }
@@ -11807,7 +11854,9 @@ bool TestBlockHeaderAndCoinbase(
     }
     const uint64_t size_limit{
         chainstate.m_blockman.NextBlockSizeLimit(pindexPrev).limit};
-    if (!V2BlockScriptCostWithinBudget(block, size_limit)) {
+    const uint32_t script_flags =
+        GetNextBlockScriptFlags(pindexPrev, chainstate.m_chainman);
+    if (!V2BlockScriptCostWithinBudget(block, size_limit, script_flags)) {
         return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS,
                              "bad-blk-script-cost",
                              "the block's scripts cost more than a block may "

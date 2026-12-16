@@ -149,6 +149,15 @@ bool ValidateVmCostProfile(const VmProfile &, const VmCostProfile &, std::string
 // allocates, as recorded in vm_test/opcode_coverage.json.
 inline constexpr const char *VM_OPCODE_REGISTRY_SHA256 =
     "373e25b08b6dbd6313248927a07d04e308efc3fcdb9830d662c726c2e07a274f";
+// Soft-fork activation flags for the VM. Genesis enforcement uses VM_FORK_NONE;
+// higher bits are set only when the corresponding height-gated soft fork is
+// active on the chain.
+enum VmForkFlags : uint32_t {
+    VM_FORK_NONE = 0,
+    // Part B soft fork: activates CHECKSHRINCS (0xfb) and CHECKSHRINCSVERIFY
+    // (0xfc) in place of OP_SUCCESS_251 / OP_SUCCESS_252.
+    VM_FORK_SHRINCS = (1U << 0),
+};
 // On-chain meaning of a single opcode byte in the current allocation.
 enum class VmOpcodeClass {
     Success,        // unassigned: OP_SUCCESS_N
@@ -156,7 +165,7 @@ enum class VmOpcodeClass {
     SimulationOnly, // EMITLOG: rejected at scan time on-chain
     Ext2Prefix,     // 0xff: introduces a two-byte opcode
 };
-VmOpcodeClass ClassifyVmOpcode(uint8_t op);
+VmOpcodeClass ClassifyVmOpcode(uint8_t op, uint32_t fork_flags = VM_FORK_NONE);
 // Whether `ff selector` is assigned (otherwise it is OP_SUCCESS_EXT).
 bool IsVmExt2Assigned(uint8_t selector);
 // Commitment to a VM profile and cost schedule (every field, little-endian,
@@ -277,7 +286,8 @@ VmResult EvaluateVm(std::span<const uint8_t> script,
                     const std::vector<VmBytes> &arguments,
                     const VmProfile &profile, uint16_t input_count = 0,
                     uint16_t output_count = 0,
-                    BatchSigCollector *batch_sigs = nullptr);
+                    BatchSigCollector *batch_sigs = nullptr,
+                    uint32_t fork_flags = VM_FORK_NONE);
 
 // This overload authenticates the active script/arguments and selected-branch
 // membership before OP_SUCCESS scanning. It still requires P05 cost gating and
@@ -287,12 +297,14 @@ VmResult EvaluateVmWithContext(std::span<const uint8_t> script,
                                const std::vector<VmBytes> &arguments,
                                const VmProfile &profile,
                                const VmExecutionContext &context,
-                               BatchSigCollector *batch_sigs = nullptr);
+                               BatchSigCollector *batch_sigs = nullptr,
+                               uint32_t fork_flags = VM_FORK_NONE);
 
-// The genesis accounting/enforcement views currently coincide. This entrypoint
-// charges before executing ordinary bytecode and retains structural-only cost
-// for a genesis OP_SUCCESS invocation. It does not charge transaction-wide
-// resolution, hashing, state or monetary work (P05 L(tx) obligations).
+// Computes both the genesis accounting cost (C_account, pinned to genesis
+// opcode assignment) and the active-fork enforcement cost (C_enforce, using
+// `fork_flags`), enforces `max_invocation_cost` on C_enforce, and executes
+// under `fork_flags`. When `fork_flags == VM_FORK_NONE`, C_account and
+// C_enforce coincide.
 VmChargedResult EvaluateVmCharged(std::span<const uint8_t> script,
                                   const std::vector<VmBytes> &arguments,
                                   const VmProfile &profile,
@@ -300,7 +312,8 @@ VmChargedResult EvaluateVmCharged(std::span<const uint8_t> script,
                                   uint16_t input_count = 0,
                                   uint16_t output_count = 0,
                                   const VmExecutionContext *context = nullptr,
-                                  BatchSigCollector *batch_sigs = nullptr);
+                                  BatchSigCollector *batch_sigs = nullptr,
+                                  uint32_t fork_flags = VM_FORK_NONE);
 
 // The static charge of every script `tx` reveals, summed, without executing
 // anything and without the coins it spends: for each witness of each spend
@@ -325,6 +338,18 @@ bool TransactionStaticInvocationCost(const Transaction &tx,
                                      const VmProfile &profile,
                                      const VmCostProfile &cost_profile,
                                      VmCostUnits &total, std::string &error);
+
+// Active-fork enforcement invocation cost (sum of C_enforce over all revealed
+// scripts of `tx` under `fork_flags`). Never used for monetary accounting
+// (L(tx), fee floor, burns, coinbase claim, or StateRoot); used solely for
+// post-activation block script-cost budget enforcement alongside C_account.
+bool TransactionEnforcementInvocationCost(const Transaction &tx,
+                                          const TxProfile &tx_profile,
+                                          const VmProfile &profile,
+                                          const VmCostProfile &cost_profile,
+                                          uint32_t fork_flags,
+                                          VmCostUnits &total,
+                                          std::string &error);
 
 } // namespace lotus::v2
 #endif

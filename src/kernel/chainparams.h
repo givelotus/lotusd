@@ -187,6 +187,8 @@ public:
         //! so that tests can move the limit with small blocks.
         std::optional<uint64_t> regtest_block_size_floor;
         std::optional<uint32_t> regtest_block_size_window;
+        //! Regtest only: override shrincsActivationHeight (-1 disables).
+        std::optional<int> regtest_shrincs_activation_height;
     };
 
     static std::unique_ptr<const CChainParams>

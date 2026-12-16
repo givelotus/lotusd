@@ -3,6 +3,7 @@
 #include "commitment.h"
 #include "field_size.h"
 #include "output_template.h"
+#include "shrincs.h"
 #include "tagged_hash.h"
 #include "vm_simulation.h"
 #include "batch_randomizers.h"
@@ -74,13 +75,19 @@ namespace {
     }
     constexpr uint8_t OP_EMITLOG = 0x6c;
     // Current enforcement allocation. A future activated view may add bytes.
-    bool Assigned(uint8_t op) {
-        return GenesisAssigned(op);
+    bool Assigned(uint8_t op, uint32_t fork_flags = VM_FORK_NONE) {
+        if (GenesisAssigned(op)) return true;
+        if ((fork_flags & VM_FORK_SHRINCS) != 0 && (op == 0xfb || op == 0xfc))
+            return true;
+        return false;
     }
     // Two-byte `ff xx` opcodes. None is assigned at genesis, so every pair is
     // OP_SUCCESS_EXT_xx. Assigning one is a soft fork under P03's contract.
     bool GenesisAssignedExt(uint8_t) { return false; }
-    bool AssignedExt(uint8_t selector) { return GenesisAssignedExt(selector); }
+    bool AssignedExt(uint8_t selector, uint32_t fork_flags = VM_FORK_NONE) {
+        (void)fork_flags;
+        return GenesisAssignedExt(selector);
+    }
 
     size_t PushLength(std::span<const uint8_t> script, size_t &pos,
                       const VmProfile &profile) {
@@ -111,7 +118,7 @@ namespace {
     // instruction boundaries to the structural decoder.
     bool Scan(std::span<const uint8_t> script, const VmProfile &profile,
               std::vector<Instruction> &instructions, bool genesis = false,
-              bool simulation = false) {
+              bool simulation = false, uint32_t fork_flags = VM_FORK_NONE) {
         size_t pos = 0;
         while (pos < script.size()) {
             uint8_t op = script[pos++];
@@ -120,7 +127,7 @@ namespace {
                 if (pos == script.size()) throw VmFailure("truncated EXT2");
                 const uint8_t selector = script[pos++];
                 if (!(genesis ? GenesisAssignedExt(selector)
-                              : AssignedExt(selector)))
+                              : AssignedExt(selector, fork_flags)))
                     return true;
                 instructions.push_back(Instruction{VmExt2(selector), {}, 0, 0});
                 continue;
@@ -131,7 +138,8 @@ namespace {
             // Only the simulation evaluator executes it.
             if (op == OP_EMITLOG && !simulation)
                 throw VmFailure("EMITLOG is invalid on-chain");
-            if (!(genesis ? GenesisAssigned(op) : Assigned(op))) return true;
+            if (!(genesis ? GenesisAssigned(op) : Assigned(op, fork_flags)))
+                return true;
             size_t len = 0;
             if (op >= 1 && op <= 75) {
                 len = op;
@@ -3486,6 +3494,76 @@ namespace {
                                         : ctx.witness_index));
                         break;
                     }
+                    case 0xfb:   // CHECKSHRINCS (soft-fork gated)
+                    case 0xfc: { // CHECKSHRINCSVERIFY (soft-fork gated)
+                        // Stack: sig msg ctx pubkey N(mode)
+                        const Int mode = Numeric(Pop());
+                        const auto pubkey = Pop();
+                        const auto ctx_bytes = Pop();
+                        const auto message = Pop();
+                        const auto signature = Pop();
+                        // Step 1: non-signature operands (script error in both)
+                        if (mode < 0 || mode > 2)
+                            throw VmFailure("CHECKSHRINCS mode");
+                        step_selector = mode;
+                        if (pubkey.size() != SHRINCS_PUBKEY_SIZE)
+                            throw VmFailure("CHECKSHRINCS pubkey width");
+                        if (ctx_bytes.size() > SHRINCS_CTX_MAX_SIZE)
+                            throw VmFailure("CHECKSHRINCS ctx width");
+                        // Step 2: simulation or signature verification
+                        bool verified = false;
+                        if (simulation && simulation->AssumeSignatures()) {
+                            verified = CheckShrincsSignatureFraming(
+                                signature, uint8_t(mode));
+                            if (verified) {
+                                Hash digest{};
+                                if (message.size() == 32) {
+                                    std::copy(message.begin(), message.end(),
+                                              digest.begin());
+                                } else {
+                                    const auto h = Sha256(message);
+                                    std::copy(h.begin(), h.end(),
+                                              digest.begin());
+                                }
+                                simulation->SigningRequest(
+                                    true, uint8_t(mode), pubkey, digest);
+                            }
+                        } else if (op == 0xfc && batch_sigs) {
+                            verified = CheckShrincsSignatureFraming(
+                                signature, uint8_t(mode));
+                            if (verified) {
+                                DeferredShrincsItem item;
+                                item.mode = uint8_t(mode);
+                                std::copy(pubkey.begin(), pubkey.end(),
+                                          item.pubkey.begin());
+                                item.ctx = ctx_bytes;
+                                item.msg = message;
+                                item.sig = signature;
+                                batch_sigs->AddShrincsDeferred(
+                                    std::move(item),
+                                    [](std::span<const DeferredShrincsItem>
+                                           items) {
+                                        for (const auto &it : items) {
+                                            if (!VerifyShrincsSignature(
+                                                    it.msg, it.sig, it.ctx,
+                                                    it.pubkey, it.mode)) {
+                                                return false;
+                                            }
+                                        }
+                                        return true;
+                                    });
+                            }
+                        } else {
+                            verified = VerifyShrincsSignature(
+                                message, signature, ctx_bytes, pubkey,
+                                uint8_t(mode));
+                        }
+                        if (op == 0xfb)
+                            Push(Number(verified));
+                        else if (!verified)
+                            throw VmFailure("CHECKSHRINCSVERIFY false");
+                        break;
+                    }
                     default:
                         throw VmFailure("assigned opcode not implemented",
                                         true);
@@ -3742,7 +3820,9 @@ VmResult EvaluateVmImpl(std::span<const uint8_t> script,
                         const VmCostProfile *cost_profile,
                         VmCostUnits *charged_cost,
                         BatchSigCollector *batch_sigs,
-                        detail::VmSimulationHooks *simulation = nullptr) {
+                        detail::VmSimulationHooks *simulation = nullptr,
+                        uint32_t fork_flags = VM_FORK_NONE,
+                        VmCostUnits *accounting_cost_out = nullptr) {
     try {
         if (!profile.max_script_bytes || !profile.max_element_bytes ||
             profile.max_element_bytes > VM_HARD_ELEMENT_BYTES ||
@@ -3851,7 +3931,8 @@ VmResult EvaluateVmImpl(std::span<const uint8_t> script,
         code.reserve(8);
         const VmCostUnits exec_structural =
             RawMul(script.size(), exec_cost_profile.structural_byte_cost);
-        if (Scan(script, profile, code, false, simulation != nullptr)) {
+        if (Scan(script, profile, code, false, simulation != nullptr,
+                 fork_flags)) {
             if (cost_profile) {
                 const auto cost =
                     CostMul(script.size(), cost_profile->structural_byte_cost,
@@ -3859,6 +3940,7 @@ VmResult EvaluateVmImpl(std::span<const uint8_t> script,
                 if (cost > cost_profile->max_invocation_cost)
                     throw VmFailure("static cost cap exceeded");
                 *charged_cost = cost;
+                if (accounting_cost_out) *accounting_cost_out = cost;
             }
             return {VmStatus::AutomaticSuccess, {}, {}, exec_structural};
         }
@@ -3880,6 +3962,19 @@ VmResult EvaluateVmImpl(std::span<const uint8_t> script,
             if (cost > cost_profile->max_invocation_cost)
                 throw VmFailure("static cost cap exceeded");
             *charged_cost = cost;
+            if (accounting_cost_out) {
+                if (fork_flags == VM_FORK_NONE) {
+                    *accounting_cost_out = cost;
+                } else {
+                    std::vector<Instruction> genesis_code;
+                    if (Scan(script, profile, genesis_code, /*genesis=*/true,
+                             false, VM_FORK_NONE)) {
+                        *accounting_cost_out = structural;
+                    } else {
+                        *accounting_cost_out = cost;
+                    }
+                }
+            }
         }
         BatchSigCollector *target_sigs =
             batch_sigs ? batch_sigs : (context ? context->batch_sigs : nullptr);
@@ -3911,22 +4006,25 @@ VmResult EvaluateVmImpl(std::span<const uint8_t> script,
 VmResult EvaluateVm(std::span<const uint8_t> script,
                     const std::vector<VmBytes> &arguments,
                     const VmProfile &profile, uint16_t input_count,
-                    uint16_t output_count, BatchSigCollector *batch_sigs) {
+                    uint16_t output_count, BatchSigCollector *batch_sigs,
+                    uint32_t fork_flags) {
     return EvaluateVmImpl(script, arguments, profile, input_count, output_count,
-                          nullptr, nullptr, nullptr, batch_sigs);
+                          nullptr, nullptr, nullptr, batch_sigs, nullptr,
+                          fork_flags);
 }
 VmResult EvaluateVmWithContext(std::span<const uint8_t> script,
                                const std::vector<VmBytes> &arguments,
                                const VmProfile &profile,
                                const VmExecutionContext &context,
-                               BatchSigCollector *batch_sigs) {
+                               BatchSigCollector *batch_sigs,
+                               uint32_t fork_flags) {
     if (context.tx.inputs.size() > UINT16_MAX ||
         context.tx.outputs.size() > UINT16_MAX)
         return {VmStatus::Invalid, "transaction count width", {}};
     return EvaluateVmImpl(
         script, arguments, profile, uint16_t(context.tx.inputs.size()),
         uint16_t(context.tx.outputs.size()), &context, nullptr, nullptr,
-        batch_sigs);
+        batch_sigs, nullptr, fork_flags);
 }
 VmChargedResult EvaluateVmCharged(std::span<const uint8_t> script,
                                   const std::vector<VmBytes> &arguments,
@@ -3934,7 +4032,8 @@ VmChargedResult EvaluateVmCharged(std::span<const uint8_t> script,
                                   const VmCostProfile &cost_profile,
                                   uint16_t input_count, uint16_t output_count,
                                   const VmExecutionContext *context,
-                                  BatchSigCollector *batch_sigs) {
+                                  BatchSigCollector *batch_sigs,
+                                  uint32_t fork_flags) {
     if (context) {
         if (context->tx.inputs.size() > UINT16_MAX ||
             context->tx.outputs.size() > UINT16_MAX)
@@ -3945,11 +4044,14 @@ VmChargedResult EvaluateVmCharged(std::span<const uint8_t> script,
         input_count = uint16_t(context->tx.inputs.size());
         output_count = uint16_t(context->tx.outputs.size());
     }
-    VmCostUnits cost = 0;
-    auto invocation =
-        EvaluateVmImpl(script, arguments, profile, input_count, output_count,
-                       context, &cost_profile, &cost, batch_sigs);
-    return {std::move(invocation), cost, cost, cost != 0};
+    VmCostUnits enforcement_cost = 0;
+    VmCostUnits accounting_cost = 0;
+    auto invocation = EvaluateVmImpl(
+        script, arguments, profile, input_count, output_count, context,
+        &cost_profile, &enforcement_cost, batch_sigs, nullptr, fork_flags,
+        &accounting_cost);
+    return {std::move(invocation), accounting_cost, enforcement_cost,
+            enforcement_cost != 0};
 }
 VmCostProfile ApprovedVmCostProfile(VmCostUnits max_invocation_cost) {
     VmCostProfile c{};
@@ -4005,11 +4107,13 @@ VmCostProfile ApprovedVmCostProfile(VmCostUnits max_invocation_cost) {
     c.opcode[0xc7] = {515, 0, 0};  // SMT_ROOT (3 + 2 * 256)
     return c;
 }
-bool TransactionStaticInvocationCost(const Transaction &tx,
-                                     const TxProfile &tx_profile,
-                                     const VmProfile &profile,
-                                     const VmCostProfile &cost_profile,
-                                     VmCostUnits &total, std::string &error) {
+namespace {
+bool TransactionInvocationCostImpl(const Transaction &tx,
+                                   const TxProfile &tx_profile,
+                                   const VmProfile &profile,
+                                   const VmCostProfile &cost_profile,
+                                   bool genesis_only, uint32_t fork_flags,
+                                   VmCostUnits &total, std::string &error) {
     total = 0;
     try {
         if (tx.inputs.size() > UINT16_MAX || tx.outputs.size() > UINT16_MAX)
@@ -4047,7 +4151,8 @@ bool TransactionStaticInvocationCost(const Transaction &tx,
                         profile.max_stack_items)
                         throw VmFailure("argument count exceeds stack cap");
                     std::vector<Instruction> code;
-                    if (!Scan(witness.script, profile, code, false, false)) {
+                    if (!Scan(witness.script, profile, code, genesis_only,
+                              false, genesis_only ? VM_FORK_NONE : fork_flags)) {
                         Structure(code, profile);
                         charge = CostAdd(
                             structural,
@@ -4073,10 +4178,34 @@ bool TransactionStaticInvocationCost(const Transaction &tx,
         return false;
     }
 }
-VmOpcodeClass ClassifyVmOpcode(uint8_t op) {
+} // namespace
+bool TransactionStaticInvocationCost(const Transaction &tx,
+                                     const TxProfile &tx_profile,
+                                     const VmProfile &profile,
+                                     const VmCostProfile &cost_profile,
+                                     VmCostUnits &total, std::string &error) {
+    // Permanently pinned to genesis rules (C_account) so L(tx), fee floors,
+    // burns, coinbase claim, and StateRoot never change across soft forks.
+    return TransactionInvocationCostImpl(tx, tx_profile, profile, cost_profile,
+                                         /*genesis_only=*/true, VM_FORK_NONE,
+                                         total, error);
+}
+bool TransactionEnforcementInvocationCost(const Transaction &tx,
+                                          const TxProfile &tx_profile,
+                                          const VmProfile &profile,
+                                          const VmCostProfile &cost_profile,
+                                          uint32_t fork_flags,
+                                          VmCostUnits &total,
+                                          std::string &error) {
+    return TransactionInvocationCostImpl(tx, tx_profile, profile, cost_profile,
+                                         /*genesis_only=*/false, fork_flags,
+                                         total, error);
+}
+VmOpcodeClass ClassifyVmOpcode(uint8_t op, uint32_t fork_flags) {
     if (op == VM_EXT2_PREFIX) return VmOpcodeClass::Ext2Prefix;
     if (op == OP_EMITLOG) return VmOpcodeClass::SimulationOnly;
-    return Assigned(op) ? VmOpcodeClass::Assigned : VmOpcodeClass::Success;
+    return Assigned(op, fork_flags) ? VmOpcodeClass::Assigned
+                                    : VmOpcodeClass::Success;
 }
 bool IsVmExt2Assigned(uint8_t selector) { return AssignedExt(selector); }
 Hash VmProfileDigest(const VmProfile &vm, const VmCostProfile &cost) {
@@ -4113,14 +4242,14 @@ namespace detail {
     VmResult EvaluateVmSimulationInvocation(
         std::span<const uint8_t> script, const std::vector<VmBytes> &arguments,
         const VmProfile &profile, const VmExecutionContext &context,
-        VmSimulationHooks &hooks) {
+        VmSimulationHooks &hooks, uint32_t fork_flags) {
         if (context.tx.inputs.size() > UINT16_MAX ||
             context.tx.outputs.size() > UINT16_MAX)
             return {VmStatus::Invalid, "transaction count width", {}};
         return EvaluateVmImpl(script, arguments, profile,
                               uint16_t(context.tx.inputs.size()),
                               uint16_t(context.tx.outputs.size()), &context,
-                              nullptr, nullptr, nullptr, &hooks);
+                              nullptr, nullptr, nullptr, &hooks, fork_flags);
     }
 } // namespace detail
 } // namespace lotus::v2

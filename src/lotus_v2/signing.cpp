@@ -855,6 +855,14 @@ void BatchSigCollector::AddDeferred(const DeferredSigItem &item,
     deferred_items_.push_back(item);
 }
 
+void BatchSigCollector::AddShrincsDeferred(DeferredShrincsItem item,
+                                           DeferredShrincsVerifier verifier) {
+    assert(verifier != nullptr);
+    assert(shrincs_verifier_ == nullptr || shrincs_verifier_ == verifier);
+    shrincs_verifier_ = verifier;
+    shrincs_items_.push_back(std::move(item));
+}
+
 namespace {
 // Deferred data signatures are dear (a strict Ed25519 check takes
 // milliseconds), so every worker gets a share even of a short list.
@@ -874,6 +882,10 @@ void BatchSigCollector::Merge(const BatchSigCollector &other) {
         for (const auto &item : other.deferred_items_)
             AddDeferred(item, other.deferred_verifier_);
     }
+    if (!other.shrincs_items_.empty()) {
+        for (const auto &item : other.shrincs_items_)
+            AddShrincsDeferred(item, other.shrincs_verifier_);
+    }
     if (!other.items_.empty()) {
         items_.insert(items_.end(), other.items_.begin(), other.items_.end());
     }
@@ -888,6 +900,21 @@ void BatchSigCollector::Merge(BatchSigCollector &&other) {
         for (const auto &item : other.deferred_items_)
             AddDeferred(item, other.deferred_verifier_);
         other.deferred_items_.clear();
+    }
+    if (!other.shrincs_items_.empty()) {
+        assert(other.shrincs_verifier_ != nullptr);
+        assert(shrincs_verifier_ == nullptr ||
+               shrincs_verifier_ == other.shrincs_verifier_);
+        shrincs_verifier_ = other.shrincs_verifier_;
+        if (shrincs_items_.empty()) {
+            shrincs_items_ = std::move(other.shrincs_items_);
+        } else {
+            shrincs_items_.reserve(shrincs_items_.size() +
+                                   other.shrincs_items_.size());
+            for (auto &item : other.shrincs_items_)
+                shrincs_items_.push_back(std::move(item));
+            other.shrincs_items_.clear();
+        }
     }
     if (!other.items_.empty()) {
         if (items_.empty()) {
@@ -987,6 +1014,32 @@ bool BatchSigCollector::VerifyAll(size_t num_threads) const {
         }
     }
 
+    if (!shrincs_items_.empty()) {
+        const size_t threads =
+            DeferredThreads(shrincs_items_.size(), num_threads);
+        const std::span<const DeferredShrincsItem> all(shrincs_items_.data(),
+                                                       shrincs_items_.size());
+        if (threads <= 1) {
+            if (!shrincs_verifier_(all)) return false;
+        } else {
+            std::atomic<bool> all_valid{true};
+            auto run_chunk = [&](size_t t) {
+                const size_t begin = (all.size() * t) / threads;
+                const size_t end = (all.size() * (t + 1)) / threads;
+                if (begin >= end || !all_valid.load(std::memory_order_relaxed))
+                    return;
+                if (!shrincs_verifier_(all.subspan(begin, end - begin))) {
+                    all_valid.store(false, std::memory_order_relaxed);
+                }
+            };
+            util::GetParallelRangeExecutor().Run(
+                threads, 1, [&](size_t first, size_t last) {
+                    for (size_t t = first; t < last; ++t) run_chunk(t);
+                });
+            if (!all_valid.load(std::memory_order_relaxed)) return false;
+        }
+    }
+
     return true;
 }
 
@@ -1067,6 +1120,14 @@ BatchSigCollector::FirstFailingIndex(size_t num_threads) const {
     for (size_t k = 0; k < deferred_items_.size(); ++k) {
         if (!deferred_verifier_(std::span(&deferred_items_[k], 1))) {
             return items_.size() + legacy_items_.size() + k;
+        }
+    }
+
+    // Deferred SHRINCS signatures one at a time, in order.
+    for (size_t k = 0; k < shrincs_items_.size(); ++k) {
+        if (!shrincs_verifier_(std::span(&shrincs_items_[k], 1))) {
+            return items_.size() + legacy_items_.size() +
+                   deferred_items_.size() + k;
         }
     }
 

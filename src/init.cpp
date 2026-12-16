@@ -610,6 +610,12 @@ void SetupServerArgs(NodeContext &node) {
                    "of a test network must be given the same value.",
                    ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY,
                    OptionsCategory::DEBUG_TEST);
+    argsman.AddArg("-shrincsactivationheight=<n>",
+                   "Regtest only: block height at which CHECKSHRINCS (0xfb) / "
+                   "CHECKSHRINCSVERIFY (0xfc) activate (default: 0; -1 "
+                   "disables activation).",
+                   ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY,
+                   OptionsCategory::DEBUG_TEST);
     argsman.AddArg("-fastprune",
                    "Use smaller block files and lower minimum prune height for "
                    "testing purposes",
@@ -2729,6 +2735,16 @@ bool AppInitParameterInteraction(Config &config, const ArgsManager &args) {
         if (args.GetIntArg(arg, 0) < 1) {
             return InitError(
                 Untranslated(strprintf("%s must be at least 1.", arg)));
+        }
+    }
+    if (args.IsArgSet("-shrincsactivationheight")) {
+        if (chainparams.GetChainType() != ChainType::REGTEST) {
+            return InitError(Untranslated(
+                "-shrincsactivationheight applies to regtest only."));
+        }
+        if (args.GetIntArg("-shrincsactivationheight", 0) < -1) {
+            return InitError(Untranslated(
+                "-shrincsactivationheight must be >= -1."));
         }
     }
 

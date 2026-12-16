@@ -175,7 +175,7 @@ find_package(OpenSSL REQUIRED COMPONENTS Crypto)
 
 
 add_library(lotus_v2_validation STATIC
-    transaction.cpp signing.cpp vm.cpp vm_simulation.cpp field_size.cpp
+    transaction.cpp signing.cpp shrincs.cpp vm.cpp vm_simulation.cpp field_size.cpp
     monetary.cpp block_wire.cpp block_cost.cpp
     asert_candidate.cpp
     chronik_explorer.cpp
@@ -229,6 +229,12 @@ target_link_libraries(test_lotus_v2_vm PRIVATE lotus_v2_validation)
 
 add_executable(test_lotus_v2_vm_simulation test_vm_simulation.cpp)
 target_link_libraries(test_lotus_v2_vm_simulation PRIVATE lotus_v2_validation)
+
+add_executable(test_lotus_v2_shrincs test_shrincs.cpp)
+target_link_libraries(test_lotus_v2_shrincs PRIVATE lotus_v2_validation univalue)
+add_test(NAME lotus_v2_shrincs_test
+    COMMAND test_lotus_v2_shrincs
+        ${CMAKE_CURRENT_SOURCE_DIR}/vm_test/shrincs_part_b_vectors.json)
 
 # Work done per unit of cost charged; it exits nonzero while a script can do
 # far more work than it pays for. Its static cost pass group, which times

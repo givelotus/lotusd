@@ -271,7 +271,8 @@ Amount V2IndexedRelayFee(const CTransaction &tx, const CBlockIndex *tip);
  * runs no script.
  */
 bool V2BlockScriptCostWithinBudget(const CBlock &block,
-                                   uint64_t max_block_size);
+                                   uint64_t max_block_size,
+                                   uint32_t script_flags = 0);
 /** The same fee from a transaction's linear cost (V2TransactionLinearCost). */
 Amount V2IndexedRelayFee(uint64_t linear_cost, size_t token_outputs,
                          size_t coins_removed, const CBlockIndex *tip);
