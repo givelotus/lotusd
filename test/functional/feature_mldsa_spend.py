@@ -2,7 +2,7 @@
 # Copyright (c) 2026 The Lotus developers
 # Distributed under the MIT software license, see the accompanying
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
-"""ML-DSA signatures spend coins, through CHECKDATASIGVERIFY profiles 4 and 5.
+"""ML-DSA signatures spend coins, through CHECKDATASIGVERIFY profiles 4 to 6.
 
 A coin is locked by the single script
 
@@ -10,15 +10,16 @@ A coin is locked by the single script
 
 and spent with one argument, the ML-DSA signature (FIPS 204, pure, empty
 context) of the input's mode 0 signing message, which SIGHASH computes. N(alg)
-is 4 for ML-DSA-44 (1,312-byte key, 2,420-byte signature) and 5 for
-ML-DSA-65 (1,952-byte key, 3,309-byte signature). The signatures are made by
+is 4 for ML-DSA-44 (1,312-byte key, 2,420-byte signature), 5 for ML-DSA-65
+(1,952-byte key, 3,309-byte signature) and 6 for ML-DSA-87 (2,592-byte key,
+4,627-byte signature). The signatures are made by
 an independent pure-Python ML-DSA (test_framework/fips204.py).
 
 The node runs the launch rules and requires standard transactions. The test
 checks that
 - a spend under each parameter set passes the mempool and is mined;
-- the script's static charge includes the parameter set's price, 650 or
-  1,150 units, and the relay fee follows from it;
+- the script's static charge includes the parameter set's price, 650,
+  1,150 or 2,000 units, and the relay fee follows from it;
 - a signature by another key, of another message, cut short by a byte, or
   empty, makes CHECKDATASIGVERIFY fail, and every entry point refuses it;
 - a key of the wrong size committed in a coin's script is a script error;
@@ -50,6 +51,7 @@ SIGHASH, CHECKDATASIGVERIFY = b"\xc2", b"\xc6"
 PARAMETER_SETS = [
     ("ML-DSA-44", 4, b"\x51", 1312, 2420, 650),
     ("ML-DSA-65", 5, b"\x52", 1952, 3309, 1150),
+    ("ML-DSA-87", 6, b"\x53", 2592, 4627, 2000),
 ]
 
 
@@ -127,7 +129,7 @@ class MlDsaSpendTest(BitcoinTestFramework):
         node = self.nodes[0]
         self.mine(102)
 
-        self.log.info("Make keys and fund ML-DSA-44 and ML-DSA-65 coins")
+        self.log.info("Make keys and fund ML-DSA-44, ML-DSA-65 and ML-DSA-87 coins")
         keys, scripts = [], []
         for n, (name, _, selector_push, key_size, _, _) in enumerate(PARAMETER_SETS):
             scheme = ML_DSA(name)
@@ -139,7 +141,8 @@ class MlDsaSpendTest(BitcoinTestFramework):
         # A coin whose committed key is one byte short of ML-DSA-44's.
         short_key_script = lock(keys[0][1][:-1], b"\x51")
         per_set = 4
-        layout = [s for s in (0, 1) for _ in range(per_set)] + [2]
+        sets = range(len(PARAMETER_SETS))
+        layout = [s for s in sets for _ in range(per_set)] + [len(PARAMETER_SETS)]
         all_scripts = scripts + [short_key_script]
 
         coinbase = node.getblock(node.getblockhash(1), 2)["tx"][0]
@@ -158,9 +161,9 @@ class MlDsaSpendTest(BitcoinTestFramework):
         funding = fund(fee)
         funding_txid = node.sendrawtransaction(funding.serialize().hex(), 0)
         assert funding_txid in node.getblock(self.mine()[0])["tx"]
-        coins = {0: [], 1: []}
+        coins = {s: [] for s in sets}
         for n, s in enumerate(layout):
-            if s == 2:
+            if s == len(PARAMETER_SETS):
                 short_key_coin = (funding_txid, n, funding.vout[n], short_key_script,
                                   keys[0][0], keys[0][2])
                 continue
@@ -184,10 +187,12 @@ class MlDsaSpendTest(BitcoinTestFramework):
             # Two units per byte the transaction travels in, plus the
             # script's static charge: one unit per script byte; 2 for each
             # of the constants 0, N(alg) and 1 (a base of 1 and a started
-            # KiB of result); 3 for the key's push (its key is under 2 KiB);
-            # 5 for SIGHASH (a base of 4 and its 32-byte result); and the
-            # parameter set's price for CHECKDATASIGVERIFY.
-            script_charge = len(scripts[s]) + 3 * 2 + 3 + 5 + price
+            # KiB of result); for the key's push, 1 and 1 per started KiB of
+            # key (3 for ML-DSA-44 and -65, 4 for ML-DSA-87); 5 for SIGHASH
+            # (a base of 4 and its 32-byte result); and the parameter set's
+            # price for CHECKDATASIGVERIFY.
+            key_push = 1 + -(-key_size // 1024)
+            script_charge = len(scripts[s]) + 3 * 2 + key_push + 5 + price
             assert_equal(result["invocations"][0]["accounting_cost"], script_charge)
             assert_equal(cost, 2 * len(tx.serialize()) + script_charge)
             self.log.info(
