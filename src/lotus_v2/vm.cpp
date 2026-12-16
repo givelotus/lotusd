@@ -64,7 +64,7 @@ namespace {
 
     // Genesis allocation for C_account, byte for byte the P03 registry
     // (docs/lotus/tools/opcodes.json, sha256 recorded in
-    // vm_test/opcode_coverage.json): 241 assigned bytes, 15 OP_SUCCESS_N.
+    // vm_test/opcode_coverage.json): 243 assigned bytes, 13 OP_SUCCESS_N.
     // This is a pre-genesis reallocation (67/68 retired, new bytes added);
     // after genesis, only unassigned bytes may become assigned (soft fork).
     // 0x6c (EMITLOG) counts as assigned but the scan rejects it on-chain, and
@@ -72,7 +72,8 @@ namespace {
     bool GenesisAssigned(uint8_t op) {
         return op <= 0x5d || (op >= 0x60 && op <= 0x66) ||
                (op >= 0x69 && op <= 0x6d) || (op >= 0x70 && op <= 0x81) ||
-               op == 0x83 || (op >= 0x88 && op <= 0x97) ||
+               op == 0x83 || op == 0x85 || op == 0x86 ||
+               (op >= 0x88 && op <= 0x97) ||
                (op >= 0x98 && op <= 0xdf) || (op >= 0xe0 && op <= 0xef) ||
                (op >= 0xf0 && op <= 0xfa) || op == 0xff;
     }
@@ -1654,6 +1655,48 @@ namespace {
                 throw VmFailure("UTXO read at nonspend input");
             return *ctx.resolved[i];
         }
+        // READCOIN: field `field` of read coin `index`.
+        VmBytes ReadCoinField(Int index, Int field) const {
+            const auto &ctx = Context();
+            const size_t j = Index(index, ctx.tx.reads.size());
+            if (!ctx.reads || ctx.reads->size() != ctx.tx.reads.size() ||
+                !(*ctx.reads)[j])
+                throw VmFailure("read coin unavailable",
+                                VmStatus::OperationalError);
+            const Output &coin = *(*ctx.reads)[j];
+            const ReadInput &read = ctx.tx.reads[j];
+            switch (field) {
+            case 0: return Number(coin.flags);
+            case 1: return Number(coin.value);
+            case 2:
+                return coin.HasToken()
+                           ? VmBytes(coin.token_id.begin(), coin.token_id.end())
+                           : VmBytes(32);
+            case 3:
+                return coin.HasState() ? VmBytes(coin.state_root.begin(),
+                                                 coin.state_root.end())
+                                       : VmBytes(32);
+            case 4: return Number(coin.branches.size());
+            case 5: case 6: case 7: case 8: {
+                const auto &root =
+                    coin.branches[Index(field - 5, coin.branches.size())];
+                return VmBytes(root.begin(), root.end());
+            }
+            case 9: return Number(coin.paths.size());
+            case 10: {
+                VmBytes encoded;
+                std::string error;
+                if (!EncodeCoinOutput(coin, encoded, error))
+                    throw VmFailure("coin encoding unavailable",
+                                    VmStatus::OperationalError);
+                return encoded;
+            }
+            case 11:
+                return VmBytes(read.prev_txid.begin(), read.prev_txid.end());
+            case 12: return Number(read.prev_index);
+            default: throw VmFailure("read coin field");
+            }
+        }
         const Input &InputAt(Int index) const {
             const auto &tx = Context().tx;
             return tx.inputs[Index(index, tx.inputs.size())];
@@ -3119,6 +3162,15 @@ namespace {
                     case 0xd0:
                         Push(Number(Context().input_index));
                         break;
+                    case 0x85: // TXREADCOUNT
+                        Push(Number(Context().tx.reads.size()));
+                        break;
+                    case 0x86: { // READCOIN: j field -> item
+                        const Int field = Numeric(Pop());
+                        const Int index = Numeric(Pop());
+                        Push(ReadCoinField(index, field));
+                        break;
+                    }
                     case 0xd1: {
                         const auto &tx = Context().tx;
                         const size_t i =
@@ -3877,7 +3929,14 @@ SigningPreparationStatus PreparedVmTransaction::PrepareStoredChecked(
     try {
         profile_ = profile;
         chain_ = chain;
-        coins_ = coins;
+        reads_.clear();
+        if (!tx_.reads.empty() &&
+            coins.size() == tx_.inputs.size() + tx_.reads.size()) {
+            coins_.assign(coins.begin(), coins.begin() + tx_.inputs.size());
+            reads_.assign(coins.begin() + tx_.inputs.size(), coins.end());
+        } else {
+            coins_ = coins;
+        }
         cost_ = cost;
         mint_count_ =
             std::count_if(tx_.inputs.begin(), tx_.inputs.end(),
@@ -4252,6 +4311,9 @@ bool TransactionStaticInvocationCost(const Transaction &tx,
                                          no_coins, 0,          0,
                                          std::nullopt};
         ApplyDerivedFieldSizes(cost, context);
+        // Each read input pays for the lookup of its coin.
+        total = CostAdd(total, CostMul(tx.reads.size(), cost.read_input, cost),
+                        cost);
         for (const Input &input : tx.inputs) {
             if (input.flags != 1 && input.flags != 3) continue;
             for (const auto &witness : input.witnesses) {
