@@ -28,8 +28,8 @@ from test_framework.wallet import MiniWallet
 
 ATOMS = 10**6  # atoms per XPI
 # Cost of a payment from one keyhash coin to a recipient and change: 287 bytes
-# at 2 each and 256 for its script.
-STANDARD_PAYMENT_COST = 830
+# at 2 each and 366 for its script.
+STANDARD_PAYMENT_COST = 940
 
 
 class ChronikIndexedFeeTest(BitcoinTestFramework):

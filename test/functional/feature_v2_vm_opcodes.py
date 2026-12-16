@@ -188,6 +188,7 @@ def approved_opcode_costs():
             0x94: (1, 11, 1, 0),  # RAWLEFTBITSHIFT
             0x95: (1, 0, 1, 0),  # SLICE
             0x96: (1, 0, 1, 0),  # SPLICE
+            0x97: (1, 6, 0, 0),  # POPCOUNT
             0xA0: (2, 7, 7, 0),  # MUL
             0xA1: (2, 24, 24, 0),  # DIV
             0xA2: (2, 24, 24, 0),  # MOD
@@ -210,13 +211,13 @@ def approved_opcode_costs():
             0xBF: (3, 0, 0, 0),  # NODEHASH
             0xC2: (4, 0, 1, 0),  # SIGHASH
             0xC3: (2, 11, 0, 0),  # STATEHASH
-            # One charge per signature check: a BIP340 check is 210 in
+            # One charge per signature check: a BIP340 check is 320 in
             # either form (a deferred check may be alone in its batch).
-            0xBB: (210, 0, 0, 0),  # CHECKSIG
-            0xBC: (210, 0, 0, 0),  # CHECKSIGVERIFY
+            0xBB: (320, 0, 0, 0),  # CHECKSIG
+            0xBC: (320, 0, 0, 0),  # CHECKSIGVERIFY
             # CHECKMULTISIG(VERIFY) pays the same for each of its m signatures.
-            0xC4: (210, 0, 0, 0),
-            0xC5: (210, 0, 0, 0),
+            0xC4: (320, 0, 0, 0),
+            0xC5: (320, 0, 0, 0),
             # CHECKDATASIG(VERIFY) is priced by its selector; the entry holds
             # the costliest (Ed25519, 49,400 in place, 41,000 deferred).
             0xBD: (49400, 0, 0, 0),
@@ -234,7 +235,7 @@ def approved_opcode_costs():
             # The BLS opcodes are priced by their counts; the entries hold
             # the charge per term or pair.
             0xF7: (1300, 0, 0, 0),  # BLS_G1_MSM
-            0xF8: (2500, 0, 0, 0),  # BLS_PAIRING_CHECK
+            0xF8: (2600, 0, 0, 0),  # BLS_PAIRING_CHECK
             # CHECKSHRINCS(VERIFY) is priced by its operands' sizes; the
             # entries hold the stateless charge, the costliest.
             0xFB: (8000, 0, 0, 0),
