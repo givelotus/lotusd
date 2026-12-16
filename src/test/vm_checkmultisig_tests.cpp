@@ -229,8 +229,8 @@ BOOST_AUTO_TEST_CASE(opcode_is_assigned) {
     BOOST_CHECK(ClassifyVmOpcode(0xc7) == VmOpcodeClass::Assigned);
     BOOST_CHECK(ClassifyVmOpcode(0xb5) == VmOpcodeClass::Assigned);
     BOOST_CHECK(ClassifyVmOpcode(0xb6) == VmOpcodeClass::Assigned);
-    BOOST_CHECK(ClassifyVmOpcode(0xfb) == VmOpcodeClass::Success);
-    BOOST_CHECK(ClassifyVmOpcode(0xfc) == VmOpcodeClass::Success);
+    BOOST_CHECK(ClassifyVmOpcode(0xfb) == VmOpcodeClass::Assigned);
+    BOOST_CHECK(ClassifyVmOpcode(0xfc) == VmOpcodeClass::Assigned);
     // No longer an automatic success: without a context the counts are
     // still checked, and a well-formed call needs the transaction.
     BOOST_CHECK(EvaluateVm(VmBytes{VM_CHECKMULTISIG, 0x4c}, {}, VM).status ==
