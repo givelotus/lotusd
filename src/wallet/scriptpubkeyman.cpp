@@ -366,10 +366,10 @@ bool LegacyScriptPubKeyMan::TopUpInactiveHDChain(const CKeyID seed_id,
         }
         if (internal) {
             WalletLogPrintf("inactive seed with id %s added %d internal keys\n",
-                            HexStr(seed_id), missing);
+                            seed_id.GetHex(), missing);
         } else {
             WalletLogPrintf("inactive seed with id %s added %d keys\n",
-                            HexStr(seed_id), missing);
+                            seed_id.GetHex(), missing);
         }
     }
     return true;
