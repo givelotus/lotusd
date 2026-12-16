@@ -246,7 +246,7 @@ approved_cases = cases + [
     # CHECKDATASIG and CHECKDATASIGVERIFY: a constant selector picks the
     # profile, else the dearest; the VERIFY form pushes nothing.
     (selector + op, (b"s" * 64, b"m" * 32, b"k" * 32), 0, 0, False)
-    for selector in ("00", "4e", "4f", "50", "51", "4d")
+    for selector in ("00", "4e", "4f", "50", "51", "52", "53", "4d")
     for op in ("bd", "c6", "c64e")
 ] + [
     ("c6", (b"s" * 64, b"m" * 32, b"k" * 32, number(2)), 0, 0, False),
