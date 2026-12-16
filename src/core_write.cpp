@@ -232,16 +232,18 @@ UniValue OutputFieldsToUniv(const CTxOut &txout) {
     fields.pushKV("value", out.value);
     fields.pushKV("has_token", out.HasToken());
     if (out.HasToken()) {
-        fields.pushKV("token_id", HexStr(out.token_id));
+        fields.pushKV("token_id",
+                      uint256(Span<const uint8_t>(out.token_id)).GetHex());
     }
     fields.pushKV("is_burn", out.IsBurn());
     fields.pushKV("has_state", out.HasState());
     if (out.HasState()) {
-        fields.pushKV("state_root", HexStr(out.state_root));
+        fields.pushKV("state_root",
+                      uint256(Span<const uint8_t>(out.state_root)).GetHex());
     }
     UniValue branches(UniValue::VARR);
     for (const auto &branch : out.branches) {
-        branches.push_back(HexStr(branch));
+        branches.push_back(uint256(Span<const uint8_t>(branch)).GetHex());
     }
     fields.pushKV("branches", std::move(branches));
     UniValue paths(UniValue::VARR);
@@ -350,7 +352,9 @@ void TxToUniv(const CTransaction &tx, const BlockHash &hashBlock,
         if (tx.nVersion == 7) {
             const lotus::v2::Output v2out = txout.ToV2Output();
             if (v2out.HasState()) {
-                out.pushKV("stateRoot", HexStr(v2out.state_root));
+                out.pushKV("stateRoot",
+                           uint256(Span<const uint8_t>(v2out.state_root))
+                               .GetHex());
             }
             out.pushKV("output", OutputFieldsToUniv(txout));
         }

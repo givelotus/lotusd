@@ -152,9 +152,8 @@ template <unsigned int BITS> double base_uint<BITS>::getdouble() const {
 }
 
 template <unsigned int BITS> std::string base_uint<BITS>::GetHex() const {
-    // A number: most significant digit first. This is the only hex in the
-    // node whose digits run against the stored byte order, and only a number
-    // has it; a hash (uint256, TxId, BlockHash) is written as its bytes.
+    // A number: most significant digit first, independent of how hashes
+    // format their bytes.
     std::string hex;
     hex.reserve(WIDTH * 8);
     for (int i = WIDTH - 1; i >= 0; i--) {
