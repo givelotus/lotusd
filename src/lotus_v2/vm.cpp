@@ -4,6 +4,7 @@
 #include "commitment.h"
 #include "field_size.h"
 #include "output_template.h"
+#include "shrincs.h"
 #include "tagged_hash.h"
 #include "vm_simulation.h"
 #include "batch_randomizers.h"
@@ -28,6 +29,7 @@
 #include <cstring>
 #include <limits>
 #include <memory>
+#include <set>
 #include <stdexcept>
 #include <utility>
 #if defined(__aarch64__) || defined(_M_ARM64)
@@ -966,28 +968,39 @@ namespace {
     // key check runs before the signature is looked at. A signature check
     // only answers whether the signature verifies: an operand of any size
     // other than the profile's (64 bytes; 2,420 for ML-DSA-44, 3,309 for
-    // ML-DSA-65), the empty one included, does not, and costs no
-    // cryptography.
+    // ML-DSA-65, 4,627 for ML-DSA-87), the empty one included, does not,
+    // and costs no cryptography.
 
-    // Profiles 4 and 5: ML-DSA-44 and ML-DSA-65 (FIPS 204), pure, empty
-    // context. Every key of the parameter set's size decodes (pkDecode
-    // cannot fail), so the key check is its size.
+    // Profiles 4, 5 and 6: ML-DSA-44, ML-DSA-65 and ML-DSA-87 (FIPS 204),
+    // pure, empty context. Every key of the parameter set's size decodes
+    // (pkDecode cannot fail), so the key check is its size.
     MlDsaParams MlDsaProfile(uint8_t algorithm) {
-        return algorithm == 4 ? MlDsaParams::MlDsa44 : MlDsaParams::MlDsa65;
+        return algorithm == 4   ? MlDsaParams::MlDsa44
+               : algorithm == 5 ? MlDsaParams::MlDsa65
+                                : MlDsaParams::MlDsa87;
     }
     void CheckMlDsaKey(uint8_t algorithm, std::span<const uint8_t> key) {
         if (key.size() != MlDsaPublicKeyBytes(MlDsaProfile(algorithm)))
             throw VmFailure("CHECKDATASIG ML-DSA key encoding");
     }
-    size_t DataSignatureBytes(uint8_t algorithm) {
+    void CheckShrincsKey(std::span<const uint8_t> key) {
+        if (key.size() != SHRINCS_PUBKEY_SIZE)
+            throw VmFailure("CHECKDATASIG SHRINCS key encoding");
+    }
+    // Signature length for the fixed-size profiles (0..6). Variable-size
+    // SHRINCS profiles (7..9) are verified and returned before this helper.
+    size_t FixedSizeDataSignatureBytes(uint8_t algorithm) {
+        assert(algorithm <= 6);
         return algorithm >= 4 ? MlDsaSignatureBytes(MlDsaProfile(algorithm))
                               : 64;
     }
     // The size of a profile's public key: 32 (x-only), 33 (SEC1 compressed
-    // P-256), 32 (Ed25519), 33 (SEC1 compressed secp256k1), 1,312 and 1,952
-    // (ML-DSA-44 and -65). CHECKDATAMULTISIG checks only this size for a key
-    // the bitfield does not select.
+    // P-256), 32 (Ed25519), 33 (SEC1 compressed secp256k1), 1,312, 1,952
+    // and 2,592 (ML-DSA-44, -65 and -87), and 48 (SHRINCS, profiles 7 to 9).
+    // CHECKDATAMULTISIG checks only this size for a key the bitfield does not
+    // select.
     size_t DataKeyBytes(uint8_t algorithm) {
+        if (algorithm >= 7) return SHRINCS_PUBKEY_SIZE;
         constexpr std::array<size_t, 4> classical{32, 33, 32, 33};
         return algorithm >= 4 ? MlDsaPublicKeyBytes(MlDsaProfile(algorithm))
                               : classical[algorithm];
@@ -1426,6 +1439,18 @@ namespace {
     // 2 together (VerifyEd25519Batch), profiles 1 and 3 one by one. True
     // only when every one verifies. A failure of the arithmetic counts as a
     // failed check; the caller then checks each script alone.
+    // Deferred SHRINCS checks (CHECKDATASIGVERIFY / CHECKDATAMULTISIGVERIFY
+    // algorithms 7 to 9, empty BIP 363 context): each signature alone, as
+    // there is no batch equation. True only when every one verifies.
+    bool VerifyDeferredShrincsSignatures(
+        std::span<const DeferredShrincsItem> items) {
+        for (const DeferredShrincsItem &item : items)
+            if (!item.msg || !item.sig ||
+                !VerifyShrincsSignature(*item.msg, *item.sig, {},
+                                        item.pubkey, item.mode))
+                return false;
+        return true;
+    }
     bool VerifyDeferredDataSignatures(std::span<const DeferredSigItem> items) {
         try {
             std::vector<const DeferredSigItem *> ed25519;
@@ -1583,6 +1608,19 @@ namespace {
         const VmExecutionContext *context;
         const PreparedSigningContext *prepared_signing;
         BatchSigCollector *batch_sigs;
+        // A script may use the same large operand for several deferred
+        // checks. Keep one immutable copy per distinct value per invocation.
+        using Operand = std::shared_ptr<const VmBytes>;
+        struct OperandLess {
+            bool operator()(const Operand &a, const Operand &b) const {
+                return *a < *b;
+            }
+        };
+        std::set<Operand, OperandLess> shrincs_operands;
+        Operand ShareOperand(const VmBytes &value) {
+            return *shrincs_operands.insert(
+                std::make_shared<const VmBytes>(value)).first;
+        }
         // Set only by the simulation evaluator (vm_simulation.h).
         detail::VmSimulationHooks *const simulation;
         std::span<const uint8_t> active_script;
@@ -1848,10 +1886,34 @@ namespace {
         // whether the signature verifies. `deferrable` (CHECKDATASIGVERIFY)
         // lets a profile 1 to 3 check go to the batch collector; the answer
         // is then true and the batch rejects the transaction if it was not.
-        // ML-DSA (profiles 4 and 5) is always checked here, inline.
+        // ML-DSA (profiles 4 to 6) is always checked here, inline. SHRINCS
+        // (profiles 7 to 9, empty BIP 363 context) defers well-framed
+        // signatures to the collector's SHRINCS list when deferrable.
         bool CheckDataSignature(uint8_t algorithm, const VmBytes &key,
                                 const VmBytes &message,
                                 const VmBytes &signature, bool deferrable) {
+            if (algorithm >= 7) {
+                CheckShrincsKey(key);
+                const uint8_t mode = uint8_t(algorithm - 7);
+                if (!CheckShrincsSignatureFraming(signature, mode))
+                    return false;
+                if (simulation && simulation->AssumeSignatures()) {
+                    simulation->DataSigningRequest(algorithm, key, message);
+                    return true;
+                }
+                if (deferrable && batch_sigs) {
+                    DeferredShrincsItem item;
+                    item.mode = mode;
+                    std::copy(key.begin(), key.end(), item.pubkey.begin());
+                    item.msg = ShareOperand(message);
+                    item.sig = ShareOperand(signature);
+                    batch_sigs->AddShrincsDeferred(
+                        std::move(item), VerifyDeferredShrincsSignatures);
+                    return true;
+                }
+                return VerifyShrincsSignature(message, signature, {}, key,
+                                              mode);
+            }
             std::optional<secp256k1_xonly_pubkey> xonly;
             std::optional<secp256k1_pubkey> k1;
             std::optional<Ed25519> curve;
@@ -1874,7 +1936,8 @@ namespace {
                     CheckMlDsaKey(algorithm, key);
                     break;
             }
-            if (signature.size() != DataSignatureBytes(algorithm)) return false;
+            if (signature.size() != FixedSizeDataSignatureBytes(algorithm))
+                return false;
             if (simulation && simulation->AssumeSignatures()) {
                 Hash digest;
                 std::copy(message.begin(), message.end(), digest.begin());
@@ -2622,10 +2685,10 @@ namespace {
                         const auto key = Pop();
                         const auto message = Pop();
                         const auto signature = Pop();
-                        if (algorithm < 0 || algorithm > 5)
+                        if (algorithm < 0 || algorithm > 9)
                             throw VmFailure("CHECKDATASIG algorithm");
                         step_selector = algorithm;
-                        if (message.size() != 32)
+                        if (algorithm <= 6 && message.size() != 32)
                             throw VmFailure("CHECKDATASIG message width");
                         const bool verified =
                             CheckDataSignature(uint8_t(algorithm), key,
@@ -3098,7 +3161,7 @@ namespace {
                         const Int algorithm = Numeric(Pop());
                         const Int n = Numeric(Pop());
                         const Int m = Numeric(Pop());
-                        if (algorithm < 0 || algorithm > 5)
+                        if (algorithm < 0 || algorithm > 9)
                             throw VmFailure("CHECKDATAMULTISIG algorithm");
                         if (n < 1 || n > Int(VM_CHECKMULTISIG_MAX_KEYS) ||
                             m < 1 || m > n)
@@ -3112,7 +3175,7 @@ namespace {
                         for (size_t k = signatures.size(); k-- > 0;)
                             signatures[k] = Pop();
                         const VmBytes bitfield = Pop();
-                        if (message.size() != 32)
+                        if (algorithm <= 6 && message.size() != 32)
                             throw VmFailure("CHECKDATAMULTISIG message width");
                         const size_t key_bytes =
                             DataKeyBytes(uint8_t(algorithm));
