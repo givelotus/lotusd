@@ -28,7 +28,6 @@ from test_framework.util import (
 
 # Should be a multiple of 3 and total above the min for quorum establishment
 QUORUM_NODE_COUNT = 6 * 3
-PROTOCOL_VERSION_BUMP_MAX_ELEMENTS = 70017
 # Should be more than MAX_ELEMENTS_POLL_LEGACY
 MAX_ELEMENTS_POLL_LIMITED = 24
 
@@ -74,20 +73,8 @@ class msg_avahello_legacy(msg_avahello):
 
 
 class OldAvaP2PInterface(AvaP2PInterface):
-    def __init__(self, test, node):
-        super().__init__(test, node)
-        self.version = PROTOCOL_VERSION_BUMP_MAX_ELEMENTS - 1
-
-    def peer_connect(self, *args, **kwargs):
-        create_conn = super().peer_connect(*args, **kwargs)
-
-        # Only override the version field from the version message
-        self.on_connection_send_msg.nVersion = self.version
-
-        return create_conn
-
     # Make sure these peers don't send the max_element field of the avahello
-    # message
+    # message (fallback to AVALANCHE_MAX_ELEMENT_POLL_LEGACY)
     def build_avahello(
         self,
         delegation: AvalancheDelegation,
