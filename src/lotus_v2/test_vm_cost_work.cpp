@@ -20,6 +20,7 @@
 // limits (10,000 script bytes, 1,000 stack items, 8,192-byte elements,
 // 1,000,000 units per invocation) unless its name says otherwise.
 #include "commitment.h"
+#include "mldsa.h"
 #include "output.h"
 #include "signing.h"
 #include "transaction.h"
@@ -614,6 +615,17 @@ double BlsSeconds(const Script &script, size_t per_script, size_t runs,
     }
     return best / double(runs * per_script);
 }
+// ML-DSA keys and signatures for the timing rows, from a fixed stream:
+// the key and the signature are as costly to check as random ones.
+uint64_t g_mldsa_rng = 0x9e3779b97f4a7c15ULL;
+void MlDsaTimingRandom(uint8_t *out, size_t len) {
+    for (size_t i = 0; i < len; ++i) {
+        g_mldsa_rng ^= g_mldsa_rng << 13;
+        g_mldsa_rng ^= g_mldsa_rng >> 7;
+        g_mldsa_rng ^= g_mldsa_rng << 17;
+        out[i] = uint8_t(g_mldsa_rng);
+    }
+}
 void PriceRow(const std::string &name, double seconds, double charged,
               double hash) {
     if (seconds < 0) {
@@ -652,6 +664,48 @@ int main(int argc, char **argv) {
         RunCase("NODEHASH loop", Loop2(100, 100, body));
     }
 
+    if (want("batch") || want("mldsa")) {
+        // ML-DSA (profiles 4 and 5) is checked inline in both forms, so its
+        // VERIFY form is the plain one: timed as a one-signature script and
+        // as a loop of eight, on valid signatures (the accepting path does
+        // every step of verification).
+        SetMlDsaRandomSource(MlDsaTimingRandom);
+        const VmBytes message = Filled(32, 0x33);
+        for (const uint8_t algorithm : {uint8_t(4), uint8_t(5)}) {
+            const MlDsaParams params = algorithm == 4 ? MlDsaParams::MlDsa44
+                                                      : MlDsaParams::MlDsa65;
+            const char *name = algorithm == 4 ? "ML-DSA-44" : "ML-DSA-65";
+            std::vector<uint8_t> pk, sk;
+            MlDsaKeypair(params, pk, sk);
+            const VmBytes key(pk.begin(), pk.end());
+            const VmBytes signature = MlDsaSign(params, sk, message, {});
+            for (const uint8_t op : {uint8_t(0xbd), uint8_t(0xc6)}) {
+                const std::string form = op == 0xbd ? " plain" : " VERIFY";
+                double charged = 0;
+                double hash = TimeHash();
+                const Script one =
+                    DataSigLoop(1, 1, signature, message, key, algorithm, op);
+                PriceRow(std::string(name) + form + ", one per script",
+                         PlainSeconds(one, 1, 2048, charged), charged, hash);
+                hash = TimeHash();
+                const Script loop =
+                    DataSigLoop(2, 4, signature, message, key, algorithm, op);
+                PriceRow(std::string(name) + form + ", eight per script",
+                         PlainSeconds(loop, 8, 256, charged), charged, hash);
+                // A wrong signature of the right size does as much work.
+                VmBytes wrong = signature;
+                wrong[algorithm == 4 ? 40 : 56] ^= 1;
+                if (op == 0xbd) {
+                    hash = TimeHash();
+                    const Script bad = DataSigLoop(1, 1, wrong, message, key,
+                                                   algorithm, op);
+                    PriceRow(std::string(name) + " plain, failing signature",
+                             PlainSeconds(bad, 1, 2048, charged), charged,
+                             hash);
+                }
+            }
+        }
+    }
     if (want("static")) {
         // Pricing must take time linear in the script, as its charge does.
         // These scripts made it quadratic while the size pass copied its
