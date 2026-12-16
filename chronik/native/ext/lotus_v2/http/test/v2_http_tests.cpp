@@ -65,6 +65,8 @@ struct Fixture : RouterFixture {
         auto db =
             std::make_shared<SharedV2Db>(dir.path, TestBinding(), TestBounds());
         db->db.InitializeGenesis(CommittedBlock{
+            kGenesis, kGenesis, {}, FixtureHeader(kGenesis, kGenesis)});
+        db->db.Connect(CommittedBlock{
             kParent,
             kGenesis,
             {ConfirmedTx{Loc(B32(3), 1, 4),
