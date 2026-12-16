@@ -193,7 +193,7 @@ class ChronikTokenScriptGroup(BitcoinTestFramework):
         script1_utxos = [
             pb.ScriptUtxo(
                 outpoint=pb.OutPoint(
-                    txid=bytes.fromhex(genesis_slp.txid), out_idx=2
+                    txid=bytes.fromhex(genesis_slp.txid)[::-1], out_idx=2
                 ),
                 block_height=-1,
                 sats=546,
@@ -203,7 +203,7 @@ class ChronikTokenScriptGroup(BitcoinTestFramework):
             ),
             pb.ScriptUtxo(
                 outpoint=pb.OutPoint(
-                    txid=bytes.fromhex(send_slp.txid), out_idx=1
+                    txid=bytes.fromhex(send_slp.txid)[::-1], out_idx=1
                 ),
                 block_height=-1,
                 sats=546,
@@ -211,7 +211,7 @@ class ChronikTokenScriptGroup(BitcoinTestFramework):
             ),
             pb.ScriptUtxo(
                 outpoint=pb.OutPoint(
-                    txid=bytes.fromhex(send_slp.txid), out_idx=2
+                    txid=bytes.fromhex(send_slp.txid)[::-1], out_idx=2
                 ),
                 block_height=-1,
                 sats=546,
@@ -219,7 +219,7 @@ class ChronikTokenScriptGroup(BitcoinTestFramework):
             ),
             pb.ScriptUtxo(
                 outpoint=pb.OutPoint(
-                    txid=bytes.fromhex(genesis_alp.txid), out_idx=1
+                    txid=bytes.fromhex(genesis_alp.txid)[::-1], out_idx=1
                 ),
                 block_height=-1,
                 sats=546,
@@ -227,7 +227,7 @@ class ChronikTokenScriptGroup(BitcoinTestFramework):
             ),
             pb.ScriptUtxo(
                 outpoint=pb.OutPoint(
-                    txid=bytes.fromhex(genesis_alp.txid), out_idx=2
+                    txid=bytes.fromhex(genesis_alp.txid)[::-1], out_idx=2
                 ),
                 block_height=-1,
                 sats=546,
@@ -235,7 +235,7 @@ class ChronikTokenScriptGroup(BitcoinTestFramework):
             ),
             pb.ScriptUtxo(
                 outpoint=pb.OutPoint(
-                    txid=bytes.fromhex(genesis_alp.txid), out_idx=3
+                    txid=bytes.fromhex(genesis_alp.txid)[::-1], out_idx=3
                 ),
                 block_height=-1,
                 sats=546,
@@ -252,7 +252,7 @@ class ChronikTokenScriptGroup(BitcoinTestFramework):
         script2_utxos = [
             pb.ScriptUtxo(
                 outpoint=pb.OutPoint(
-                    txid=bytes.fromhex(send_slp.txid), out_idx=3
+                    txid=bytes.fromhex(send_slp.txid)[::-1], out_idx=3
                 ),
                 block_height=-1,
                 sats=546,
@@ -260,7 +260,7 @@ class ChronikTokenScriptGroup(BitcoinTestFramework):
             ),
             pb.ScriptUtxo(
                 outpoint=pb.OutPoint(
-                    txid=bytes.fromhex(send_slp.txid), out_idx=4
+                    txid=bytes.fromhex(send_slp.txid)[::-1], out_idx=4
                 ),
                 block_height=-1,
                 sats=546,

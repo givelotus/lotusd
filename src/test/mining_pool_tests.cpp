@@ -90,7 +90,8 @@ lotus::v2::Hash32 AddressRoot(const std::string &address) {
 }
 
 bool OutputPaysAddress(const UniValue &output, const std::string &address) {
-    return output.find_value("branch_root").get_str() == HexStr(AddressRoot(address));
+    return output.find_value("branch_root").get_str() ==
+           uint256(Span<const uint8_t>(AddressRoot(address))).GetHex();
 }
 
 bool HashMeetsTarget(const BlockHash &pow_hash, const uint256 &target) {
