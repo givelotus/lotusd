@@ -219,7 +219,7 @@ namespace {
         return true;
     }
 
-    bool ReadInput(Reader &r, const TxProfile &p, Input &input,
+    bool ParseInput(Reader &r, const TxProfile &p, Input &input,
                    std::string &error) {
         const uint8_t *ptr;
         uint64_t value;
@@ -278,6 +278,14 @@ namespace {
             input.witnesses.push_back(std::move(w));
         } else if (input.flags == 4) {
             // Nothing follows the flags byte.
+        } else if (input.flags == INPUT_FLAG_READ) {
+            // A read input: nothing follows the flags byte. The caller
+            // moves it to Transaction::reads.
+            if (input.sequence != UINT32_MAX) {
+                error = "read input sequence";
+                return false;
+            }
+            return true;
         } else {
             error = "input flags";
             return false;
@@ -331,6 +339,13 @@ namespace {
 
 } // namespace
 
+void EncodeReadInput(const ReadInput &read, std::vector<uint8_t> &out) {
+    out.insert(out.end(), read.prev_txid.begin(), read.prev_txid.end());
+    Integer(read.prev_index, 4, out);
+    Integer(UINT32_MAX, 4, out);
+    out.push_back(INPUT_FLAG_READ);
+}
+
 bool EncodeInputCore(const Input &input, const TxProfile &profile,
                      std::vector<uint8_t> &result, std::string &error) {
     if (!ValidProfile(profile, error)) return false;
@@ -354,7 +369,8 @@ bool EncodeInputFull(const Input &input, const TxProfile &profile,
 bool EncodeTransaction(const Transaction &tx, const TxProfile &profile,
                        std::vector<uint8_t> &result, std::string &error) {
     if (!ValidProfile(profile, error)) return false;
-    if (tx.inputs.empty() || tx.inputs.size() > profile.max_inputs ||
+    if (tx.inputs.empty() ||
+        tx.inputs.size() + tx.reads.size() > profile.max_inputs ||
         tx.outputs.size() > profile.max_outputs || ((tx.lock & 255) > 2) ||
         ((tx.lock & 255) == 0 && tx.lock != 0)) {
         error = "transaction header";
@@ -373,8 +389,15 @@ bool EncodeTransaction(const Transaction &tx, const TxProfile &profile,
             return false;
         }
     }
+    for (const auto &read : tx.reads) {
+        if (!outpoints.emplace(read.prev_txid, read.prev_index).second) {
+            error = "repeated outpoint";
+            return false;
+        }
+    }
     if (has_coinbase) {
-        if (tx.inputs.size() != 1 || tx.inputs[0].flags != 2 || tx.lock != 0 ||
+        if (tx.inputs.size() != 1 || tx.inputs[0].flags != 2 ||
+            !tx.reads.empty() || tx.lock != 0 ||
             tx.outputs.empty() ||
             std::any_of(tx.outputs.begin(), tx.outputs.end(),
                         [](const Output &o) {
@@ -392,11 +415,12 @@ bool EncodeTransaction(const Transaction &tx, const TxProfile &profile,
     std::vector<uint8_t> encoded;
     Integer(7, 4, encoded);
     Integer(tx.lock, 8, encoded);
-    Integer(tx.inputs.size(), 2, encoded);
+    Integer(tx.inputs.size() + tx.reads.size(), 2, encoded);
     Integer(tx.outputs.size(), 2, encoded);
     for (const auto &input : tx.inputs) {
         if (!InputWire(input, profile, false, encoded, error)) return false;
     }
+    for (const auto &read : tx.reads) EncodeReadInput(read, encoded);
     for (const auto &output : tx.outputs) {
         std::vector<uint8_t> wire;
         if (!EncodeOutput(output, wire, error)) return false;
@@ -429,7 +453,16 @@ bool DecodeTransaction(const std::vector<uint8_t> &frame,
     parsed.inputs.reserve(size_t(input_count));
     for (uint64_t i = 0; i < input_count; ++i) {
         Input input;
-        if (!ReadInput(r, profile, input, error)) return false;
+        if (!ParseInput(r, profile, input, error)) return false;
+        if (input.flags == INPUT_FLAG_READ) {
+            parsed.reads.push_back({input.prev_txid, input.prev_index});
+            continue;
+        }
+        if (!parsed.reads.empty()) {
+            // Every read input follows every other input.
+            error = "read input order";
+            return false;
+        }
         parsed.inputs.push_back(std::move(input));
     }
     if (output_count > r.Remaining() / 43) {
@@ -473,7 +506,8 @@ bool ComputeTransactionIdentities(const Transaction &tx,
     if (!ValidProfile(profile, error)) return false;
     // Counts are bounded by the u16 wire format only, never by the profile's
     // (consensus) caps: identity is a function of the transaction's content.
-    if (tx.inputs.empty() || tx.inputs.size() > MAX_WIRE_TX_INPUTS ||
+    if (tx.inputs.empty() ||
+        tx.inputs.size() + tx.reads.size() > MAX_WIRE_TX_INPUTS ||
         tx.outputs.size() > MAX_WIRE_TX_OUTPUTS || ((tx.lock & 255) > 2) ||
         ((tx.lock & 255) == 0 && tx.lock != 0)) {
         error = "transaction header";
@@ -482,6 +516,22 @@ bool ComputeTransactionIdentities(const Transaction &tx,
     bool has_spend = false;
     bool has_coinbase = false;
     const size_t n_in = tx.inputs.size();
+    // Read inputs share the outpoint uniqueness rule with every input.
+    if (!tx.reads.empty()) {
+        std::set<std::pair<Hash32, uint32_t>> outpoints;
+        for (const auto &input : tx.inputs)
+            outpoints.emplace(input.prev_txid, input.prev_index);
+        if (outpoints.size() != n_in) {
+            error = "repeated outpoint";
+            return false;
+        }
+        for (const auto &read : tx.reads) {
+            if (!outpoints.emplace(read.prev_txid, read.prev_index).second) {
+                error = "repeated outpoint";
+                return false;
+            }
+        }
+    }
     if (n_in <= 16) {
         for (size_t i = 0; i < n_in; ++i) {
             const auto &input = tx.inputs[i];
@@ -507,7 +557,8 @@ bool ComputeTransactionIdentities(const Transaction &tx,
         }
     }
     if (has_coinbase) {
-        if (n_in != 1 || tx.inputs[0].flags != 2 || tx.lock != 0 ||
+        if (n_in != 1 || tx.inputs[0].flags != 2 || !tx.reads.empty() ||
+            tx.lock != 0 ||
             tx.outputs.empty() ||
             std::any_of(tx.outputs.begin(), tx.outputs.end(),
                         [](const Output &o) {
@@ -525,9 +576,10 @@ bool ComputeTransactionIdentities(const Transaction &tx,
         return false;
     }
 
+    const size_t n_wire_in = n_in + tx.reads.size();
     std::vector<Hash> core_leaves, full_leaves;
-    core_leaves.reserve(n_in);
-    full_leaves.reserve(n_in);
+    core_leaves.reserve(n_wire_in);
+    full_leaves.reserve(n_wire_in);
     std::vector<uint8_t> core, full;
     core.reserve(128);
     full.reserve(256);
@@ -539,6 +591,13 @@ bool ComputeTransactionIdentities(const Transaction &tx,
             return false;
         core_leaves.push_back(InputCoreLeaf(core));
         full_leaves.push_back(InputFullLeaf(full));
+    }
+    for (const auto &read : tx.reads) {
+        // A read input has no witness: its core is the whole input.
+        core.clear();
+        EncodeReadInput(read, core);
+        core_leaves.push_back(InputCoreLeaf(core));
+        full_leaves.push_back(InputFullLeaf(core));
     }
     const Hash inputs_root = IndexedTreeRoot(core_leaves);
     const Hash full_inputs_root = IndexedTreeRoot(full_leaves);
@@ -558,8 +617,8 @@ bool ComputeTransactionIdentities(const Transaction &tx,
     header[0] = 7;
     for (size_t i = 0; i < 8; ++i)
         header[4 + i] = uint8_t(tx.lock >> (8 * i));
-    header[12] = uint8_t(n_in);
-    header[13] = uint8_t(n_in >> 8);
+    header[12] = uint8_t(n_wire_in);
+    header[13] = uint8_t(n_wire_in >> 8);
     header[14] = uint8_t(tx.outputs.size());
     header[15] = uint8_t(tx.outputs.size() >> 8);
     txid = TransactionId(chain_id, header, inputs_root, outputs_root);
