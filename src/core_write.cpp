@@ -323,6 +323,17 @@ void TxToUniv(const CTransaction &tx, const BlockHash &hashBlock,
     }
 
     entry.pushKV("vin", std::move(vin));
+    if (!tx.vread.empty()) {
+        // Read inputs: coins the transaction reads without spending.
+        UniValue reads(UniValue::VARR);
+        for (const COutPoint &read : tx.vread) {
+            UniValue r(UniValue::VOBJ);
+            r.pushKV("txid", read.GetTxId().GetHex());
+            r.pushKV("vout", int64_t(read.GetN()));
+            reads.push_back(std::move(r));
+        }
+        entry.pushKV("reads", std::move(reads));
+    }
 
     UniValue vout(UniValue::VARR);
     for (unsigned int i = 0; i < tx.vout.size(); i++) {

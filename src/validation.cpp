@@ -600,6 +600,27 @@ ParallelTxScriptError V2DeferredFailure(const std::string &reason) {
  * coin with an OP_TRUE or a plain key-CHECKSIG leaf. Such scripts stage no
  * deferred records, so the transaction is verified without the VM.
  */
+/**
+ * The VM's resolved coins of a version 7 transaction: each input's coin (none
+ * for a mint) and, when `resolved` also holds them, the read coins after.
+ * Without them a read coin is unavailable to READCOIN.
+ */
+std::shared_ptr<CScriptCheck::V2ResolvedCoins>
+MakeV2ResolvedCoins(const CTransaction &tx, const std::vector<Coin> &resolved) {
+    const bool with_reads = !tx.vread.empty() &&
+                            resolved.size() == tx.vin.size() + tx.vread.size();
+    auto coins = std::make_shared<CScriptCheck::V2ResolvedCoins>(
+        with_reads ? resolved.size() : tx.vin.size());
+    for (size_t j = 0; j < coins->size(); ++j) {
+        if (j < tx.vin.size() && tx.vin[j].nFlags == 3) {
+            continue;
+        }
+        assert(!resolved[j].IsSpent());
+        (*coins)[j] = resolved[j].GetTxOut().ToV2Output();
+    }
+    return coins;
+}
+
 struct V2FastPathShape {
     std::array<lotus::v2::Hash, 16> leaf_hashes{};
     std::array<bool, 16> is_schnorr_in{};
@@ -612,8 +633,10 @@ struct V2FastPathShape {
 std::optional<V2FastPathShape>
 GetV2FastPathShape(const CTransaction &tx,
                    const std::vector<Coin> &resolved_inputs) {
+    // A transaction with read inputs commits to them in its signatures
+    // (ReadsRoot) and may read their coins: it takes the VM path.
     if (tx.nVersion != 7 || tx.vin.empty() || tx.vin.size() > 16 ||
-        tx.vout.empty()) {
+        tx.vout.empty() || !tx.vread.empty()) {
         return std::nullopt;
     }
     static const lotus::v2::Hash kOpTrueBranchLeaf =
@@ -783,7 +806,8 @@ std::optional<ParallelTxScriptError> VerifyTxScriptsFromResolvedCoins(
     lotus::v2::BatchSigCollector *sig_collector,
     bool *produced_records = nullptr, bool consensus_only = false) {
     assert(!tx.IsCoinBase());
-    assert(resolved_inputs.size() == tx.vin.size());
+    assert(resolved_inputs.size() == tx.vin.size() ||
+           resolved_inputs.size() == tx.vin.size() + tx.vread.size());
     if (produced_records) *produced_records = false;
 
     if (const auto shape = GetV2FastPathShape(tx, resolved_inputs)) {
@@ -866,17 +890,7 @@ std::optional<ParallelTxScriptError> VerifyTxScriptsFromResolvedCoins(
         [](const CTxIn &in) { return in.nFlags == 1 || in.nFlags == 3; });
     std::shared_ptr<CScriptCheck::V2ResolvedCoins> v2_resolved_coins;
     if (has_v2_input) {
-        v2_resolved_coins =
-            std::make_shared<CScriptCheck::V2ResolvedCoins>(tx.vin.size());
-        for (size_t j = 0; j < tx.vin.size(); ++j) {
-            if (tx.vin[j].nFlags == 3) {
-                (*v2_resolved_coins)[j] = std::nullopt;
-                continue;
-            }
-            assert(!resolved_inputs[j].IsSpent());
-            (*v2_resolved_coins)[j] =
-                resolved_inputs[j].GetTxOut().ToV2Output();
-        }
+        v2_resolved_coins = MakeV2ResolvedCoins(tx, resolved_inputs);
     }
 
     static const CTxOut kEmptyTxOut{};
@@ -1240,6 +1254,8 @@ bool CheckInputScriptsReusing(
 
 /**
  * Phase 1 of a V2 transaction as one check per input, for a check queue.
+ * `resolved_inputs` holds the inputs' coins and, when the transaction reads,
+ * its read coins after them.
  * The checks share `deferred`: the one that completes the last input runs
  * the transaction's final rules. Each input stages its signatures in its
  * own collector of `collectors` (one per input, owned by the caller).
@@ -1259,17 +1275,7 @@ std::vector<CScriptCheck> MakeV2InputChecks(
         [](const CTxIn &in) { return in.nFlags == 1 || in.nFlags == 3; });
     std::shared_ptr<CScriptCheck::V2ResolvedCoins> v2_resolved_coins;
     if (has_v2_input) {
-        v2_resolved_coins =
-            std::make_shared<CScriptCheck::V2ResolvedCoins>(tx.vin.size());
-        for (size_t j = 0; j < tx.vin.size(); ++j) {
-            if (tx.vin[j].nFlags == 3) {
-                (*v2_resolved_coins)[j] = std::nullopt;
-                continue;
-            }
-            assert(!resolved_inputs[j].IsSpent());
-            (*v2_resolved_coins)[j] =
-                resolved_inputs[j].GetTxOut().ToV2Output();
-        }
+        v2_resolved_coins = MakeV2ResolvedCoins(tx, resolved_inputs);
     }
     std::vector<CScriptCheck> checks;
     checks.reserve(tx.vin.size());
@@ -1641,6 +1647,21 @@ private:
         // Pre-resolved input coins and lock points captured during Pass 1 of
         // batch validation so Pass 2 can validate scripts/signatures in parallel.
         std::vector<Coin> m_resolved_inputs;
+        // The coins of the transaction's read inputs (tx.vread), in order.
+        std::vector<Coin> m_read_coins;
+        // m_resolved_inputs, then m_read_coins: the coins its scripts run
+        // with (just m_resolved_inputs when it reads nothing).
+        const std::vector<Coin> &ScriptCoins() {
+            if (m_read_coins.empty()) return m_resolved_inputs;
+            if (m_script_coins.empty()) {
+                m_script_coins = m_resolved_inputs;
+                m_script_coins.insert(m_script_coins.end(),
+                                      m_read_coins.begin(),
+                                      m_read_coins.end());
+            }
+            return m_script_coins;
+        }
+        std::vector<Coin> m_script_coins;
         // The fee the node requires of this transaction; set by
         // FinalizeDeferredPreChecks.
         Amount m_indexed_fee{Amount::zero()};
@@ -1770,7 +1791,8 @@ bool MemPoolAccept::PreChecks(ATMPArgs &args, Workspace &ws,
     TxValidationState &state = ws.m_state;
     const CCoinsViewCache &coins_cache = m_active_chainstate.CoinsTip();
 
-    if (!defer_script_checks && ws.m_precomputed && ws.m_precomputed->native) {
+    if (!defer_script_checks && ws.m_precomputed && ws.m_precomputed->native &&
+        tx.vread.empty()) {
         if (m_pool.exists(txid)) {
             return state.Invalid(TxValidationResult::TX_DUPLICATE,
                                  "txn-already-in-mempool");
@@ -1964,6 +1986,21 @@ bool MemPoolAccept::PreChecks(ATMPArgs &args, Workspace &ws,
         }
     }
 
+    // Read inputs name confirmed coins: a coin of a waiting transaction has
+    // the mempool height, which the read rule refuses. A confirmed coin that
+    // a waiting transaction spends may still be read; the reader is evicted
+    // if a block spends it first (CTxMemPool::removeForBlock).
+    for (const COutPoint &read : tx.vread) {
+        if (!coins_cache.HaveCoinInCache(read)) {
+            coins_to_uncache.push_back(read);
+        }
+        if (!Consensus::CheckReadCoin(
+                read, m_view.AccessCoin(read),
+                m_active_chainstate.m_chain.Height() + 1, state)) {
+            return false;
+        }
+    }
+
     // Bring the best block into scope.
     m_view.GetBestBlock();
 
@@ -2025,6 +2062,7 @@ bool MemPoolAccept::PreChecks(ATMPArgs &args, Workspace &ws,
     }
 
     if (defer_script_checks) {
+        // The inputs' coins, and the read coins (checked above).
         ws.m_resolved_inputs.resize(tx.vin.size());
         for (size_t i = 0; i < tx.vin.size(); ++i) {
             if (tx.vin[i].nFlags == 3) {
@@ -2033,6 +2071,10 @@ bool MemPoolAccept::PreChecks(ATMPArgs &args, Workspace &ws,
             } else {
                 ws.m_resolved_inputs[i] = m_view.AccessCoin(tx.vin[i].prevout);
             }
+        }
+        ws.m_read_coins.clear();
+        for (const COutPoint &read : tx.vread) {
+            ws.m_read_coins.push_back(m_view.AccessCoin(read));
         }
         return true;
     }
@@ -2190,6 +2232,18 @@ bool MemPoolAccept::PreChecksBatch(
             return state.Invalid(TxValidationResult::TX_MISSING_INPUTS,
                                  "bad-txns-inputs-missingorspent");
         }
+    }
+    // Read inputs name confirmed coins (see PreChecks).
+    ws.m_read_coins.clear();
+    for (const COutPoint &read : tx.vread) {
+        if (!coins_cache.HaveCoinInCache(read)) {
+            coins_to_uncache.push_back(read);
+        }
+        const Coin &coin = coins_cache.AccessCoin(read);
+        if (!Consensus::CheckReadCoin(read, coin, tip->nHeight + 1, state)) {
+            return false;
+        }
+        ws.m_read_coins.push_back(coin);
     }
 
     const std::optional<LockPoints> lock_points{
@@ -3122,7 +3176,7 @@ PackageMempoolAcceptResult MemPoolAccept::AcceptRawTxBatch(
 
                 TxSigCheckLimiter txLimiter;
                 auto err = VerifyTxScriptsFromResolvedCoins(
-                    tx, ws.m_resolved_inputs, scriptVerifyFlags,
+                    tx, ws.ScriptCoins(), scriptVerifyFlags,
                     /*sigCacheStore=*/true, tx.GetPrecomputedData(),
                     val_cache.m_signature_cache, ws.m_sig_checks_standard,
                     txLimiter, nullptr, &local_sigs,
@@ -3174,7 +3228,7 @@ PackageMempoolAcceptResult MemPoolAccept::AcceptRawTxBatch(
                     TxSigCheckLimiter txLimiter;
                     int dummy_sigchecks = 0;
                     auto err = VerifyTxScriptsFromResolvedCoins(
-                        tx, ws.m_resolved_inputs, scriptVerifyFlags,
+                        tx, ws.ScriptCoins(), scriptVerifyFlags,
                         /*sigCacheStore=*/false, tx.GetPrecomputedData(),
                         val_cache.m_signature_cache, dummy_sigchecks, txLimiter,
                         nullptr, nullptr);
@@ -3234,7 +3288,7 @@ PackageMempoolAcceptResult MemPoolAccept::AcceptRawTxBatch(
         if (!native_only) {
             TxSigCheckLimiter limiter;
             int consensus_sigchecks = 0;
-            const auto error = VerifyTxScriptsFromResolvedCoins(tx, ws.m_resolved_inputs,
+            const auto error = VerifyTxScriptsFromResolvedCoins(tx, ws.ScriptCoins(),
                 ws.m_next_block_script_verify_flags, true, tx.GetPrecomputedData(),
                 val_cache.m_signature_cache, consensus_sigchecks, limiter, nullptr, nullptr);
             if (error || consensus_sigchecks != ws.m_sig_checks_standard) {
@@ -4030,8 +4084,10 @@ NativeAdmissionPreparation::Prepare(
     Amount base_fee, SignatureCache &signature_cache,
     lotus::v2::BatchSigCollector *sig_collector) {
     AssertLockNotHeld(cs_main);
+    // A transaction with read inputs is admitted only by the ordinary path,
+    // which checks its reads.
     if (!snapshot.next_script_flags || tx.nVersion != 7 || tx.IsCoinBase() ||
-        coins.size() != tx.vin.size()) return {};
+        !tx.vread.empty() || coins.size() != tx.vin.size()) return {};
     auto result = std::shared_ptr<NativeAdmissionPreparation>(
         new NativeAdmissionPreparation(tx, snapshot, chain, std::move(coins),
                                        base_fee));
@@ -4141,7 +4197,7 @@ PrecomputeMempoolAdmission(ChainstateManager &chainman,
                            const MempoolAdmissionLimits &limits,
                            const CTxMemPool *expected_mempool) {
     AssertLockNotHeld(cs_main);
-    if (tx->nVersion == 7) {
+    if (tx->nVersion == 7 && tx->vread.empty()) {
         std::optional<std::vector<Coin>> coins;
         uint32_t flags{0};
         Amount fee{Amount::zero()};
@@ -5662,8 +5718,39 @@ bool Chainstate::PeelFastSyncBlock(
         std::vector<int> prevheights;
         size_t tx_undo_idx = 0;
 
+        // Read inputs: each read coin stands in the parent's coin set,
+        // which parent_utxo is: its root was checked against the parent
+        // header's state root above. A read coin the block also spends is
+        // there too (prior_spent_coins put it back).
+        std::vector<std::vector<Coin>> peeled_reads(block.vtx.size());
+        for (size_t t = 1; t < block.vtx.size(); ++t) {
+            const CTransaction &tx = *block.vtx[t];
+            for (const COutPoint &read : tx.vread) {
+                lotus::v2::Outpoint op{};
+                std::copy_n(read.GetTxId().begin(), 32, op.tx_id.begin());
+                op.index = read.GetN();
+                Coin coin;
+                if (const lotus::v2::Coin *found = parent_utxo.Find(op)) {
+                    coin = Coin(CTxOut::FromV2Output(found->output),
+                                static_cast<uint32_t>(found->creation_height),
+                                found->coinbase, found->fee_per_output,
+                                found->expiration_height);
+                }
+                TxValidationState read_state;
+                if (!Consensus::CheckReadCoin(read, coin, pindex->nHeight,
+                                              read_state)) {
+                    err_out = "Forward read check failed on peeled block: " +
+                              read_state.ToString();
+                    return false;
+                }
+                peeled_reads[t].push_back(std::move(coin));
+            }
+        }
+
+        size_t peeled_tx = 0;
         for (const auto &ptx : block.vtx) {
             const CTransaction &tx = *ptx;
+            const size_t t = peeled_tx++;
             if (tx.IsCoinBase()) {
                 continue;
             }
@@ -5702,7 +5789,7 @@ bool Chainstate::PeelFastSyncBlock(
                                    /*cacheFullScriptStore=*/false, txdata,
                                    m_chainman.m_validation_cache, nSigChecksTx,
                                    tx_sigcheck_limiter, &sigchecks_block_limiter,
-                                   /*pvChecks=*/nullptr)) {
+                                   /*pvChecks=*/nullptr, &peeled_reads[t])) {
                 err_out = "Forward script verification failed on peeled block: " +
                           tx_state.ToString();
                 return false;
@@ -6576,9 +6663,11 @@ bool CheckInputScripts(const CTransaction &tx, TxValidationState &state,
                        ValidationCache &validation_cache, int &nSigChecksOut,
                        TxSigCheckLimiter &txLimitSigChecks,
                        CheckInputsLimiter *pBlockLimitSigChecks,
-                       std::vector<CScriptCheck> *pvChecks) {
+                       std::vector<CScriptCheck> *pvChecks,
+                       const std::vector<Coin> *read_coins) {
     AssertLockHeld(cs_main);
     assert(!tx.IsCoinBase());
+    assert(!read_coins || read_coins->size() == tx.vread.size());
 
     if (pvChecks) {
         pvChecks->reserve(tx.vin.size());
@@ -6626,6 +6715,17 @@ bool CheckInputScripts(const CTransaction &tx, TxValidationState &state,
             const Coin &c = inputs.AccessCoin(tx.vin[j].prevout);
             assert(!c.IsSpent());
             (*resolved_coins)[j] = c.GetTxOut().ToV2Output();
+        }
+        // The read coins follow the inputs' coins. The caller checked each
+        // with Consensus::CheckReadCoin, in `read_coins` or in this view.
+        for (size_t r = 0; r < tx.vread.size(); ++r) {
+            const Coin &c =
+                read_coins ? (*read_coins)[r] : inputs.AccessCoin(tx.vread[r]);
+            if (c.IsSpent()) {
+                return state.Invalid(TxValidationResult::TX_MISSING_INPUTS,
+                                     "bad-txns-read-missing");
+            }
+            resolved_coins->push_back(c.GetTxOut().ToV2Output());
         }
     }
 
@@ -7402,6 +7502,11 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
                     block_spent_outpoints.push_back(in.prevout);
                 }
             }
+            for (const auto &read : block.vtx[i]->vread) {
+                if (!view.HaveCoinInCache(read)) {
+                    block_spent_outpoints.push_back(read);
+                }
+            }
         }
         if (!block_spent_outpoints.empty()) {
             view.PrefetchOutpointsAsync(block_spent_outpoints);
@@ -7519,7 +7624,48 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
     const bool skip_empty_script_cache =
         !fCacheResults &&
         !m_chainman.m_validation_cache.HasScriptCacheEntries();
+    // Read inputs: each read coin is found in the parent's coin set, so
+    // before any of this block's spends (and among coins created below this
+    // block). A transaction that reads has its scripts run with its inputs'
+    // coins followed by its read coins (read_resolved, by tx index); one
+    // that does not keeps its undo coins.
+    std::vector<std::vector<Coin>> read_resolved;
+    for (size_t t = 1; t < block.vtx.size() && state.IsValid(); ++t) {
+        const CTransaction &tx = *block.vtx[t];
+        if (tx.vread.empty()) {
+            continue;
+        }
+        if (read_resolved.empty()) {
+            read_resolved.resize(block.vtx.size() - 1);
+        }
+        std::vector<Coin> &coins = read_resolved[t - 1];
+        coins.reserve(tx.vin.size() + tx.vread.size());
+        coins.resize(tx.vin.size());
+        for (const COutPoint &read : tx.vread) {
+            const Coin &coin = view.AccessCoin(read);
+            TxValidationState tx_state;
+            if (!Consensus::CheckReadCoin(read, coin, pindex->nHeight,
+                                          tx_state)) {
+                state.Invalid(BlockValidationResult::BLOCK_CONSENSUS,
+                              tx_state.GetRejectReason(),
+                              tx_state.GetDebugMessage() + " in transaction " +
+                                  tx.GetId().ToString());
+                break;
+            }
+            coins.push_back(coin);
+        }
+    }
+    // Filled in after the spends below; read only from then on.
+    auto script_coins = [&](size_t t_idx) -> const std::vector<Coin> & {
+        if (read_resolved.empty() || read_resolved[t_idx].empty()) {
+            return blockundo.vtxundo[t_idx].vprevout;
+        }
+        return read_resolved[t_idx];
+    };
     for (const auto &ptx : block.vtx) {
+        if (!state.IsValid()) {
+            break;
+        }
         const CTransaction &tx = *ptx;
         const bool isCoinBase = tx.IsCoinBase();
         nInputs += tx.vin.size();
@@ -7663,6 +7809,14 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
 
         txIndex++;
     }
+    if (!read_resolved.empty() && state.IsValid()) {
+        for (size_t t_idx = 0; t_idx < read_resolved.size(); ++t_idx) {
+            if (read_resolved[t_idx].empty()) continue;
+            const auto &spent = blockundo.vtxundo[t_idx].vprevout;
+            std::copy(spent.begin(), spent.end(),
+                      read_resolved[t_idx].begin());
+        }
+    }
     const auto time_3{SteadyClock::now()};
     m_chainman.time_connect += time_3 - time_2;
     LogEvent(
@@ -7748,8 +7902,7 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
         for (size_t k = 0; k < n_pending; ++k) {
             const size_t t_idx = pending_script_txs[k].tx_index;
             const CTransaction &tx = *block.vtx[t_idx + 1];
-            const std::vector<Coin> &resolved_inputs =
-                blockundo.vtxundo[t_idx].vprevout;
+            const std::vector<Coin> &resolved_inputs = script_coins(t_idx);
             if (tx.nVersion != 7 || tx.vin.empty() ||
                 GetV2FastPathShape(tx, resolved_inputs)) {
                 pool_ks.push_back(k);
@@ -7792,7 +7945,7 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
                 const size_t t_idx = pending_script_txs[k].tx_index;
                 const CTransaction &tx = *block.vtx[t_idx + 1];
                 const std::vector<Coin> &resolved_inputs =
-                    blockundo.vtxundo[t_idx].vprevout;
+                    script_coins(t_idx);
                 const PrecomputedTransactionData &txdata = tx.GetPrecomputedData();
                 auto err = VerifyTxScriptsFromResolvedCoins(
                     tx, resolved_inputs, flags, fCacheResults, txdata,
@@ -7843,7 +7996,7 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
             TxSigCheckLimiter dummy_block_limiter =
                 TxSigCheckLimiter::getDisabled();
             return VerifyTxScriptsFromResolvedCoins(
-                tx, blockundo.vtxundo[t_idx].vprevout, flags,
+                tx, script_coins(t_idx), flags,
                 /*cache_results=*/false, tx.GetPrecomputedData(),
                 m_chainman.m_validation_cache.m_signature_cache,
                 dummy_sigchecks, dummy_tx_limiter, &dummy_block_limiter,
