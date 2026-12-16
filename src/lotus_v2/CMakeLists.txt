@@ -174,6 +174,34 @@ add_custom_target(check-lotus-v2-incremental-utxo
 find_package(OpenSSL REQUIRED COMPONENTS Crypto)
 
 
+# ML-DSA (FIPS 204), the pinned pq-crystals reference code (vendor/mldsa,
+# README.lotus there). Each parameter set is the same sources compiled with
+# its DILITHIUM_MODE, which puts every symbol in that mode's namespace; the
+# SHAKE code is shared. randombytes() is renamed to the node's hook in
+# mldsa.cpp: verification never calls it.
+set(_lotus_mldsa_ref "${CMAKE_CURRENT_SOURCE_DIR}/vendor/mldsa/ref")
+set(_lotus_mldsa_mode_sources
+    ${_lotus_mldsa_ref}/sign.c ${_lotus_mldsa_ref}/packing.c
+    ${_lotus_mldsa_ref}/polyvec.c ${_lotus_mldsa_ref}/poly.c
+    ${_lotus_mldsa_ref}/ntt.c ${_lotus_mldsa_ref}/reduce.c
+    ${_lotus_mldsa_ref}/rounding.c ${_lotus_mldsa_ref}/symmetric-shake.c)
+add_library(lotus_v2_mldsa STATIC mldsa.cpp ${_lotus_mldsa_ref}/fips202.c)
+foreach(_lotus_mldsa_mode 2 3)
+    add_library(lotus_v2_mldsa${_lotus_mldsa_mode} OBJECT ${_lotus_mldsa_mode_sources})
+    target_compile_definitions(lotus_v2_mldsa${_lotus_mldsa_mode} PRIVATE
+        DILITHIUM_MODE=${_lotus_mldsa_mode} randombytes=lotus_mldsa_randombytes)
+    set_target_properties(lotus_v2_mldsa${_lotus_mldsa_mode} PROPERTIES
+        POSITION_INDEPENDENT_CODE ON)
+    target_sources(lotus_v2_mldsa PRIVATE
+        $<TARGET_OBJECTS:lotus_v2_mldsa${_lotus_mldsa_mode}>)
+endforeach()
+target_compile_definitions(lotus_v2_mldsa PRIVATE randombytes=lotus_mldsa_randombytes)
+
+add_executable(test_lotus_v2_mldsa test_mldsa.cpp)
+target_link_libraries(test_lotus_v2_mldsa PRIVATE lotus_v2_mldsa univalue)
+add_test(NAME lotus_v2_mldsa
+    COMMAND test_lotus_v2_mldsa ${CMAKE_CURRENT_SOURCE_DIR}/mldsa_test)
+
 add_library(lotus_v2_validation STATIC
     transaction.cpp signing.cpp vm.cpp vm_simulation.cpp field_size.cpp
     monetary.cpp block_wire.cpp block_cost.cpp
