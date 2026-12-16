@@ -157,6 +157,16 @@ uint64_t FindHighHashNonce(CBlockHeader header, uint32_t nonce_prefix,
 
 } // namespace
 
+namespace lotus::v2::node {
+struct PoolDifficultyTest {
+    static void Adjust(MiningPoolManager &pool, PoolWorker &worker,
+                       int64_t now_ms, const Consensus::Params &params) {
+        std::lock_guard<std::mutex> lock(pool.m_mutex);
+        pool.UpdateVarDiffLocked(worker, now_ms, params);
+    }
+};
+} // namespace lotus::v2::node
+
 struct MiningPoolTestSetup : TestChain100Setup {
     MiningPoolTestSetup() {
         LetRealTimeTargetPass();
@@ -355,6 +365,27 @@ BOOST_AUTO_TEST_CASE(pool_unsigned_fields_and_spacing) {
     pool->SetTargetSpacingSec(86401);
     BOOST_CHECK_EQUAL(pool->GetPoolInfoJSON()
                           .find_value("target_spacing_sec").getInt<int>(), 86400);
+}
+
+BOOST_AUTO_TEST_CASE(rapid_share_target_floors) {
+    using lotus::v2::node::PoolDifficultyTest;
+    auto params = GetConfig().GetChainParams().GetConsensus();
+    auto pool = node::GetMiningPool(m_node);
+    pool->SetTargetSpacingSec(5);
+    const arith_uint256 start = (UintToArith256(params.powLimit) / 10000) * 10000;
+    for (bool regtest : {false, true}) {
+        params.fPowNoRetargeting = regtest;
+        lotus::v2::node::PoolWorker worker;
+        worker.share_target = ArithToUint256(start);
+        PoolDifficultyTest::Adjust(*pool, worker, 1000, params);
+        BOOST_CHECK(UintToArith256(worker.share_target) == start);
+        const uint32_t percent = regtest ? 85 : 25;
+        PoolDifficultyTest::Adjust(*pool, worker, 1001, params);
+        BOOST_CHECK(UintToArith256(worker.share_target) == start / 100 * percent);
+        PoolDifficultyTest::Adjust(*pool, worker, 1002, params);
+        BOOST_CHECK(UintToArith256(worker.share_target) ==
+                    start / 10000 * percent * percent);
+    }
 }
 
 BOOST_AUTO_TEST_CASE(job_generation_nonce_prefix_and_vardiff) {
