@@ -488,6 +488,9 @@ BOOST_FIXTURE_TEST_CASE(test_v2_status_fee_rate, LaunchChain100Setup) {
 
         const cn::HttpResponse json = status({{"Accept", "application/json"}});
         const std::string text(json.body.begin(), json.body.end());
+        std::array<uint8_t, 32> tip_hash_rev{};
+        std::reverse_copy(tip_hash.begin(), tip_hash.end(),
+                          tip_hash_rev.begin());
         BOOST_CHECK(
             text.find(strprintf("\"fee_rate\":{\"atoms_per_kcu\":\"%d\","
                                 "\"height\":\"%d\","
@@ -495,7 +498,7 @@ BOOST_FIXTURE_TEST_CASE(test_v2_status_fee_rate, LaunchChain100Setup) {
                                 "\"block_id\":\"%s\"}",
                                 node_rate.atoms_per_kcu, node_rate.height,
                                 node_rate.floor_atoms_per_kcu,
-                                EncodeBase64(tip_hash))) !=
+                                EncodeBase64(tip_hash_rev))) !=
             std::string::npos);
 
         mineBlocks(1);
