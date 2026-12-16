@@ -7,6 +7,7 @@
 
 #include <consensus/amount.h>
 #include <key.h>
+#include <consensus/chain_anchor.h>
 #include <policy/policy.h>
 #include <primitives/transaction.h>
 #include <script/script.h>
@@ -40,9 +41,18 @@ bool MutableTransactionSignatureCreator::CreateSig(
         return false;
     }
 
+    uint32_t flags = SCRIPT_ENABLE_SIGHASH_FORKID;
+    // ADR 004, rules 2 and 3: when the chain-anchor rules are active at the
+    // tip, sign against the anchor and under the NONE/SINGLE refusal, so the
+    // signature this produces verifies exactly as block and mempool
+    // validation will check it (they derive the same rule per block from
+    // SCRIPT_ENABLE_CHAIN_ANCHOR instead of the runtime state).
+    if (IsChainAnchorRuleActive()) {
+        flags |= SCRIPT_ENABLE_CHAIN_ANCHOR;
+    }
     uint256 hash;
     if (!SignatureHash(hash, execdata, scriptCode, m_txto, nIn, sigHashType,
-                       amount, &m_txdata)) {
+                       amount, &m_txdata, flags)) {
         return false;
     }
     if (!key.SignECDSA(hash, vchSig)) {
@@ -220,6 +230,13 @@ uint32_t GetSigningVerifyFlags(SigHashType sigHashType) {
     // signature this helper just produced would be reported as invalid.
     if (sigHashType.getForkValue() == CHAIN_FORK_ID) {
         flags |= SCRIPT_ENABLE_REPLAY_PROTECTION;
+    }
+    // ADR 004, rules 2 and 3: when the chain-anchor rules are active at the
+    // tip, the signature this helper accompanies commits the chain anchor and
+    // was produced under the NONE/SINGLE refusal. Verify against the same
+    // domain, or the just-produced signature would be reported as invalid.
+    if (IsChainAnchorRuleActive()) {
+        flags |= SCRIPT_ENABLE_CHAIN_ANCHOR;
     }
     // An explicit SIGHASH_LOTUS request must not be phaseout-rejected by the
     // local completeness check. Relay policy enforces the phaseout on

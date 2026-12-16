@@ -1,0 +1,157 @@
+{
+  "fixture": {
+    "version": 2,
+    "inputs": [
+      {
+        "prevout_txid": "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
+        "prevout_index": 0,
+        "prevout_script_hex": "76a914010101010101010101010101010101010101010188ac",
+        "amount_sats": 100000000,
+        "sequence": "0xffffffff"
+      }
+    ],
+    "outputs": [
+      {
+        "value_sats": 50000000,
+        "script_hex": "76a914020202020202020202020202020202020202020288ac"
+      },
+      {
+        "value_sats": 40000000,
+        "script_hex": "76a914030303030303030303030303030303030303030388ac"
+      },
+      {
+        "value_sats": -2,
+        "script_hex": "76a9143cef0aa1e78a891f8aa34e08831605e085fbc67488ac"
+      }
+    ],
+    "locktime": 0
+  },
+  "anchors": {
+    "mainnet": {
+      "height": 1428771,
+      "hex_display": "00000000004111e12901565a58cf742179df60679dba1c47696ba0cff0f6927c"
+    },
+    "testnet": {
+      "height": 0,
+      "hex_display": "00000000080a6c9633aae9d24b9acda10d7e6b028e7aa714069798d18ca7bad1"
+    },
+    "regtest": {
+      "height": 0,
+      "hex_display": "106050de32db2a668422cc34aa0f96d739d4189b8e5d6e763deeca527bba9c9f"
+    }
+  },
+  "gates": {
+    "mainnet": { "fork_id": 1797886200, "split_marker": 1797886200 },
+    "testnet": { "fork_id": 1796071800, "split_marker": 1796849400 },
+    "regtest": "mainnet defaults, -splitmarkeractivationtime override"
+  },
+  "sighash_types": {
+    "all_forkid": "0x4c4f5441",
+    "all_forkid_acp": "0x4c4f54c1",
+    "all_lotus": "0x4c4f5461",
+    "all_lotus_acp": "0x4c4f54e1",
+    "legacy_all": "0x4c4f5401"
+  },
+  "vectors": [
+    {
+      "id": "bip143-all-forkid-without-anchor",
+      "algorithm": "bip143",
+      "anyonecanpay": false,
+      "gate": "without_anchor",
+      "digest_display": "d6393db8a867e934da37aa56bb5bc587f6e83c704ecec8f756ef70447f014de6"
+    },
+    {
+      "id": "bip143-all-forkid-with-anchor",
+      "algorithm": "bip143",
+      "anyonecanpay": false,
+      "gate": "with_anchor",
+      "digest_display": "78344d898c9ea04c5ca6d7f6bd5d97578cc648cb47d43632e36ad6236944396c"
+    },
+    {
+      "id": "bip143-all-forkid-acp-without-anchor",
+      "algorithm": "bip143",
+      "anyonecanpay": true,
+      "gate": "without_anchor",
+      "digest_display": "311438a003b3a4755667226cd1768e60385ee6be9a0013b1fb729564d630839b"
+    },
+    {
+      "id": "bip143-all-forkid-acp-with-anchor",
+      "algorithm": "bip143",
+      "anyonecanpay": true,
+      "gate": "with_anchor",
+      "digest_display": "0234c1b52c522fb1d6de324265b1eae89352c4e64f925c7702feae15d0cb9bca"
+    },
+    {
+      "id": "lotus-all-without-anchor",
+      "algorithm": "lotus",
+      "anyonecanpay": false,
+      "gate": "without_anchor",
+      "digest_display": "85274f3a10316a3f5437ce5a54a55052bd36adb09ed8323c255d7b3cb03daff6"
+    },
+    {
+      "id": "lotus-all-with-anchor",
+      "algorithm": "lotus",
+      "anyonecanpay": false,
+      "gate": "with_anchor",
+      "digest_display": "dd46aecfa890c7cbdcbcef1922df9a7de29ade408acd7a06d942d6082b30dd73"
+    },
+    {
+      "id": "lotus-all-acp-without-anchor",
+      "algorithm": "lotus",
+      "anyonecanpay": true,
+      "gate": "without_anchor",
+      "digest_display": "d6148f5dcfbde21db0f23b7bb8f89b4116642ec8abdb612be51864203185268d"
+    },
+    {
+      "id": "lotus-all-acp-with-anchor",
+      "algorithm": "lotus",
+      "anyonecanpay": true,
+      "gate": "with_anchor",
+      "digest_display": "f2c0e3456e0c51e366185a697f4efea6dd65e1b72582b0e3b32975a3ea55fda8"
+    },
+    {
+      "id": "lotus-taproot-all-without-anchor",
+      "algorithm": "lotus_taproot",
+      "anyonecanpay": false,
+      "gate": "without_anchor",
+      "exec_data": {
+        "executed_script_hex": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "codeseparator_pos": "0xffffffff"
+      },
+      "digest_display": "150ea352acf278672f1339e21da57b9f0b61d62d656aa787dd1ffebeb817303a"
+    },
+    {
+      "id": "lotus-taproot-all-with-anchor",
+      "algorithm": "lotus_taproot",
+      "anyonecanpay": false,
+      "gate": "with_anchor",
+      "exec_data": {
+        "executed_script_hex": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "codeseparator_pos": "0xffffffff"
+      },
+      "digest_display": "d412879cfe0d1d6d6c2906b50ce5e780b3add847d380f25f459844d2e86bd8f8"
+    },
+    {
+      "id": "legacy-all-without-anchor",
+      "algorithm": "legacy",
+      "anyonecanpay": false,
+      "gate": "without_anchor",
+      "digest_display": "d7c9e838fb228236b72d683fc1e6d3d2d40ce77aad7a8edc422e01d85b7ffa99"
+    },
+    {
+      "id": "legacy-all-with-anchor",
+      "algorithm": "legacy",
+      "anyonecanpay": false,
+      "gate": "with_anchor",
+      "digest_display": "459b36965876c23fb2b5df95be70d207e7e24114b96a699a403f71d420a2451a"
+    }
+  ],
+  "refusals": "SIGHASH_NONE and SIGHASH_SINGLE (±ANYONECANPAY) are refused by the chain anchor rule while the split marker rules are active",
+  "marker": {
+    "script_hex": "76a9143cef0aa1e78a891f8aa34e08831605e085fbc67488ac",
+    "value_sats": -2,
+    "position": "last",
+    "payload_hex": "3cef0aa1e78a891f8aa34e08831605e085fbc674",
+    "marker_string": "Lotus split marker:00000000004111e12901565a58cf742179df60679dba1c47696ba0cff0f6927c"
+  }
+}

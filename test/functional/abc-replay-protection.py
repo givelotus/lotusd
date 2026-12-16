@@ -24,6 +24,11 @@ from test_framework.util import assert_equal, assert_raises_rpc_error
 # far into the future
 REPLAY_PROTECTION_START_TIME = 2000000000
 
+# The split marker rules (ADR 004, rule 1) are gated by the 2nd Kings
+# instant and are another test's scope; pin that activation past this
+# test's mocktime ceiling.
+SECOND_KINGS_OFF_TIME = 9999999999
+
 # The chain-specific fork id committed by the replay-protection transform.
 # Must match CHAIN_FORK_ID in src/script/sighashtype.h.
 CHAIN_FORK_ID = 0x4C4F54
@@ -52,6 +57,7 @@ class ReplayProtectionTest(BitcoinTestFramework, BlockTestMixin):
     extra_args = [
         [
             f"-replayprotectionactivationtime={REPLAY_PROTECTION_START_TIME}",
+            "-secondkingsactivationtime={}".format(SECOND_KINGS_OFF_TIME),
             "-acceptnonstdtxn=1",
         ]
     ]

@@ -7,9 +7,11 @@
 #include <blockindex.h>
 #include <chain.h>
 #include <coins.h>
+#include <consensus/activation.h>
 #include <consensus/amount.h>
 #include <consensus/consensus.h>
 #include <consensus/params.h>
+#include <consensus/split_marker.h>
 #include <consensus/validation.h>
 #include <primitives/transaction.h>
 #include <script/script_flags.h>
@@ -52,6 +54,46 @@ bool ContextualCheckTransaction(const Consensus::Params &params,
     if (::GetSerializeSize(tx) < MIN_TX_SIZE) {
         return state.Invalid(TxValidationResult::TX_CONSENSUS,
                              "bad-txns-undersize");
+    }
+
+    // From the 2nd Kings activation (ADR 004, rule 1), every non-coinbase
+    // transaction must end with the marker, and the marker script may appear
+    // nowhere else: any output carrying it must be the last output with
+    // exactly -2 satoshis. The coinbase may not carry the marker script at
+    // all — any position, any value: the marker belongs to the spend
+    // provenance of the transactions it closes, and a coinbase carrying it
+    // would mint a marker-shaped output nothing can account for.
+    //
+    // These shape rules live here rather than in CheckTransactionCommon so
+    // they activate with the gate. Below it, a transaction carrying the
+    // marker template outside the compliant position is just a transaction
+    // with an ordinary output, and nothing about it stalls the chain across
+    // the activation.
+    if (IsSecondKingsEnabled(params, nMedianTimePast)) {
+        if (tx.IsCoinBase()) {
+            for (const CTxOut &txout : tx.vout) {
+                if (IsSplitMarkerScript(txout.scriptPubKey)) {
+                    return state.Invalid(TxValidationResult::TX_CONSENSUS,
+                                         "bad-txns-split-marker");
+                }
+            }
+        } else {
+            for (size_t i = 0; i < tx.vout.size(); i++) {
+                const CTxOut &txout = tx.vout[i];
+                if (IsSplitMarkerScript(txout.scriptPubKey) &&
+                    (i + 1 != tx.vout.size() ||
+                     txout.nValue != SPLIT_MARKER_VALUE)) {
+                    return state.Invalid(TxValidationResult::TX_CONSENSUS,
+                                         "bad-txns-split-marker");
+                }
+            }
+
+            if (!tx.vout.empty() &&
+                !IsSplitMarkerScript(tx.vout.back().scriptPubKey)) {
+                return state.Invalid(TxValidationResult::TX_CONSENSUS,
+                                     "bad-txns-split-marker-missing");
+            }
+        }
     }
 
     return true;

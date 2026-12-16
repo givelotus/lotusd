@@ -184,6 +184,10 @@ static void ValidateCheckInputsForAllFlags(
     MMIXLinearCongruentialGenerator lcg;
     for (int i = 0; i < 4096; i++) {
         uint32_t test_flags = lcg.next() | required_flags;
+        // SCRIPT_ENABLE_CHAIN_ANCHOR is derived per block from the 2nd
+        // Kings instant and never appears in an arbitrary flag sweep; the
+        // signatures this sweep checks are made without the anchor.
+        test_flags &= ~SCRIPT_ENABLE_CHAIN_ANCHOR;
         TxValidationState state;
 
         int nSigChecksDirect = 0xf00d;

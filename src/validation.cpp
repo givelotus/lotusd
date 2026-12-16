@@ -25,8 +25,10 @@
 #include <config.h>
 #include <consensus/activation.h>
 #include <consensus/amount.h>
+#include <consensus/chain_anchor.h>
 #include <consensus/consensus.h>
 #include <consensus/merkle.h>
+#include <consensus/split_marker.h>
 #include <consensus/tx_check.h>
 #include <consensus/tx_verify.h>
 #include <consensus/validation.h>
@@ -257,6 +259,45 @@ uint32_t GetChainForkId(const ChainstateManager &chainman) {
         return CHAIN_FORK_ID;
     }
     return 0;
+}
+
+void SeedChainAnchor(const Consensus::Params &params,
+                     const ChainstateManager &chainman) {
+    AssertLockHeld(::cs_main);
+    const CBlockIndex *tip = chainman.ActiveChain().Tip();
+
+    // The anchor rules are active at the tip's median time past, the same
+    // instant the SCRIPT_ENABLE_CHAIN_ANCHOR script flag is derived from for
+    // the next block. Signing surfaces read this runtime state (verification
+    // derives it per block from the script flags instead, so it never decides
+    // block validation).
+    SetChainAnchorRuleActive(IsSecondKingsEnabled(
+        params, tip ? tip->GetMedianTimePast() : 0));
+
+    // The anchor is this chain's own block at the anchor height, read from
+    // the block index (never a compiled constant, so verbatim adoption on
+    // another chain commits that chain's block). Testnet and regtest anchor
+    // the genesis block because their params.chainAnchorHeight is 0. Until
+    // the block is observed the anchor stays unset and every gated signature
+    // hash fails; it is never fallen back to a zero hash.
+    if (!GetChainAnchorBlockHash().IsNull()) {
+        return;
+    }
+    const int height = params.chainAnchorHeight;
+    const CBlockIndex *anchor =
+        (tip && tip->nHeight >= height) ? chainman.ActiveChain()[height]
+                                        : nullptr;
+    if (anchor != nullptr) {
+        SetChainAnchorBlockHash(anchor->GetBlockHash());
+        LogPrintf("Chain anchor seeded at height %d: %s\n",
+                  height, anchor->GetBlockHash().ToString());
+    }
+}
+
+uint256 GetChainAnchor(const ChainstateManager &chainman) {
+    LOCK(::cs_main);
+    SeedChainAnchor(chainman.GetConsensus(), chainman);
+    return GetChainAnchorBlockHash();
 }
 
 namespace {
@@ -3829,6 +3870,13 @@ DisconnectResult ApplyBlockUndo(CBlockUndo &&blockUndo, const CBlock &block,
                 continue;
             }
 
+            // The split marker was never added by AddCoin (ADR 004, rule 1),
+            // so skip it here like an unspendable output rather than
+            // reporting the disconnect as unclean.
+            if (IsSplitMarkerOutput(tx.vout[o])) {
+                continue;
+            }
+
             COutPoint out(txid, o);
             Coin coin;
             bool is_spent = view.SpendCoin(out, &coin);
@@ -3867,6 +3915,15 @@ static uint32_t GetNextBlockScriptFlags(const CBlockIndex *pindex,
             consensusparams, pindex,
             chainman.m_options.replay_protection_activation_time)) {
         flags |= SCRIPT_ENABLE_REPLAY_PROTECTION;
+    }
+
+    // The chain-anchor rules (ADR 004, rules 2 and 3: append the chain's
+    // anchor block hash to every signature preimage and refuse
+    // SIGHASH_NONE / SIGHASH_SINGLE) ride the 2nd Kings activation. They
+    // must not ride SCRIPT_ENABLE_REPLAY_PROTECTION, which is already active
+    // on testnet.
+    if (IsSecondKingsEnabled(consensusparams, pindex->GetMedianTimePast())) {
+        flags |= SCRIPT_ENABLE_CHAIN_ANCHOR;
     }
 
     // Taproot and SIGHASH_LOTUS are disabled until Second Samuel activation
@@ -4145,6 +4202,13 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
                     if (tx.vout[o].scriptPubKey.IsUnspendable()) {
                         continue;
                     }
+                    // The split marker was never added by AddCoin
+                    // (ADR 004, rule 1): mirror the skip here so the
+                    // rollback does not try to spend a coin that is not
+                    // there.
+                    if (IsSplitMarkerOutput(tx.vout[o])) {
+                        continue;
+                    }
                     const bool ok = view.SpendCoin(COutPoint(txid, o));
                     Assume(ok);
                 }
@@ -4154,6 +4218,9 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
                 const TxId &txid = tx.GetId();
                 for (size_t o = 0; o < added_partial_out_count; ++o) {
                     if (tx.vout[o].scriptPubKey.IsUnspendable()) {
+                        continue;
+                    }
+                    if (IsSplitMarkerOutput(tx.vout[o])) {
                         continue;
                     }
                     const bool ok = view.SpendCoin(COutPoint(txid, o));
@@ -6349,6 +6416,10 @@ bool Chainstate::ActivateBestChain(BlockValidationState &state,
             // randomly have it cause a problem in a race.
             m_chainman.CheckBlockIndex();
 
+            // Keep the chain anchor and its rule state in step with the tip
+            // (ADR 004, rules 2 and 3). Idempotent and cheap.
+            SeedChainAnchor(m_chainman.GetConsensus(), m_chainman);
+
             if (blocks_connected) {
                 const CBlockIndex *pindexFork = m_chain.FindFork(starting_tip);
                 bool still_in_ibd = m_chainman.IsInitialBlockDownload();
@@ -8226,6 +8297,12 @@ bool Chainstate::LoadChainTip() {
                FormatISO8601DateTime(tip->GetBlockTime()))
         .Field(BCLog::LogField::VerificationProgress,
                GuessVerificationProgress(m_chainman.GetParams().TxData(), tip));
+
+    // Seed the chain anchor from the loaded tip before anything can verify or
+    // sign against it (ADR 004, rule 2). On testnet and regtest this is the
+    // genesis block; on mainnet it lands once the index covers height
+    // 1,428,771.
+    SeedChainAnchor(m_chainman.GetConsensus(), m_chainman);
     return true;
 }
 

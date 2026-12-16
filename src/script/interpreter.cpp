@@ -7,6 +7,7 @@
 #include <script/interpreter.h>
 
 #include <coins.h>
+#include <consensus/chain_anchor.h>
 #include <consensus/merkle.h>
 #include <crypto/ripemd160.h>
 #include <crypto/sha256.h>
@@ -1726,6 +1727,7 @@ void SigHashCache::Store(const SigHashType &hash_type,
 template <class T>
 bool SignatureHashLegacy(uint256 &sighashOut, const CScript &scriptCode,
                          const T &txTo, uint32_t nIn, SigHashType sigHashType,
+                         const uint256 &chainAnchor,
                          SigHashCache *sighash_cache = nullptr) {
     // Check for invalid use of SIGHASH_SINGLE
     if ((sigHashType.getBaseType() == BaseSigHashType::SINGLE) &&
@@ -1741,6 +1743,12 @@ bool SignatureHashLegacy(uint256 &sighashOut, const CScript &scriptCode,
     if (sighash_cache && sighash_cache->Load(sigHashType, scriptCode, ss)) {
         // Add sighash type and hash.
         ss << sigHashType;
+        // ADR 004, rule 2: the preimage ends with the validating chain's
+        // anchor block hash in internal byte order. A null anchor leaves the
+        // ADR 003 preimage untouched.
+        if (!chainAnchor.IsNull()) {
+            ss << chainAnchor;
+        }
         sighashOut = ss.GetHash();
         return true;
     }
@@ -1756,6 +1764,9 @@ bool SignatureHashLegacy(uint256 &sighashOut, const CScript &scriptCode,
         sighash_cache->Store(sigHashType, scriptCode, ss);
     }
     ss << sigHashType;
+    if (!chainAnchor.IsNull()) {
+        ss << chainAnchor;
+    }
     sighashOut = ss.GetHash();
     return true;
 }
@@ -1765,6 +1776,7 @@ bool SignatureHashBIP143(uint256 &sighashOut, const CScript &scriptCode,
                          const T &txTo, uint32_t nIn, SigHashType sigHashType,
                          const Amount amount,
                          const PrecomputedTransactionData *cache,
+                         const uint256 &chainAnchor,
                          SigHashCache *sighash_cache = nullptr) {
     HashWriter ss{};
 
@@ -1772,6 +1784,12 @@ bool SignatureHashBIP143(uint256 &sighashOut, const CScript &scriptCode,
     if (sighash_cache && sighash_cache->Load(sigHashType, scriptCode, ss)) {
         // Add sighash type and hash.
         ss << sigHashType;
+        // ADR 004, rule 2: the preimage ends with the validating chain's
+        // anchor block hash in internal byte order. A null anchor leaves the
+        // ADR 003 preimage untouched.
+        if (!chainAnchor.IsNull()) {
+            ss << chainAnchor;
+        }
         sighashOut = ss.GetHash();
         return true;
     }
@@ -1824,6 +1842,12 @@ bool SignatureHashBIP143(uint256 &sighashOut, const CScript &scriptCode,
     }
     // Sighash type
     ss << sigHashType;
+    // ADR 004, rule 2: the preimage ends with the validating chain's anchor
+    // block hash in internal byte order. A null anchor leaves the ADR 003
+    // preimage untouched.
+    if (!chainAnchor.IsNull()) {
+        ss << chainAnchor;
+    }
 
     sighashOut = ss.GetHash();
     return true;
@@ -1834,7 +1858,8 @@ bool SignatureHashLotus(uint256 &hash_out,
                         const std::optional<ScriptExecutionData> &execdata,
                         const T &tx_to, uint32_t in_pos,
                         SigHashType sig_hash_type,
-                        const PrecomputedTransactionData &cache) {
+                        const PrecomputedTransactionData &cache,
+                        const uint256 &chainAnchor) {
     uint8_t ext_flag = bool(execdata);
     assert(in_pos < tx_to.vin.size());
 
@@ -1891,6 +1916,12 @@ bool SignatureHashLotus(uint256 &hash_out,
         ss << uint8_t(cache.m_outputs_merkle_height);
     }
     ss << tx_to.nLockTime;
+    // ADR 004, rule 2: the preimage ends with the validating chain's anchor
+    // block hash in internal byte order, taproot exec data included. A null
+    // anchor leaves the ADR 003 preimage untouched.
+    if (!chainAnchor.IsNull()) {
+        ss << chainAnchor;
+    }
 
     hash_out = ss.GetHash();
     return true;
@@ -1905,6 +1936,30 @@ bool SignatureHash(uint256 &sighashOut,
                    SigHashCache *sighash_cache) {
     assert(nIn < txTo.vin.size());
 
+    // The chain anchor is fetched once and passed to whichever serializer
+    // runs; it stays null whenever the gate is off so those preimages are
+    // byte-identical to ADR 003.
+    uint256 chainAnchor;
+    if (flags & SCRIPT_ENABLE_CHAIN_ANCHOR) {
+        // ADR 004, rule 3: NONE and SINGLE signatures still verify after the
+        // split marker is deleted, so from the gate they are refused here, at
+        // the single dispatch both signing and verifying go through.
+        const BaseSigHashType baseType = sigHashType.getBaseType();
+        if (baseType == BaseSigHashType::NONE ||
+            baseType == BaseSigHashType::SINGLE) {
+            return false;
+        }
+
+        // ADR 004, rule 2: every signature commits the validating chain's
+        // anchor block. The anchor is read from the chain, not compiled in;
+        // until it has been seeded no gated signature hash exists, and it is
+        // never fallen back to a zero hash.
+        chainAnchor = GetChainAnchorBlockHash();
+        if (chainAnchor.IsNull()) {
+            return false;
+        }
+    }
+
     if (flags & SCRIPT_ENABLE_REPLAY_PROTECTION) {
         // Commit the signature to this chain's fork id. Signatures made for
         // another chain (including one using the old 0xffdead transform) are
@@ -1914,10 +1969,11 @@ bool SignatureHash(uint256 &sighashOut,
 
     if (sigHashType.isLegacy() || !(flags & SCRIPT_ENABLE_SIGHASH_FORKID)) {
         return SignatureHashLegacy(sighashOut, scriptCode, txTo, nIn,
-                                   sigHashType, sighash_cache);
+                                   sigHashType, chainAnchor, sighash_cache);
     } else if (sigHashType.hasForkId()) {
         return SignatureHashBIP143(sighashOut, scriptCode, txTo, nIn,
-                                   sigHashType, amount, cache, sighash_cache);
+                                   sigHashType, amount, cache, chainAnchor,
+                                   sighash_cache);
     } else if (sigHashType.hasLotus()) {
         assert(cache);
         if (flags & SCRIPT_DISABLE_TAPROOT_SIGHASH_LOTUS) {
@@ -1925,7 +1981,7 @@ bool SignatureHash(uint256 &sighashOut,
             return false;
         }
         return SignatureHashLotus(sighashOut, execdata, txTo, nIn, sigHashType,
-                                  *cache);
+                                  *cache, chainAnchor);
     } else {
         // reserved sigHashType 0x20
         return false;

@@ -191,6 +191,27 @@ bool FatalError(kernel::Notifications &notifications,
 uint32_t GetChainForkId(const ChainstateManager &chainman);
 
 /**
+ * The validating chain's block hash at the anchor height (ADR 004, rule 2),
+ * read from the block index with cs_main held, or a null uint256 while the
+ * anchor block has not been observed yet (gated signature hashing then fails
+ * instead of falling back to a zero anchor). Signing surfaces use this to
+ * know what they commit to; verification derives the same value from the
+ * SCRIPT_ENABLE_CHAIN_ANCHOR script flag and the seeded runtime anchor.
+ */
+uint256 GetChainAnchor(const ChainstateManager &chainman);
+
+/**
+ * Seed the runtime chain anchor and the anchor-rule state from the active
+ * chain. Reads the block at the anchor height from the block index with
+ * cs_main held: the anchor is this chain's own block at that height, never a
+ * compiled constant (ADR 004, rule 2). Call after the tip is set at startup
+ * and whenever the tip changes. Testnet and regtest anchor the genesis block
+ * (their params.chainAnchorHeight is 0).
+ */
+void SeedChainAnchor(const Consensus::Params &params,
+                     const ChainstateManager &chainman);
+
+/**
  * Guess verification progress (as a fraction between 0.0=genesis and
  * 1.0=current tip).
  */

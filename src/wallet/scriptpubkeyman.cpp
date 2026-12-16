@@ -5,6 +5,7 @@
 #include <chainparams.h>
 #include <common/args.h>
 #include <config.h>
+#include <consensus/chain_anchor.h>
 #include <key_io.h>
 #include <logging.h>
 #include <node/types.h>
@@ -578,6 +579,14 @@ std::optional<PSBTError>
 LegacyScriptPubKeyMan::FillPSBT(PartiallySignedTransaction &psbtx,
                                 SigHashType sighash_type, bool sign,
                                 bool bip32derivs, bool finalize) const {
+    // ADR 004, rule 3: while the chain-anchor rules are active, a request to
+    // sign a PSBT input with SIGHASH_NONE or SIGHASH_SINGLE is refused here
+    // as well as at the RPC layer, so no caller slips a disallowed signature
+    // past the refusal.
+    if (sign && ChainAnchorRuleRefusesSigHash(sighash_type)) {
+        return PSBTError::SIGHASH_MISMATCH;
+    }
+
     for (size_t i = 0; i < psbtx.tx->vin.size(); ++i) {
         PSBTInput &input = psbtx.inputs.at(i);
 
@@ -591,6 +600,14 @@ LegacyScriptPubKeyMan::FillPSBT(PartiallySignedTransaction &psbtx,
         if (sign && input.sighash_type != std::nullopt &&
             input.sighash_type->withForkValue(sighash_type.getForkValue()) !=
                 sighash_type) {
+            return PSBTError::SIGHASH_MISMATCH;
+        }
+
+        // ADR 004, rule 3: an input that names NONE or SINGLE itself is
+        // refused the same way (unset inputs carry no sighash type and are
+        // not).
+        if (sign && input.sighash_type.has_value() &&
+            ChainAnchorRuleRefusesSigHash(*input.sighash_type)) {
             return PSBTError::SIGHASH_MISMATCH;
         }
 
@@ -2207,6 +2224,12 @@ std::optional<PSBTError>
 DescriptorScriptPubKeyMan::FillPSBT(PartiallySignedTransaction &psbtx,
                                     SigHashType sighash_type, bool sign,
                                     bool bip32derivs, bool finalize) const {
+    // ADR 004, rule 3: refuse a disallowed request the same way the legacy
+    // key man does, before any input is touched.
+    if (sign && ChainAnchorRuleRefusesSigHash(sighash_type)) {
+        return PSBTError::SIGHASH_MISMATCH;
+    }
+
     for (size_t i = 0; i < psbtx.tx->vin.size(); ++i) {
         PSBTInput &input = psbtx.inputs.at(i);
 
@@ -2220,6 +2243,14 @@ DescriptorScriptPubKeyMan::FillPSBT(PartiallySignedTransaction &psbtx,
         if (sign && input.sighash_type != std::nullopt &&
             input.sighash_type->withForkValue(sighash_type.getForkValue()) !=
                 sighash_type) {
+            return PSBTError::SIGHASH_MISMATCH;
+        }
+
+        // ADR 004, rule 3: an input that names NONE or SINGLE itself is
+        // refused the same way (unset inputs carry no sighash type and are
+        // not).
+        if (sign && input.sighash_type.has_value() &&
+            ChainAnchorRuleRefusesSigHash(*input.sighash_type)) {
             return PSBTError::SIGHASH_MISMATCH;
         }
 

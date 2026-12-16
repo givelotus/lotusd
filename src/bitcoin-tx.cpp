@@ -13,7 +13,9 @@
 #include <common/args.h>
 #include <common/system.h>
 #include <consensus/amount.h>
+#include <consensus/chain_anchor.h>
 #include <consensus/consensus.h>
+#include <consensus/split_marker.h>
 #include <core_io.h>
 #include <crypto/hex_base.h>
 #include <currencyunit.h>
@@ -42,6 +44,7 @@ using util::TrimString;
 
 static bool fCreateBlank;
 static uint32_t nForkId;
+static uint256 chainAnchor;
 static std::map<std::string, UniValue> registers;
 static const int CONTINUE_EXECUTION = -1;
 
@@ -68,6 +71,13 @@ static void SetupBitcoinTxArgs(ArgsManager &argsman) {
         "(default: 0). Use 0x4c4f54 after 2nd Kings replay protection "
         "activates. Accepts decimal or 0x-prefixed hexadecimal, up to "
         "0xffffff.",
+        ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
+    argsman.AddArg(
+        "-chainanchor=<hash>",
+        "Chain anchor block hash committed by signatures added with the "
+        "sign command (default: none). Use this chain's own block hash at "
+        "the anchor height once the split marker gate activates. "
+        "Accepts 64-character hexadecimal.",
         ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
     SetupChainParamsBaseOptions(argsman);
 
@@ -101,12 +111,22 @@ static void SetupBitcoinTxArgs(ArgsManager &argsman) {
         "Optionally add the \"S\" flag to wrap the output in a "
         "pay-to-script-hash.",
         ArgsManager::ALLOW_ANY, OptionsCategory::COMMANDS);
+    argsman.AddArg(
+        "splitmarker",
+        "Add the split marker output to TX as its last output: the "
+        "marker script with a value of -2 satoshis. Once the split marker "
+        "gate activates, every non-coinbase transaction must end with it.",
+        ArgsManager::ALLOW_ANY, OptionsCategory::COMMANDS);
     argsman.AddArg("sign=SIGHASH-FLAGS",
                    "Add zero or more signatures to transaction. "
                    "This command requires JSON registers:"
                    "prevtxs=JSON object, "
                    "privatekeys=JSON object. "
-                   "Signatures commit the fork id given by -forkid. "
+                   "Signatures commit the fork id given by -forkid and, when "
+                   "-chainanchor is given, this chain's anchor block; under "
+                   "-chainanchor, SIGHASH_NONE and SIGHASH_SINGLE are "
+                   "refused by the chain anchor rule: signatures must use "
+                   "SIGHASH_ALL while the split marker rules are active. "
                    "See signrawtransactionwithkey docs for format of sighash "
                    "flags, JSON objects.",
                    ArgsManager::ALLOW_ANY, OptionsCategory::COMMANDS);
@@ -146,6 +166,19 @@ static uint32_t ParseForkId(const std::string &str) {
     return forkId;
 }
 
+/**
+ * Parse a 32-byte chain anchor block hash from a hexadecimal string.
+ */
+static uint256 ParseChainAnchor(const std::string &str) {
+    const auto anchor = uint256::FromHex(str);
+    if (!anchor) {
+        throw std::runtime_error("invalid chain anchor '" + str +
+                                 "': expected a 64-character hexadecimal "
+                                 "block hash");
+    }
+    return *anchor;
+}
+
 //
 // This function returns either one of EXIT_ codes when it's expected to stop
 // the process or CONTINUE_EXECUTION when it's expected to continue further.
@@ -175,6 +208,23 @@ static int AppInitRawTx(int argc, char *argv[]) {
 
     try {
         nForkId = ParseForkId(gArgs.GetArg("-forkid", "0"));
+    } catch (const std::exception &e) {
+        tfm::format(std::cerr, "Error: %s\n", e.what());
+        return EXIT_FAILURE;
+    }
+
+    try {
+        const std::string anchorStr = gArgs.GetArg("-chainanchor", "");
+        if (!anchorStr.empty()) {
+            chainAnchor = ParseChainAnchor(anchorStr);
+            // lotus-tx has no running chain and no median time past, so the
+            // caller supplies the anchor explicitly (ADR 004, rule 2). Seed
+            // the same runtime state the node's signers read once the gate
+            // is active, so the signatures this tool produces carry the
+            // anchor and verify exactly as a post-gate node checks them.
+            SetChainAnchorRuleActive(true);
+            SetChainAnchorBlockHash(chainAnchor);
+        }
     } catch (const std::exception &e) {
         tfm::format(std::cerr, "Error: %s\n", e.what());
         return EXIT_FAILURE;
@@ -627,6 +677,14 @@ static bool findSigHashFlags(SigHashType &sigHashType,
     return false;
 }
 
+static void MutateTxAddSplitMarker(CMutableTransaction &tx) {
+    // The split marker (ADR 004, rule 1): the marker script with exactly -2
+    // satoshis, appended as the last output. The output is valid at every
+    // height: below the gate the shape rules are inactive, and from the
+    // gate this is the required form.
+    tx.vout.push_back(CTxOut(SPLIT_MARKER_VALUE, SplitMarkerScript()));
+}
+
 static void MutateTxSign(CMutableTransaction &tx, const std::string &flagStr) {
     SigHashType sigHashType = SigHashType().withForkId();
 
@@ -637,6 +695,13 @@ static void MutateTxSign(CMutableTransaction &tx, const std::string &flagStr) {
     // The fork id is implicit in the signature and this tool has no chain
     // state, so the caller supplies it explicitly.
     sigHashType = sigHashType.withForkValue(nForkId);
+
+    // ADR 004, rule 3: when the caller anchors the signatures with
+    // -chainanchor, the seeded chain-anchor rule state refuses NONE and
+    // SINGLE with the same error a node's signing surfaces report.
+    if (ChainAnchorRuleRefusesSigHash(sigHashType)) {
+        throw std::runtime_error(CHAIN_ANCHOR_SIGHASH_REFUSAL);
+    }
 
     // mergedTx will end up with all the signatures; it
     // starts as a clone of the raw tx:
@@ -799,6 +864,8 @@ static void MutateTx(CMutableTransaction &tx, const std::string &command,
         MutateTxAddOutScript(tx, commandVal);
     } else if (command == "outdata") {
         MutateTxAddOutData(tx, commandVal);
+    } else if (command == "splitmarker") {
+        MutateTxAddSplitMarker(tx);
     } else if (command == "sign") {
         MutateTxSign(tx, commandVal);
     } else if (command == "load") {

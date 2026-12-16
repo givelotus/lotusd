@@ -38,6 +38,13 @@ from test_framework.util import assert_equal, assert_raises_rpc_error
 ACTIVATION_TIME = 2000000000
 EXTRA_ARG = f"-replayprotectionactivationtime={ACTIVATION_TIME}"
 
+# The split marker rules (ADR 004, rule 1) are gated by the 2nd Kings
+# instant and are another test's scope; pin that activation past this
+# test's mocktime ceiling.
+SECOND_KINGS_OFF_TIME = 9999999999
+SECOND_KINGS_ARG = "-secondkingsactivationtime={}".format(
+    SECOND_KINGS_OFF_TIME)
+
 # The chain-specific fork id committed once replay protection is active.
 # Must match CHAIN_FORK_ID in src/script/sighashtype.h.
 CHAIN_FORK_ID = 0x4C4F54
@@ -116,6 +123,7 @@ class MempoolCoherenceOnActivationsTest(BitcoinTestFramework, BlockTestMixin):
     extra_args = [
         [
             EXTRA_ARG,
+            SECOND_KINGS_ARG,
             "-acceptnonstdtxn=1",
             "-automaticunparking=1",
         ]

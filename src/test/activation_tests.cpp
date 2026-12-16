@@ -7,6 +7,9 @@
 #include <chainparams.h>
 #include <common/args.h>
 #include <consensus/activation.h>
+#include <consensus/chain_anchor.h>
+#include <uint256.h>
+#include <consensus/split_marker.h>
 #include <key.h>
 #include <primitives/transaction.h>
 #include <script/interpreter.h>
@@ -211,11 +214,24 @@ struct ReplayProtectionSetup : public TestChain100Setup {
         CMutableTransaction tx;
         tx.vin.emplace_back(COutPoint(coinbase->GetId(), n));
         tx.vout.emplace_back(amount - 10000 * SATOSHI, coinbaseScript);
+        // From the 2nd Kings instant every non-coinbase transaction ends
+        // with the split marker (ADR 004, rule 1): append it so the
+        // post-gate spends below carry the shape real wallets produce.
+        // Below the gate a trailing marker is an ordinary compliant output
+        // and the pre-gate assertions are unchanged.
+        tx.vout.emplace_back(SPLIT_MARKER_VALUE, SplitMarkerScript());
 
         const SigHashType sigHashType = SigHashType().withForkId();
         uint32_t flags = SCRIPT_ENABLE_SIGHASH_FORKID;
         if (replayProtected) {
             flags |= SCRIPT_ENABLE_REPLAY_PROTECTION;
+        }
+        // From the 2nd Kings instant every signature also commits the chain
+        // anchor (ADR 004, rule 2): the fixture's own block connections
+        // seeded the anchor, so sign against the same domain the mempool
+        // and the blocks verify with.
+        if (IsChainAnchorRuleActive()) {
+            flags |= SCRIPT_ENABLE_CHAIN_ANCHOR;
         }
         uint256 hash;
         BOOST_REQUIRE(SignatureHash(hash, std::nullopt, coinbaseScript,
@@ -277,6 +293,13 @@ BOOST_FIXTURE_TEST_CASE(replay_protection_follows_schedule,
     BOOST_CHECK(Submit(protectedSpend).m_result_type ==
                 MempoolAcceptResult::ResultType::VALID);
     BOOST_CHECK(Confirm(protectedSpend));
+
+    // This fixture mined past the 2nd Kings instant, so the chain-anchor
+    // seeding made the process-global anchor rule active (ADR 004, rules 2
+    // and 3). Leave the module in its unseeded state so every other suite
+    // stays order-independent.
+    SetChainAnchorBlockHash(uint256());
+    SetChainAnchorRuleActive(false);
 }
 
 // The mainnet upgrade times of the Lotus V1 network, as run by

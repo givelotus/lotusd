@@ -4,6 +4,7 @@
 
 #include <coins.h>
 #include <consensus/amount.h>
+#include <consensus/split_marker.h>
 #include <consensus/tx_verify.h>
 #include <node/psbt.h>
 #include <policy/policy.h>
@@ -95,10 +96,16 @@ PSBTAnalysis AnalyzePSBT(PartiallySignedTransaction psbtx) {
     assert(result.next > PSBTRole::CREATOR);
 
     if (calc_fee) {
-        // Get the output amount
+        // Get the output amount. The split marker output (value -2, outside
+        // the money range) is excluded like every other value sum: a marker
+        // PSBT is a valid PSBT, so the sum must not turn into the -1
+        // out-of-range sentinel and report the whole PSBT invalid.
         Amount out_amt =
             std::accumulate(psbtx.tx->vout.begin(), psbtx.tx->vout.end(),
                             Amount::zero(), [](Amount a, const CTxOut &b) {
+                                if (IsSplitMarkerOutput(b)) {
+                                    return a;
+                                }
                                 if (!MoneyRange(a) || !MoneyRange(b.nValue) ||
                                     !MoneyRange(a + b.nValue)) {
                                     return -1 * SATOSHI;

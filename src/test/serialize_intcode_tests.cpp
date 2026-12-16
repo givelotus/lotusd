@@ -18,7 +18,7 @@
 BOOST_FIXTURE_TEST_SUITE(serialize_intcode_tests, BasicTestingSetup)
 
 BOOST_AUTO_TEST_CASE(example_intcode_valid_json) {
-    UniValue tests = read_json(json_tests::intcode_valid);
+    UniValue tests = read_json(std::string(json_tests::intcode_valid, json_tests::intcode_valid + sizeof(json_tests::intcode_valid)));
 
     for (size_t idx = 0; idx < tests.size(); idx++) {
         const UniValue &test = tests[idx];
@@ -64,7 +64,7 @@ BOOST_AUTO_TEST_CASE(example_intcode_valid_json) {
 }
 
 BOOST_AUTO_TEST_CASE(example_intcode_invalid_json) {
-    UniValue tests = read_json(json_tests::intcode_invalid);
+    UniValue tests = read_json(std::string(json_tests::intcode_invalid, json_tests::intcode_invalid + sizeof(json_tests::intcode_invalid)));
 
     for (size_t idx = 0; idx < tests.size(); idx++) {
         const std::string &hex = tests[idx].get_str();

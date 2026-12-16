@@ -7,6 +7,7 @@
 
 #include <coins.h>
 #include <consensus/amount.h>
+#include <consensus/chain_anchor.h>
 #include <core_io.h>
 #include <key_io.h>
 #include <policy/policy.h>
@@ -271,6 +272,19 @@ void SignTransaction(CMutableTransaction &mtx, const SigningProvider *keystore,
             RPC_INVALID_PARAMETER,
             "Signature must use SIGHASH_FORKID or SIGHASH_LOTUS");
     }
+
+    // ADR 004, rule 3: NONE and SINGLE are refused with a clear error naming
+    // the rule while the chain-anchor rules are active.
+    if (ChainAnchorRuleRefusesSigHash(sigHashType)) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, CHAIN_ANCHOR_SIGHASH_REFUSAL);
+    }
+
+    // ADR 004, rule 2: never sign against a zero anchor; until the anchor
+    // block has been observed no gated signature exists.
+    if (IsChainAnchorRuleActive() && GetChainAnchorBlockHash().IsNull()) {
+        throw JSONRPCError(RPC_WALLET_ERROR, CHAIN_ANCHOR_UNOBSERVED_REFUSAL);
+    }
+
     sigHashType = sigHashType.withForkValue(chainForkId);
 
     // Script verification errors
