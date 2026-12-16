@@ -517,12 +517,16 @@ struct Generator {
                 Data(std::move(siblings));
                 Emit(op); stack.push_back(BYTES); break;
             }
-            case 0xbd:   // CHECKDATASIG under each of its four algorithms
+            case 0xbd:   // CHECKDATASIG under classical and SHRINCS algorithms
             case 0xc6: { // CHECKDATASIGVERIFY, which pushes nothing
-                const int algorithm = int(Pick(4));
+                static constexpr int kAlgs[] = {0, 1, 2, 3, 7, 8, 9};
+                const int algorithm = kAlgs[Pick(7)];
                 Data({});
-                Data(Bytes(32, 9));
-                Data(Bytes(algorithm == 0 || algorithm == 2 ? 32 : 33, 2));
+                Data(Bytes(algorithm >= 7 ? Pick(65) : 32, 9));
+                const size_t key_len = algorithm >= 7
+                                           ? 48
+                                           : (algorithm == 0 || algorithm == 2 ? 32 : 33);
+                Data(Bytes(key_len, 2));
                 if (Pick(3)) {
                     Emit(uint16_t(algorithm ? 0x4d + algorithm : 0));
                 } else {
@@ -558,7 +562,8 @@ struct Generator {
             }
             case 0xfd:   // CHECKDATAMULTISIG: bitfield, m signatures,
             case 0xfe: { // the message, n keys; VERIFY pushes nothing
-                const int algorithm = int(Pick(4));
+                static constexpr int kAlgs[] = {0, 1, 2, 3, 7, 8, 9};
+                const int algorithm = kAlgs[Pick(7)];
                 const size_t n = 1 + Pick(5), m = 1 + Pick(n);
                 Bytes bitfield((n + 7) / 8);
                 for (size_t k = 0; k < m; ++k)
@@ -566,9 +571,11 @@ struct Generator {
                 Data(std::move(bitfield));
                 for (size_t k = 0; k < m; ++k)
                     Data(Bytes(Pick(2) ? 64 : 0, uint8_t(rng())));
-                Data(Bytes(32, 9));
-                for (size_t k = 0; k < n; ++k)
-                    Data(Bytes(algorithm == 0 || algorithm == 2 ? 32 : 33, 2));
+                Data(Bytes(algorithm >= 7 ? Pick(65) : 32, 9));
+                const size_t key_len = algorithm >= 7
+                                           ? 48
+                                           : (algorithm == 0 || algorithm == 2 ? 32 : 33);
+                for (size_t k = 0; k < n; ++k) Data(Bytes(key_len, 2));
                 if (Pick(4)) {
                     Emit(uint16_t(0x4d + m));
                     Emit(uint16_t(0x4d + n));
