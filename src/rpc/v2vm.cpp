@@ -292,7 +292,7 @@ RPCHelpMan getvmprofile() {
                       {RPCResult::Type::NUM, "per_result_byte", ""},
                       {RPCResult::Type::NUM, "per_tx_output", ""}}}}}}},
                 {RPCResult::Type::STR_HEX, "profile_digest",
-                 "Commitment to vm_profile and cost_profile"},
+                 "Commitment to vm_profile and cost_profile in hash display order"},
                 {RPCResult::Type::OBJ_DYN,
                  "limits",
                  "Transaction, loop and template limits",
@@ -387,7 +387,7 @@ RPCHelpMan getvmprofile() {
             result.pushKV("ext2_assigned", ext2);
             result.pushKV("vm_profile", vm_json);
             result.pushKV("cost_profile", cost_json);
-            result.pushKV("profile_digest", HexStr(digest));
+            result.pushKV("profile_digest", uint256{digest}.GetHex());
             result.pushKV("limits", limits);
             result.pushKV("simulation_rpc",
                           gArgs.GetBoolArg("-vmsimulationrpc",
