@@ -2002,6 +2002,10 @@ bool MemPoolAccept::PreChecks(ATMPArgs &args, Workspace &ws,
                 m_active_chainstate.m_chain.Height() + 1, state)) {
             return false;
         }
+        if (m_pool.CountReaders(read) >= MAX_MEMPOOL_READERS_PER_COIN) {
+            return state.Invalid(TxValidationResult::TX_MEMPOOL_POLICY,
+                                 "too-many-readers");
+        }
     }
 
     // Bring the best block into scope.
@@ -2245,6 +2249,10 @@ bool MemPoolAccept::PreChecksBatch(
         const Coin &coin = coins_cache.AccessCoin(read);
         if (!Consensus::CheckReadCoin(read, coin, tip->nHeight + 1, state)) {
             return false;
+        }
+        if (m_pool.CountReaders(read) >= MAX_MEMPOOL_READERS_PER_COIN) {
+            return state.Invalid(TxValidationResult::TX_MEMPOOL_POLICY,
+                                 "too-many-readers");
         }
         ws.m_read_coins.push_back(coin);
     }

@@ -10,6 +10,7 @@
 
 #include <chain.h>
 #include <consensus/consensus.h>
+#include <consensus/tx_check.h>
 #include <consensus/validation.h>
 #include <key.h>
 #include <lotus_v2/signing.h>
@@ -273,6 +274,23 @@ BOOST_AUTO_TEST_CASE(a_block_spending_a_read_coin_evicts_its_readers) {
     BOOST_CHECK(InPool(bystander));
     LOCK(m_node.mempool->cs);
     BOOST_CHECK(!m_node.mempool->HasReaders());
+}
+
+BOOST_AUTO_TEST_CASE(reads_count_toward_the_input_cap) {
+    std::vector<COutPoint> reads;
+    for (uint32_t i = 0; i + 1 < MAX_V2_TX_INPUTS; ++i) {
+        reads.emplace_back(TxId(uint256S("22")), i);
+    }
+    CMutableTransaction tx =
+        Tx({{m_coinbase_txns[0], 0}}, {{10 * COIN}}, reads);
+    {
+        TxValidationState state;
+        BOOST_CHECK(CheckRegularTransaction(CTransaction(tx), state));
+    }
+    tx.vread.emplace_back(TxId(uint256S("33")), 0);
+    TxValidationState state;
+    BOOST_CHECK(!CheckRegularTransaction(CTransaction(tx), state));
+    BOOST_CHECK_EQUAL(state.GetRejectReason(), "bad-txns-too-many-inputs");
 }
 
 BOOST_AUTO_TEST_CASE(an_immature_coinbase_cannot_be_read) {
