@@ -1,6 +1,6 @@
 {
   "schema": "lotus/v2/native-vm-opcode-coverage/v1",
-  "spec_sha256": "4973e6f3902c2f941e732967d80b6ce051471197074df2faf3282a7251881d13",
+  "spec_sha256": "5e0c680743b834d656653f464f21959732d25b9e239a493418cd251490af561a",
   "entries": [
     {
       "byte": "00",
