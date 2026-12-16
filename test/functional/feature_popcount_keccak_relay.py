@@ -17,7 +17,15 @@ holding such a spend is valid.
 
 import struct
 
-from test_framework.messages import XEC, lotus_v2_branch_leaf, ser_compact_size
+from test_framework.messages import (
+    XEC,
+    CTransaction,
+    FromHex,
+    lotus_v2_branch_leaf,
+    msg_tx,
+    ser_compact_size,
+)
+from test_framework.p2p import P2PInterface
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal, assert_raises_rpc_error
 from test_framework.v7tx import regtest_native_address
@@ -134,6 +142,7 @@ class PopcountKeccakRelayTest(BitcoinTestFramework):
 
     def test_reserved_bytes(self):
         self.log.info("Relay refuses spends that reveal a reserved byte")
+        peer = self.node.add_p2p_connection(P2PInterface())
         for height, (name, script) in enumerate(RESERVED, start=2):
             coin, value = self.fund(height, script)
             spend = v7(
@@ -146,6 +155,13 @@ class PopcountKeccakRelayTest(BitcoinTestFramework):
             assert_raises_rpc_error(
                 -26, "reserved-opcode", self.node.sendrawtransaction, spend
             )
+            # The same refusal for a transaction a peer relays, which takes
+            # the prepared admission path.
+            txid = self.node.decoderawtransaction(spend)["txid"]
+            with self.node.assert_debug_log(["reserved-opcode"], timeout=20):
+                peer.send_without_ping(msg_tx(FromHex(CTransaction(), spend)))
+                peer.sync_with_ping()
+            assert txid not in self.node.getrawmempool()
             self.log.info(f"  {name}: refused by relay; valid in a block")
             block = self.generateblock(
                 self.node, output=self.address, transactions=[spend]
