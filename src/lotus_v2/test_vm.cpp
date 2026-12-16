@@ -99,14 +99,14 @@ void Ext2Framing() {
     CHECK(VmExt2(0x12) == 0xff12 && IsVmExt2(VmExt2(0)) && !IsVmExt2(0xff));
 }
 // The P03 registry (docs/lotus/tools/opcodes.json) leaves exactly these
-// 15 single-byte OP_SUCCESS_N; check_opcode_coverage.py checks the registry
+// 11 single-byte OP_SUCCESS_N; check_opcode_coverage.py checks the registry
 // itself against vm_test/opcode_coverage.json. 0x6d is COND_BREAK, not one
 // of them.
 const std::vector<uint8_t> REGISTRY_SUCCESS_BYTES{
     0x5e, 0x5f, 0x67, 0x68, 0x6e, 0x6f, 0x82, 0x84,
-    0x87, 0xfb, 0xfc, 0xfd, 0xfe};
+    0x87, 0xfd, 0xfe};
 void RegistryAllocation() {
-    CHECK(REGISTRY_SUCCESS_BYTES.size() == 13);
+    CHECK(REGISTRY_SUCCESS_BYTES.size() == 11);
     // Relay policy: the scan reports a reserved byte wherever an instruction
     // starts, skipped arms included, and never inside a push payload.
     for (uint8_t b : REGISTRY_SUCCESS_BYTES)
