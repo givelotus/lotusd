@@ -23,7 +23,7 @@ from test_framework.util import assert_equal, assert_raises_rpc_error
 
 ATOMS = 10**6  # atoms per XPI
 # Cost of the standard payment: one key-hash coin spent, a payment and change.
-PAYMENT_COST = 830
+PAYMENT_COST = 940
 
 
 class WalletSendVersion7Test(BitcoinTestFramework):
