@@ -450,6 +450,14 @@ private:
      */
     NextTxMap m_next_tx GUARDED_BY(cs);
 
+    /**
+     * Which pool transactions read each outpoint (read inputs, flags 05):
+     * (outpoint, reader txid). A read is not a claim: a reader and a spender
+     * of one coin do not conflict, and both may be mined in one block. A
+     * block that spends the coin evicts its readers (removeReadersOfSpent).
+     */
+    std::set<std::pair<COutPoint, TxId>> m_readers GUARDED_BY(cs);
+
 public:
     const NextTxMap &mapNextTx{m_next_tx};
     std::map<TxId, Amount> mapDeltas GUARDED_BY(cs);
@@ -519,6 +527,21 @@ public:
     void removeRecursive(const CTransaction &tx, MemPoolRemovalReason reason)
         EXCLUSIVE_LOCKS_REQUIRED(cs);
     void removeConflicts(const CTransaction &tx) EXCLUSIVE_LOCKS_REQUIRED(cs);
+    /**
+     * Remove, with their descendants, the pool transactions that read a coin
+     * one of `vtx` spends: in the next block their read coin is gone.
+     */
+    void removeReadersOfSpent(const std::vector<CTransactionRef> &vtx)
+        EXCLUSIVE_LOCKS_REQUIRED(cs);
+    /** The number of waiting transactions that read outpoint. */
+    size_t CountReaders(const COutPoint &outpoint) const
+        EXCLUSIVE_LOCKS_REQUIRED(cs);
+    bool HasReaders() const EXCLUSIVE_LOCKS_REQUIRED(cs) {
+        return !m_readers.empty();
+    }
+    //! The pool transactions that read `outpoint`.
+    std::vector<TxId> GetReaders(const COutPoint &outpoint) const
+        EXCLUSIVE_LOCKS_REQUIRED(cs);
     void updateFeeForBlock() EXCLUSIVE_LOCKS_REQUIRED(cs);
     void
     removeForFinalizedBlock(const std::unordered_set<TxId, SaltedTxIdHasher>
