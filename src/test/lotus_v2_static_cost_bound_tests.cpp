@@ -191,11 +191,20 @@ BOOST_AUTO_TEST_CASE(known_underpriced_scripts_are_now_bounded) {
           "COND_BREAK with a wide depth");
     // A signature check under each algorithm is metered at that
     // algorithm's price, not at the dearest one.
-    for (int algorithm = 0; algorithm < 4; ++algorithm) {
+    const auto key_size = [](int algorithm) -> size_t {
+        switch (algorithm) {
+            case 0:
+            case 2: return 32;
+            case 4: return 1312; // ML-DSA-44
+            case 5: return 1952; // ML-DSA-65
+            default: return 33;
+        }
+    };
+    for (int algorithm = 0; algorithm < 6; ++algorithm) {
         const Outcome sig = check(
             {{0x100, {}},
              {0x100, Bytes(32, 9)},
-             {0x100, Bytes(algorithm == 0 || algorithm == 2 ? 32 : 33, 2)},
+             {0x100, Bytes(key_size(algorithm), 2)},
              {0x100, Number(algorithm)},
              {0xbd, {}}},
             strprintf("CHECKDATASIG algorithm %d", algorithm));

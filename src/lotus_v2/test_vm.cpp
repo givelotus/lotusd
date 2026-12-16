@@ -1,10 +1,12 @@
 #include "vm.h"
 
 #include "field_size.h"
+#include "mldsa.h"
 #include "tagged_hash.h"
 #include "test_script_generator.h"
 
 #include <algorithm>
+#include <cstring>
 #include <iostream>
 #include <set>
 #include <stdexcept>
@@ -3080,6 +3082,97 @@ void DeferredDataSignaturesEveryProfile() {
               unused.Empty());
     }
 }
+// CHECKDATASIG profiles 4 (ML-DSA-44) and 5 (ML-DSA-65), FIPS 204 pure with
+// an empty context. A key of the wrong size is a script error before the
+// signature is looked at; a signature of any size other than the set's
+// does not verify; both forms are checked inline, also with a collector.
+uint64_t mldsa_test_rng = 0x2545f4914f6cdd1dULL;
+void MlDsaTestRandom(uint8_t *out, size_t len) {
+    for (size_t i = 0; i < len; ++i) {
+        mldsa_test_rng ^= mldsa_test_rng << 13;
+        mldsa_test_rng ^= mldsa_test_rng >> 7;
+        mldsa_test_rng ^= mldsa_test_rng << 17;
+        out[i] = uint8_t(mldsa_test_rng);
+    }
+}
+void MlDsaProfiles() {
+    const VmProfile launch{10000, 65535, 8192, 1000, 1000, 65536, 64, 1000000};
+    SetMlDsaRandomSource(MlDsaTestRandom);
+    for (const uint8_t algorithm : {uint8_t(4), uint8_t(5)}) {
+        const MlDsaParams params =
+            algorithm == 4 ? MlDsaParams::MlDsa44 : MlDsaParams::MlDsa65;
+        std::vector<uint8_t> pk, sk;
+        MlDsaKeypair(params, pk, sk);
+        const VmBytes message(32, 0x5c);
+        const VmBytes signature = MlDsaSign(params, sk, message, {});
+        const VmBytes key(pk.begin(), pk.end());
+        const std::vector<VmBytes> valid{signature, message, key,
+                                         Number(algorithm)};
+        CHECK(EvaluateVm(Hex("bd"), valid, launch).status == VmStatus::Success);
+        CHECK(EvaluateVm(Hex("c64e"), valid, launch).status == VmStatus::Success);
+        BatchSigCollector batch;
+        CHECK(EvaluateVm(Hex("c64e"), valid, launch, 0, 0, &batch).status ==
+                  VmStatus::Success &&
+              batch.Empty());
+        // A signature that does not verify: false in the plain form, a
+        // failure in the VERIFY form, with or without a collector.
+        auto other = message;
+        other[0] ^= 1;
+        auto truncated = signature;
+        truncated.pop_back();
+        auto extended = signature;
+        extended.push_back(0);
+        for (const auto &args : std::vector<std::vector<VmBytes>>{
+                 {signature, other, key, Number(algorithm)},
+                 {VmBytes{}, message, key, Number(algorithm)},
+                 {VmBytes(64, 1), message, key, Number(algorithm)},
+                 {truncated, message, key, Number(algorithm)},
+                 {extended, message, key, Number(algorithm)}}) {
+            CHECK(EvaluateVm(Hex("bd9c"), args, launch).status ==
+                  VmStatus::Success);
+            const auto verify = EvaluateVm(Hex("c64e"), args, launch);
+            CHECK(verify.status == VmStatus::Invalid &&
+                  verify.error == "CHECKDATASIGVERIFY false");
+            BatchSigCollector unused;
+            CHECK(EvaluateVm(Hex("c64e"), args, launch, 0, 0, &unused).status ==
+                      VmStatus::Invalid &&
+                  unused.Empty());
+        }
+        // Key sizes: one short, one long, the other set's, a 32-byte key.
+        auto short_key = key;
+        short_key.pop_back();
+        auto long_key = key;
+        long_key.push_back(0);
+        const VmBytes other_set(algorithm == 4 ? MLDSA65_PUBLIC_KEY_BYTES
+                                               : MLDSA44_PUBLIC_KEY_BYTES, 7);
+        for (const auto &bad_key : {short_key, long_key, other_set, VmBytes(32)})
+            for (const auto &sig : {signature, VmBytes{}})
+                for (const char *script : {"bd", "c64e"}) {
+                    const auto result = EvaluateVm(
+                        Hex(script), {sig, message, bad_key, Number(algorithm)},
+                        launch);
+                    CHECK(result.status == VmStatus::Invalid &&
+                          result.error == "CHECKDATASIG ML-DSA key encoding");
+                }
+        // The message is exactly 32 bytes.
+        const auto wide = EvaluateVm(
+            Hex("bd"), {signature, VmBytes(33, 0x5c), key, Number(algorithm)},
+            launch);
+        CHECK(wide.status == VmStatus::Invalid &&
+              wide.error == "CHECKDATASIG message width");
+        // The signature is bound to its parameter set's selector.
+        const auto swapped = EvaluateVm(
+            Hex("bd"), {signature, message, key, Number(algorithm == 4 ? 5 : 4)},
+            launch);
+        CHECK(swapped.status == VmStatus::Invalid &&
+              swapped.error == "CHECKDATASIG ML-DSA key encoding");
+    }
+    // Selectors beyond 5 are a script error, not a success.
+    const auto unknown = EvaluateVm(
+        Hex("bd"), {VmBytes{}, VmBytes(32), VmBytes(32), Number(6)}, launch);
+    CHECK(unknown.status == VmStatus::Invalid &&
+          unknown.error == "CHECKDATASIG algorithm");
+}
 void P256KeyOffTheCurve() {
     const auto off_curve = Hex(
         "020000000000000000000000000000000000000000000000000000000000000001");
@@ -3516,6 +3609,7 @@ int main() {
     P256KeyOffTheCurve();
     Ed25519BatchEquivalence();
     DeferredDataSignaturesEveryProfile();
+    MlDsaProfiles();
 #ifdef LOTUS_V2_VM_TEST_INSTRUMENTATION
     TypedCryptoFailures();
     SizeBoundsHoldAtEveryStep();
