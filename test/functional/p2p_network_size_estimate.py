@@ -177,7 +177,7 @@ class NetworkSizeEstimateTest(BitcoinTestFramework):
             ClaimCollector(), services=P2P_SERVICES | NODE_NETWORK_SIZE
         )
         target = nodes[7].getnetworksizeinfo()["blocks"][SETTLED_DEPTH]
-        block = bytes.fromhex(target["hash"])
+        block = bytes.fromhex(target["hash"])[::-1]
         while True:
             sk = random.randrange(1, netsize.N)
             if netsize.gamma_id(sk, block) >= int(target["min_id"], 16):
@@ -236,7 +236,7 @@ class NetworkSizeEstimateTest(BitcoinTestFramework):
             (b for b in info["blocks"] if "min_id" in b),
             key=lambda b: int(b["min_id"], 16),
         )
-        block = bytes.fromhex(target["hash"])
+        block = bytes.fromhex(target["hash"])[::-1]
         limit = int(target["min_id"], 16)
         while True:
             sk = random.randrange(1, netsize.N)

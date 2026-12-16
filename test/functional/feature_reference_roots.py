@@ -90,9 +90,9 @@ COINBASE_MATURITY = 100
 
 
 def le(txid_hex):
-    """A transaction id as the node orders it: the bytes the node prints,
-    read as an integer least significant byte first."""
-    return int.from_bytes(bytes.fromhex(txid_hex), "little")
+    """A transaction id as the node orders it. The hex the node prints is its
+    256-bit integer, most significant byte first."""
+    return int(txid_hex, 16)
 
 
 class ReferenceRootsTest(BitcoinTestFramework):
@@ -163,11 +163,11 @@ class ReferenceRootsTest(BitcoinTestFramework):
         funding = self.matured_coinbase(wallet)
         size = len(first["tx"].serialize())
         base = wallet.default_fee(size, 1)
-        raw = bytes.fromhex(first["txid"])
+        raw = bytes.fromhex(first["txid"])[::-1]
         for extra in range(1, 100_000):
             second = wallet.create_self_transfer(
                 utxo_to_spend=funding, fee=wallet._currency.from_atoms(base + extra))
-            other = bytes.fromhex(second["txid"])
+            other = bytes.fromhex(second["txid"])[::-1]
             if (raw < other) != (le(first["txid"]) < le(second["txid"])):
                 return first, second
         raise AssertionError("no pair found")
@@ -240,9 +240,9 @@ class ReferenceRootsTest(BitcoinTestFramework):
             monetary = node.getblockmonetarystate(block_hash)
             blocks.append(NodeBlock(
                 bytes.fromhex(node.getblock(block_hash, 0)),
-                bytes.fromhex(node.getblockheader(block_hash)["stateroot"]),
+                bytes.fromhex(node.getblockheader(block_hash)["stateroot"])[::-1],
                 bytes.fromhex(monetary["core"]),
-                bytes.fromhex(monetary["history_root"]),
+                bytes.fromhex(monetary["history_root"])[::-1],
             ))
         return blocks
 
@@ -257,8 +257,8 @@ class ReferenceRootsTest(BitcoinTestFramework):
         several = 0
         for height, served in enumerate(blocks):
             ids = ordinary_txids(served.wire)
-            # The reference's id is the node's, byte for byte.
-            assert_equal([txid.hex() for txid in ids],
+            # The reference's id is the node's: the node prints it reversed.
+            assert_equal([txid[::-1].hex() for txid in ids],
                          node.getblock(node.getblockhash(height))["tx"][1:])
             check_transaction_order(ids)
             assert_equal(ids, sorted(ids, key=txid_order_key))
@@ -346,7 +346,7 @@ class ReferenceRootsTest(BitcoinTestFramework):
         for entry in results:
             reported = node.getblockmonetarystate(
                 node.getblockhash(entry.height))["utxo_root"]
-            assert_equal(reported, entry.utxo_root.hex())
+            assert_equal(reported, entry.utxo_root[::-1].hex())
         self.log.info("All %d blocks agree: state root, coin tree root, "
                       "monetary record, history root", len(results))
 
