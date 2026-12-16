@@ -79,9 +79,9 @@ BOOST_FIXTURE_TEST_CASE(stakecontender_computeid, TestChain100Setup) {
         WITH_LOCK(chainman.GetMutex(), return chainman.ActiveTip());
 
     ProofId proofid1 = ProofId::fromHex(
-        "027be88b3b6412cdbc17c3bf5e3da793df1fe6047e531ff912ee51133bbc9d97");
+        "979dbc3b1351ee12f91f537e04e61fdf93a73d5ebfc317bccd12643b8be87b02");
     BOOST_CHECK_EQUAL(
-        "29678866d1f3bc1667eed5b04c2ecf171ddcfcc8f7aa2fd6bf11769b66e8649b",
+        "9b64e8669b7611bfd62faaf7c8fcdc1d17cf2e4cb0d5ee6716bcf3d166886729",
         StakeContenderId(chaintip->GetAncestor(0)->GetBlockHash(), proofid1)
             .ToString());
 
@@ -90,14 +90,14 @@ BOOST_FIXTURE_TEST_CASE(stakecontender_computeid, TestChain100Setup) {
     const BlockHash other_block{uint256S("0101010101010101010101010101010101010101010101010101010101010101")};
     // Different prevblock should give different hash
     BOOST_CHECK_EQUAL(
-        "9e14669d5fbc34449a82b42df15c12155f09ca43408aa278cb1bc7f297e23907",
+        "0739e297f2c71bcb78a28a4043ca095f15125cf12db4829a4434bc5f9d66149e",
         StakeContenderId(other_block, proofid1).ToString());
 
     // So should a different proof id
     ProofId proofid2 = ProofId::fromHex(
-        "f107ab02f875a4d7dc01e53c25ef4696ebbce07f4e21065e8d9ed33e29ac1be0");
+        "e01bac293ed39e8d5e06214e7fe0bceb9646ef253ce501dcd7a475f802ab07f1");
     BOOST_CHECK_EQUAL(
-        "820ccc0967a4a3ad8053161d139270c3b4394c2a20a40dbda50684e4329368e2",
+        "e2689332e48406a5bd0da4202a4c39b4c37092131d165380ada3a46709cc0c82",
         StakeContenderId(other_block, proofid2).ToString());
 }
 

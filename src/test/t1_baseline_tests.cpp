@@ -47,8 +47,8 @@ CMutableTransaction LegacyFixture() {
     CMutableTransaction mtx;
     mtx.nVersion = 2;
     mtx.vin.emplace_back(
-        COutPoint(TxId(uint256S("0100000000000000000000000000000000000000000"
-                                "000000000000000000000")),
+        COutPoint(TxId(uint256S("0000000000000000000000000000000000000000000"
+                                "000000000000000000001")),
                   1),
         CScript() << std::vector<uint8_t>(72, 0x30)
                   << std::vector<uint8_t>(33, 0x02),
@@ -104,8 +104,8 @@ BOOST_AUTO_TEST_CASE(pure_v7_identities) {
     const CTransaction tx(CMutableTransaction::FromV2Transaction(PureV7Fixture()));
     BOOST_TEST_MESSAGE("v7 txid " << tx.GetId().GetHex() << " txhash "
                                   << tx.GetHash().GetHex());
-    BOOST_CHECK_EQUAL(tx.GetId().GetHex(), "91e919e6dd7eac188478265b0c433059870a7eb2617fc753a680b6ba6c830137");
-    BOOST_CHECK_EQUAL(tx.GetHash().GetHex(), "53a44eab36ee00190eec34fca0aa7b7c351af32690188d7e35e0013ffed21ff0");
+    BOOST_CHECK_EQUAL(tx.GetId().GetHex(), "3701836cbab680a653c77f61b27e0a875930430c5b26788418ac7edde619e991");
+    BOOST_CHECK_EQUAL(tx.GetHash().GetHex(), "f01fd2fe3f01e0357e8d189026f31a357c7baaa0fc34ec0e1900ee36ab4ea453");
 }
 
 BOOST_AUTO_TEST_CASE(legacy_serialization_and_sha256d) {
@@ -119,7 +119,7 @@ BOOST_AUTO_TEST_CASE(legacy_serialization_and_sha256d) {
     DataStream node_bytes{};
     node_bytes << mtx;
     BOOST_CHECK_EQUAL(HexStr(node_bytes), kLegacyBytes);
-    BOOST_CHECK_EQUAL(sha256d.GetHex(), "68c332d5dda1ddd21a6950f1717a241a541d656b4a8822c1240dc41edf06971a");
+    BOOST_CHECK_EQUAL(sha256d.GetHex(), "1a9706df1ec40d24c122884a6b651d541a247a71f150691ad2dda1ddd532c368");
 }
 
 BOOST_AUTO_TEST_CASE(legacy_state_coin_encoding) {

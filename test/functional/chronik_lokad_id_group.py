@@ -50,7 +50,7 @@ class ChronikLokadIdGroup(BitcoinTestFramework):
             return CScript([lokad_id, p2lokad(lokad_id)])
 
         def page_txids(txs):
-            return [tx.txid.hex() for tx in txs]
+            return [tx.txid[::-1].hex() for tx in txs]
 
         def lokad_id_unconf(lokad_id: bytes):
             return page_txids(
@@ -67,7 +67,7 @@ class ChronikLokadIdGroup(BitcoinTestFramework):
             return pb.WsMsg(
                 tx=pb.MsgTx(
                     msg_type=msg_type,
-                    txid=bytes.fromhex(txid),
+                    txid=bytes.fromhex(txid)[::-1],
                 )
             )
 
