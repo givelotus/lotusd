@@ -706,9 +706,9 @@ BOOST_FIXTURE_TEST_CASE(test_bridge_big, TestChain100Setup) {
             tx.nVersion = 1;
             tx.vin = {CTxIn(coinTxId, 0)};
             // The fee floor rises with how full the block is. The block of
-            // 65,536 transactions is about half full, where each of them
-            // owes some 500,000 atoms.
-            available -= 4 * COIN;
+            // 65,536 transactions is over two-thirds full, where each of them
+            // owes over 10 COIN.
+            available -= 20 * COIN;
             tx.vout = {
                 CTxOut(available, CScript() << OP_2),
                 CTxOut(Amount::zero(), scriptPad),
