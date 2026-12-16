@@ -1,11 +1,16 @@
-# Lotus 20.0.0-preview.6: before you upgrade
+# Lotus 20.0.0-preview.7: before you upgrade
 
-- Every node must be upgraded: this preview changes two consensus rules
-  since preview.5. A node of this version and a node of preview.5 or older
-  can disagree on whether a block is valid once a script that uses either
-  rule is mined. The public testnet is not reset: its chain, genesis and
-  balances stay as they are, and a node of this version syncs it from
-  genesis with full validation.
+preview.6 was tagged but never released: its release builds stopped on a
+test tool that GCC does not compile. This preview carries everything that
+was in it, and more.
+
+- Every node must be upgraded: this preview changes consensus rules since
+  preview.5 (the two below, the new opcodes and read inputs). A node of
+  this version and a node of preview.5 or older can disagree on whether a
+  block is valid once a transaction that uses any of them is mined. The
+  public testnet is not reset: its chain, genesis and balances stay as
+  they are, and a node of this version syncs it from genesis with full
+  validation. No transaction on the public testnet uses any of them.
 - STATEVERIFY's cost. The static cost pass now follows STATEVERIFY (`0xed`,
   `Hash32 ->`): it pops the 32-byte root at the size it tracked for it and
   pushes nothing, so the instructions after it keep their tracked sizes.
@@ -29,6 +34,28 @@
   CHECKDATASIGVERIFY. Each price covers a deferred check alone in its
   batch. Every script on the public testnet is a key-hash payment ending
   in CHECKSIG, whose result and price are unchanged.
+- New opcodes. Each byte below was reserved before, so a script that used
+  it could not be spent; it now has a meaning:
+  - SLICE (`0x95`), SPLICE (`0x96`) and SMT_ROOT (`0xc7`).
+  - WOTS_PK (`0xb5`) and TWEAK_MERKLE (`0xb6`).
+  - POPCOUNT (`0x97`) and KECCAK256 (`0xb7`, Ethereum's Keccak-256).
+  - BLS_G1_MSM (`0xf7`) and BLS_PAIRING_CHECK (`0xf8`), BLS12-381 on the
+    vendored blst.
+  - MULMOD (`0x83`), MODEXP (`0xf9`) and MODINV (`0xfa`).
+  - CHECKDATASIG and CHECKDATASIGVERIFY take algorithm 4 (ML-DSA-44) and
+    5 (ML-DSA-65), FIPS 204 on the vendored pq-crystals code.
+
+  Their prices are provisional: they come from timings on a loaded
+  machine, and they will change after a clean measurement. Do not build
+  anything that depends on what these opcodes cost today.
+- Read inputs (input kind `05`). A transaction may name coins it reads
+  without spending them: TXREADCOUNT (`0x85`) and READCOIN (`0x86`) see
+  them, they count toward the 256-input cap and pay by their bytes, and
+  signature modes 01 and 02 commit to them. Transactions without reads
+  keep their bytes, identities and signatures. Chronik records reads as
+  selector 7.
+- Relay and mining refuse a script that reaches an unassigned opcode byte
+  (`reserved-opcode`). A block that holds one stays valid.
 - Pool miners will notice:
   - `GET /pool/jobs?longpoll=1` takes `since_tip=<block id>` and answers at
     once when the tip is already another block; a malformed `since_tip`
