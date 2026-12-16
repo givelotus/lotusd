@@ -4041,7 +4041,7 @@ void ReadInputs() {
         CHECK(context.reads && context.reads->size() == 2);
         CHECK(context.resolved.size() == 1);
     }
-    // The static charge counts each read.
+    // A read adds no script charge: it pays by its bytes.
     {
         VmCostProfile cost = ApprovedVmCostProfile(1000000);
         VmCostUnits with = 0, without = 0;
@@ -4051,7 +4051,75 @@ void ReadInputs() {
         unread.reads.clear();
         CHECK(TransactionStaticInvocationCost(unread, tx_profile, PROFILE, cost,
                                               without, error));
-        CHECK(with == without + 2 * cost.read_input);
+        CHECK(with == without);
+    }
+}
+
+// The read-input vector of docs/lotus/serialization.md and the SDKs: one
+// spend of a 2,000-atom coin under an OP_TRUE leaf, two reads, one output,
+// chain id 00..1f.
+void ReadInputVector() {
+    ChainId chain{};
+    for (size_t i = 0; i < chain.size(); ++i) chain[i] = uint8_t(i);
+    Transaction tx;
+    Input spend;
+    spend.flags = 1;
+    spend.prev_txid.fill(0x11);
+    spend.sequence = UINT32_MAX;
+    spend.witnesses.push_back(BranchWitness{Hex("4e"), {}, {}});
+    tx.inputs.push_back(spend);
+    Output out;
+    out.value = 1000;
+    out.branches = {BranchLeaf(spend.witnesses[0].script)};
+    out.paths = {{0}};
+    tx.outputs.push_back(out);
+    ReadInput r0, r1;
+    r0.prev_txid.fill(0x22);
+    r0.prev_index = 1;
+    r1.prev_txid.fill(0x33);
+    r1.prev_index = 2;
+    tx.reads = {r0, r1};
+    auto hex = [](const auto &bytes) {
+        static const char *digits = "0123456789abcdef";
+        std::string s;
+        for (uint8_t b : bytes) {
+            s += digits[b >> 4];
+            s += digits[b & 15];
+        }
+        return s;
+    };
+    std::vector<uint8_t> wire;
+    std::string error;
+    CHECK(EncodeTransaction(tx, DefaultTxProfile, wire, error));
+    CHECK(hex(wire) ==
+          "0700000000000000000000000300010011111111111111111111111111111111"
+          "1111111111111111111111111111111100000000ffffffff010001014e000022"
+          "2222222222222222222222222222222222222222222222222222222222222201"
+          "000000ffffffff05333333333333333333333333333333333333333333333333"
+          "333333333333333302000000ffffffff0500e8030000000000000146"
+          "9dd82cc01ad4caaecfdcd5e079d365862f1c2f94052b7729cc36a59f53863e01"
+          "0100");
+    Hash32 txid{}, txhash{};
+    CHECK(ComputeTransactionIdentities(tx, DefaultTxProfile, chain, txid,
+                                       txhash, error));
+    CHECK(hex(txid) ==
+          "73cf20d92415fc0f48c34deec623c6008a6a9602172c4ae896b890e35dca5fc7");
+    CHECK(hex(txhash) ==
+          "5ee318d87056d9e81e3ba5f821634c6356e179c39e3b98c00be31bd57e390abc");
+    CHECK(hex(ComputeReadsRoot(tx)) ==
+          "3da5ae603c55a50b917c1180905d7a76a8989a29a26c612eaade38f6e59fb37d");
+    Output coin = out;
+    coin.value = 2000;
+    const ResolvedCoins resolved{coin};
+    const char *expected[] = {
+        "96c71d37bcd8fbe63b564fb0dfcca3e03a88d4c5190813dcbda4eb8d7a69ba18",
+        "6e2c9291932a9953b16ca203e757de5a8dd4306b6bd5b3a1b3db5e9a55594028",
+        "9bcd3ab39222ac3da1a3106f2a395beb19d982fb7b07d9ca3dd581a912a030aa"};
+    for (uint8_t mode = 0; mode < 3; ++mode) {
+        Hash message{};
+        CHECK(SigningMessage(tx, DefaultTxProfile, chain, resolved, 0, 0, mode,
+                             std::nullopt, message, error));
+        CHECK(hex(message) == expected[mode]);
     }
 }
 
@@ -4069,6 +4137,7 @@ int main() {
     MerkleProofBounds();
     ContextFieldOpcodes();
     ReadInputs();
+    ReadInputVector();
     StateAndActiveIndexOpcodes();
     TokenBalance();
     InputWitnessArg();

@@ -4083,9 +4083,8 @@ bool TransactionStaticInvocationCost(const Transaction &tx,
                                          no_coins, 0,          0,
                                          std::nullopt};
         ApplyDerivedFieldSizes(cost, context);
-        // Each read input pays for the lookup of its coin.
-        total = CostAdd(total, CostMul(tx.reads.size(), cost.read_input, cost),
-                        cost);
+        // A read input runs no script: its 41 bytes pay for finding its
+        // coin, as a spend's bytes pay for finding the coin it spends.
         for (const Input &input : tx.inputs) {
             if (input.flags != 1 && input.flags != 3) continue;
             for (const auto &witness : input.witnesses) {
