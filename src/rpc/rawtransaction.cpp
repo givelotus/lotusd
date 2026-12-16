@@ -215,12 +215,17 @@ static RPCHelpMan getrawtransaction() {
             const CBlockIndex *blockindex = nullptr;
 
             const CChainParams &params = config.GetChainParams();
-            if (txid == params.GenesisBlock().hashMerkleRoot) {
-                // Special exception for the genesis block coinbase transaction
-                throw JSONRPCError(
-                    RPC_INVALID_ADDRESS_OR_KEY,
-                    "The genesis block coinbase is not considered an "
-                    "ordinary transaction and cannot be retrieved");
+            const CBlock &genesis = params.GenesisBlock();
+            for (const auto &tx : genesis.vtx) {
+                if (txid == tx->GetId()) {
+                    throw JSONRPCError(
+                        RPC_INVALID_ADDRESS_OR_KEY,
+                        tx->IsCoinBase()
+                            ? "The genesis block coinbase is not considered an "
+                              "ordinary transaction and cannot be retrieved"
+                            : "The genesis block transaction is symbolic and "
+                              "cannot be retrieved");
+                }
             }
 
             // Accept either a bool (true) or a num (>=1) to indicate verbose

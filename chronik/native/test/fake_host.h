@@ -73,10 +73,11 @@ public:
         return h;
     }
 
-    /** UTXOs of the active chain up to and including `height`. */
+    /** UTXOs of the active chain up to and including `height` (genesis creates
+     *  no spendable coins). */
     std::map<OutPoint, Coin> UtxosAt(int32_t height) const {
         std::map<OutPoint, Coin> utxos;
-        for (int32_t h = 0; h <= height && h < int32_t(m_active.size()); ++h) {
+        for (int32_t h = 1; h <= height && h < int32_t(m_active.size()); ++h) {
             const Block &block = m_blocks.at(m_active[h]);
             for (const BlockTx &btx : block.txs) {
                 const Tx &tx = *btx.tx;

@@ -14,9 +14,11 @@
 #include <span.h>
 #include <consensus/tx_verify.h>
 #include <consensus/validation.h>
+#include <lotus_v2/commitment.h>
 #include <lotus_v2/header.h>
 #include <lotus_v2/monetary.h>
 #include <lotus_v2/vendor/blake3/blake3.h>
+#include <primitives/v2_outputs.h>
 #include <util/strencodings.h>
 #include <util/string.h>
 #include <core_io.h>
@@ -43,10 +45,12 @@
 
 BOOST_FIXTURE_TEST_SUITE(lotus_v2_genesis_tests, BasicTestingSetup)
 
-// Every network's genesis block follows the same rules: no previous block and
-// one transaction, a version 7 coinbase naming the zero parent at height 0
-// that claims nothing. Its only output is an empty burn, so genesis creates
-// no coins.
+// Common genesis block invariants across networks: no previous block, height 0,
+// version 7 coinbase naming the zero parent at height 0, serialization round
+// trip, and genesis target matching the monetary profile's work anchor.
+// Testnet and regtest carry one zero-burn coinbase; mainnet carries its two
+// symbolic genesis transactions (checked in mainnet_genesis_is_not_final and
+// mainnet_genesis_transactions_and_empty_state).
 static void CheckGenesisShape(ChainType type) {
     const auto params = CreateChainParams(ArgsManager{}, type);
     const ScopedV2ChainId scoped_chain_id(params->V2ChainId());
@@ -56,7 +60,7 @@ static void CheckGenesisShape(ChainType type) {
                       params->GetConsensus().hashGenesisBlock);
     BOOST_CHECK(genesis.hashPrevBlock.IsNull());
     BOOST_CHECK_EQUAL(genesis.nHeight, 0);
-    BOOST_REQUIRE_EQUAL(genesis.vtx.size(), 1U);
+    BOOST_REQUIRE(!genesis.vtx.empty());
     const CTransaction &coinbase = *genesis.vtx[0];
     BOOST_CHECK_EQUAL(coinbase.nVersion, 7);
     BOOST_CHECK(coinbase.IsCoinBase());
@@ -64,10 +68,14 @@ static void CheckGenesisShape(ChainType type) {
     BOOST_CHECK(coinbase.vin[0].prevout == COutPoint(TxId(), 0));
     BOOST_CHECK(!coinbase.vin[0].vCoinbaseData.empty());
     BOOST_REQUIRE_EQUAL(coinbase.vout.size(), 1U);
-    BOOST_CHECK(coinbase.vout[0].nValue == Amount::zero());
-    BOOST_CHECK_EQUAL(coinbase.vout[0].nFlags, 2);
-    BOOST_CHECK(coinbase.vout[0].vPaths.empty());
-    BOOST_CHECK(coinbase.GetValueOut() == Amount::zero());
+
+    if (type != ChainType::MAIN) {
+        BOOST_REQUIRE_EQUAL(genesis.vtx.size(), 1U);
+        BOOST_CHECK(coinbase.vout[0].nValue == Amount::zero());
+        BOOST_CHECK_EQUAL(coinbase.vout[0].nFlags, 2);
+        BOOST_CHECK(coinbase.vout[0].vPaths.empty());
+        BOOST_CHECK(coinbase.GetValueOut() == Amount::zero());
+    }
 
     TxValidationState tx_state;
     BOOST_CHECK(ContextualCheckTransaction(params->GetConsensus(), coinbase,
@@ -79,6 +87,7 @@ static void CheckGenesisShape(ChainType type) {
     stream >> decoded;
     BOOST_CHECK_EQUAL(decoded.GetHash(), genesis.GetHash());
     BOOST_CHECK_EQUAL(decoded.hashMerkleRoot, genesis.hashMerkleRoot);
+    BOOST_CHECK_EQUAL(decoded.vtx.size(), genesis.vtx.size());
 
     // The genesis target is the monetary profile's work anchor, the same
     // value the difficulty rule is anchored on.
@@ -138,6 +147,106 @@ BOOST_AUTO_TEST_CASE(mainnet_genesis_is_not_final) {
                       "the genesis block's nonce and id");
     // 2026-12-21T20:50:00Z
     BOOST_CHECK_EQUAL(params->GenesisBlock().GetBlockTime(), 1797886200);
+}
+
+// Mainnet's genesis carries two symbolic transactions:
+// 1. A version 7 coinbase pushing "In the beginning was the Logos" and the
+//    Lotus Legacy mainnet genesis id, paying 50 coins to Satoshi's 2009
+//    genesis key.
+// 2. A version 1 transaction spending Bitcoin's genesis coinbase output
+//    4a5e1e4b...a33b:0 back to Satoshi's genesis key ("Returned to sender").
+// Neither transaction enters the coin set or supply.
+BOOST_AUTO_TEST_CASE(mainnet_genesis_transactions_and_empty_state) {
+    const auto params = CreateChainParams(ArgsManager{}, ChainType::MAIN);
+    const ScopedV2ChainId scoped_chain_id(params->V2ChainId());
+    const lotus::v2::ScopedMonetaryNetwork scoped_monetary(
+        params->GetMonetaryNetwork());
+    const CBlock &genesis = params->GenesisBlock();
+    const BlockHash genesis_hash = genesis.GetHash();
+
+    const auto bytes = [](const char *s) {
+        return std::vector<uint8_t>(reinterpret_cast<const uint8_t *>(s),
+                                    reinterpret_cast<const uint8_t *>(s) +
+                                        std::strlen(s));
+    };
+    const CScript satoshi_script =
+        CScript() << ParseHex(
+                         "04678afdb0fe5548271967f1a67130b7105cd6a828e03909"
+                         "a67962e0ea1f61deb649f6bc3f4cef38c4f35504e51ec112"
+                         "de5c384df7ba0b8d578a4c702b6bf11d5f")
+                  << OP_CHECKSIG;
+    const BlockHash legacy_genesis = *BlockHash::FromHex(
+        "000000000abc0cde58ee7e919d3d4de183e6844add1fd5d14b4eac89d958f470");
+    const CScript expected_coinbase_script =
+        CScript() << 486604799 << CScriptNum(4)
+                  << bytes("In the beginning was the Logos")
+                  << std::vector<uint8_t>(legacy_genesis.begin(),
+                                          legacy_genesis.end());
+
+    BOOST_REQUIRE_EQUAL(genesis.vtx.size(), 2U);
+
+    // 1. Coinbase transaction.
+    const CTransaction &coinbase = *genesis.vtx[0];
+    BOOST_CHECK_EQUAL(coinbase.nVersion, 7);
+    BOOST_CHECK(coinbase.IsCoinBase());
+    BOOST_REQUIRE_EQUAL(coinbase.vin.size(), 1U);
+    BOOST_CHECK(coinbase.vin[0].prevout == COutPoint(TxId(), 0));
+    BOOST_CHECK_EQUAL(coinbase.vin[0].nFlags, 2);
+    BOOST_CHECK(coinbase.vin[0].fHasCoinbaseData);
+    BOOST_CHECK(coinbase.vin[0].vCoinbaseData ==
+                std::vector<uint8_t>(expected_coinbase_script.begin(),
+                                     expected_coinbase_script.end()));
+    BOOST_REQUIRE_EQUAL(coinbase.vout.size(), 1U);
+    const CTxOut expected_coinbase_out = V0LeafOutput(50 * COIN, satoshi_script);
+    BOOST_CHECK(coinbase.vout[0].nValue == 50 * COIN);
+    BOOST_CHECK(coinbase.vout[0] == expected_coinbase_out);
+
+    // 2. "Returned to sender" transaction spending Bitcoin's genesis coinbase.
+    const CTransaction &returned = *genesis.vtx[1];
+    BOOST_CHECK_EQUAL(returned.nVersion, 1);
+    BOOST_CHECK(!returned.IsCoinBase());
+    BOOST_REQUIRE_EQUAL(returned.vin.size(), 1U);
+    const TxId btc_genesis_txid = *TxId::FromHex(
+        "4a5e1e4baab89f3a32518a88c31bc87f618f76673e2cc77ab2127b7afdeda33b");
+    BOOST_CHECK(returned.vin[0].prevout == COutPoint(btc_genesis_txid, 0));
+    const CScript expected_return_script_sig =
+        CScript() << bytes(
+            "Satoshi's genesis coins, spent at last. Returned to sender.");
+    BOOST_CHECK(returned.vin[0].scriptSig == expected_return_script_sig);
+    BOOST_REQUIRE_EQUAL(returned.vout.size(), 1U);
+    BOOST_CHECK(returned.vout[0].nValue == 50 * COIN);
+    BOOST_CHECK(returned.vout[0].scriptPubKey == satoshi_script);
+
+    // Both transactions are symbolic: genesis leaves the coin set empty,
+    // hands over no pending coinbase, and adds nothing to the supply.
+    const lotus::v2::MonetaryState initial_mon =
+        lotus::v2::InitialMonetaryStateFor(lotus::v2::MonetaryNetwork::Mainnet);
+    const lotus::v2::Hash expected_state_root = lotus::v2::StateRoot(
+        params->V2ChainId(), 0, lotus::v2::SmtRoot(nullptr), initial_mon);
+    BOOST_CHECK(std::equal(expected_state_root.begin(),
+                           expected_state_root.end(),
+                           genesis.hashStateRoot.begin()));
+
+    std::shared_ptr<const lotus::v2::SmtNode> utxo_root;
+    lotus::v2::MonetaryState mon_state{};
+    BOOST_REQUIRE(GetV2BlockStateSnapshot(genesis_hash, utxo_root, mon_state));
+    BOOST_CHECK(!utxo_root);
+    BOOST_CHECK(lotus::v2::SmtRoot(utxo_root) == lotus::v2::SmtRoot(nullptr));
+    BOOST_CHECK(mon_state.bootstrap_reserve == initial_mon.bootstrap_reserve);
+    BOOST_CHECK(mon_state.tail_subsidy == initial_mon.tail_subsidy);
+    BOOST_CHECK(mon_state.ref_work_acc == initial_mon.ref_work_acc);
+
+    std::shared_ptr<const lotus::v2::SmtNode> child_base_root;
+    lotus::v2::MonetaryState child_base_mon{};
+    BOOST_REQUIRE(
+        GetV2ChildBaseState(genesis_hash, child_base_root, child_base_mon));
+    BOOST_CHECK(!child_base_root);
+
+    std::vector<lotus::v2::Coin> pending;
+    BOOST_REQUIRE(GetV2BlockPendingCoinbase(genesis_hash, pending));
+    BOOST_CHECK(pending.empty());
+
+    BOOST_CHECK(GetV2BlockCirculatingSupply(genesis_hash) == 0);
 }
 
 // Mainnet and testnet pay the treasury share and the pool fee to the fund's
