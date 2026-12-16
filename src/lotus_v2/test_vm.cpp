@@ -4291,6 +4291,40 @@ void ReadInputs() {
 // The read-input vector of docs/lotus/serialization.md and the SDKs: one
 // spend of a 2,000-atom coin under an OP_TRUE leaf, two reads, one output,
 // chain id 00..1f.
+// A transaction of one spend and 255 reads decodes: a read is 41 bytes, so
+// the count bound must not assume the 42-byte smallest spend. A 257th input
+// of any kind is refused.
+void ReadInputCountBound() {
+    Transaction tx;
+    Input spend;
+    spend.flags = 1;
+    spend.prev_txid.fill(0x11);
+    spend.sequence = UINT32_MAX;
+    spend.witnesses.push_back(BranchWitness{Hex("4e"), {}, {}});
+    tx.inputs.push_back(spend);
+    Output out;
+    out.value = 1000;
+    out.branches = {BranchLeaf(spend.witnesses[0].script)};
+    out.paths = {{0}};
+    tx.outputs.push_back(out);
+    for (uint32_t i = 0; i < 255; ++i) {
+        ReadInput r;
+        r.prev_txid.fill(0x22);
+        r.prev_index = i;
+        tx.reads.push_back(r);
+    }
+    std::vector<uint8_t> wire;
+    std::string error;
+    CHECK(EncodeTransaction(tx, DefaultTxProfile, wire, error));
+    Transaction decoded;
+    CHECK(DecodeTransaction(wire, DefaultTxProfile, decoded, error));
+    CHECK(decoded.reads.size() == 255);
+    ReadInput extra;
+    extra.prev_txid.fill(0x33);
+    tx.reads.push_back(extra);
+    CHECK(!EncodeTransaction(tx, DefaultTxProfile, wire, error));
+}
+
 void ReadInputVector() {
     ChainId chain{};
     for (size_t i = 0; i < chain.size(); ++i) chain[i] = uint8_t(i);
@@ -4373,6 +4407,7 @@ int main() {
     ContextFieldOpcodes();
     ReadInputs();
     ReadInputVector();
+    ReadInputCountBound();
     StateAndActiveIndexOpcodes();
     TokenBalance();
     InputWitnessArg();
