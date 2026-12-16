@@ -27,18 +27,15 @@ using Bytes = std::vector<uint8_t>;
 using ByteView = std::span<const uint8_t>;
 
 /**
- * 32-byte hash in digest order: the bytes as hashed and as sent on the wire.
- * This is also the order it is written in hex (HashToHex) and stored in the
- * protobuf bytes fields.
+ * 32-byte hash in internal digest order: the bytes as hashed, on disk, and in
+ * binary protobuf fields. Text forms (HashToHex, URL paths, JSON) reverse the
+ * bytes before encoding.
  */
 struct Hash32 {
     std::array<uint8_t, 32> b{};
     auto operator<=>(const Hash32 &) const = default;
     bool IsNull() const { return *this == Hash32{}; }
-    /**
-     * The bytes last first. This is the order of some index keys on disk and
-     * of the token id inside an SLP message. It is never a display form.
-     */
+    /** Bytes in reversed (display / big-endian) order. */
     std::array<uint8_t, 32> Reversed() const {
         std::array<uint8_t, 32> r;
         for (size_t i = 0; i < 32; ++i) {
