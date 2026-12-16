@@ -1,6 +1,6 @@
 {
   "schema": "lotus/v2/native-vm-opcode-coverage/v1",
-  "spec_sha256": "bc3a96abb1f7c257a2ee89d16447c2bddc1469fec4e3dcda7c341d32ca01f369",
+  "spec_sha256": "3f890bf49b29aa441db86bf1bd294a0c58df393421207b23c85ee17e10efe77a",
   "entries": [
     {
       "byte": "00",
@@ -744,6 +744,18 @@
       "byte": "81",
       "name": "TUCK",
       "group": "stack",
+      "status": "implemented"
+    },
+    {
+      "byte": "85",
+      "name": "TXREADCOUNT",
+      "group": "input",
+      "status": "implemented"
+    },
+    {
+      "byte": "86",
+      "name": "READCOIN",
+      "group": "input",
       "status": "implemented"
     },
     {
