@@ -80,7 +80,7 @@ class V2TokenMintBlockTest(BitcoinTestFramework):
         value = int(cb["vout"][0]["value"] * XEC)
         mint = v7(
             [
-                spend_input(bytes.fromhex(cb_txid), 0, OP_TRUE),
+                spend_input(bytes.fromhex(cb_txid)[::-1], 0, OP_TRUE),
                 mint_input(token_id, MINT_SCRIPT),
             ],
             [output(value - FEE, root), output(MINT_AMOUNT, root, token_id)],
@@ -106,11 +106,11 @@ class V2TokenMintBlockTest(BitcoinTestFramework):
             "has_token": False,
             "is_burn": False,
             "has_state": False,
-            "branches": [root.hex()],
+            "branches": [root[::-1].hex()],
             "paths": [[0]],
         }
         token = dict(
-            native, flags=1, value=MINT_AMOUNT, has_token=True, token_id=token_id.hex()
+            native, flags=1, value=MINT_AMOUNT, has_token=True, token_id=token_id[::-1].hex()
         )
         assert_equal(tx2["vout"][0]["output"], native)
         assert_equal(tx2["vout"][1]["output"], token)

@@ -293,7 +293,7 @@ def build_fixture(args, bitcoind):
     datadir = os.path.join(directory, "datadir")
     blocks = {}
     with Node(bitcoind, datadir, args, []) as node:
-        prev = bytes.fromhex(node.rpc("getblockhash", 0))
+        prev = bytes.fromhex(node.rpc("getblockhash", 0))[::-1]
         ntime = GENESIS_TIME + 1
         coinbases = []
         for height in range(1, MATURITY_BLOCKS + 1):
@@ -317,7 +317,7 @@ def build_fixture(args, bitcoind):
                 raise RuntimeError(f"block {size}MB: {result}")
             key = f"{size}MB-{n}"
             blocks[key] = {
-                "hash": block_hash.hex(),
+                "hash": block_hash[::-1].hex(),
                 "bytes": len(raw),
                 "transactions": len(txs) + 1,
                 "sha256": hashlib.sha256(raw).hexdigest(),
@@ -325,7 +325,7 @@ def build_fixture(args, bitcoind):
             }
             print(f"fixture {key}: {len(raw)} bytes, {len(txs) + 1} txs", flush=True)
             prev, ntime = block_hash, ntime + 1
-        assert node.rpc("getbestblockhash") == prev.hex()
+        assert node.rpc("getbestblockhash") == prev[::-1].hex()
     fixture = {"blocks": blocks, "bitcoind": bitcoind}
     with open(marker, "w", encoding="utf8") as f:
         json.dump(fixture, f, indent=2)
