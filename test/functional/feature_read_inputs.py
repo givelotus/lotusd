@@ -70,8 +70,10 @@ class ReadInputsTest(BitcoinTestFramework):
     def mine(self, txs):
         return self.node.generateblock(
             self.address,
-            # Blocks hold their transactions in TxID order.
-            [tx.serialize().hex() for tx in sorted(txs, key=lambda t: int(t.txid_hex, 16))],
+            # Blocks hold their transactions in TxID order, compared as the
+            # node's uint256 does: byte by byte in wire order.
+            [tx.serialize().hex()
+             for tx in sorted(txs, key=lambda t: bytes.fromhex(t.txid_hex)[::-1])],
             invalid_call=False,
         )["hash"]
 
