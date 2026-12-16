@@ -1121,7 +1121,9 @@ UniValue MiningPoolManager::GetMiningJobJSON(const Config &config,
         UniValue out_obj(UniValue::VOBJ);
         out_obj.pushKV("value_sats", int64_t(out.nValue / SATOSHI));
         out_obj.pushKV("script_hex", HexStr(out.scriptPubKey));
-        out_obj.pushKV("branch_root", HexStr(out.vBranches.at(0)));
+        out_obj.pushKV(
+            "branch_root",
+            uint256(Span<const uint8_t>(out.vBranches.at(0))).GetHex());
         coinbase_outputs.push_back(std::move(out_obj));
     }
 
