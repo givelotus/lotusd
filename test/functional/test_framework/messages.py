@@ -1082,6 +1082,10 @@ def lotus_v2_compute_tx_identities(tx, chain_id=None) -> tuple:
                 valid_v2 = False
             if not has_cb and cb_data:
                 valid_v2 = False
+        elif flags == 5:
+            # A read input: 41 bytes, after every other input.
+            if has_cb or cb_data or seq != 0xFFFFFFFF or path_index or witnesses:
+                valid_v2 = False
         elif flags == 3:
             mint_count += 1
             if (
@@ -1096,6 +1100,9 @@ def lotus_v2_compute_tx_identities(tx, chain_id=None) -> tuple:
                 valid_v2 = False
         else:
             valid_v2 = False
+    kinds = [entry[3] for entry in v2_inputs]
+    if 5 in kinds and any(k != 5 for k in kinds[kinds.index(5):]):
+        valid_v2 = False
     if has_coinbase:
         if (
             len(v2_inputs) != 1
@@ -1163,6 +1170,9 @@ def lotus_v2_compute_tx_identities(tx, chain_id=None) -> tuple:
                 )
                 core_wire = prefix + cb_part
                 full_wire = core_wire
+            elif flags == 5:
+                core_wire = prefix
+                full_wire = prefix
             else:
                 script, siblings, args = witnesses[0]
                 w_base = (
