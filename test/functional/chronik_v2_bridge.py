@@ -46,7 +46,7 @@ class ChronikV2BridgeTest(BitcoinTestFramework):
         for item in chain:
             raw = bytes.fromhex(item["hex"])
             tx = chronik.validate_tx(raw).ok()
-            assert_equal(tx.txid, bytes.fromhex(item["txid"]))
+            assert_equal(tx.txid, bytes.fromhex(item["txid"])[::-1])
             assert_equal(tx.version, 2)
             assert_equal(tx.inputs[0].is_legacy, True)
             assert_equal(tx.inputs[0].output_script, legacy_script)
@@ -55,7 +55,7 @@ class ChronikV2BridgeTest(BitcoinTestFramework):
             assert_equal(result.txid, tx.txid)
         tip = chain[-1]
         assert any(
-            u.outpoint.txid == bytes.fromhex(tip["txid"]) and u.is_legacy
+            u.outpoint.txid == bytes.fromhex(tip["txid"])[::-1] and u.is_legacy
             for u in script_client.utxos().ok().utxos
         )
         # A legacy script can be byte-identical to a HAS_STATE native output.
@@ -72,7 +72,7 @@ class ChronikV2BridgeTest(BitcoinTestFramework):
         chronik.broadcast_tx(framed.serialize()).ok()
         self.generate(node, 1)
         assert any(
-            u.outpoint.txid == bytes.fromhex(tip["txid"])
+            u.outpoint.txid == bytes.fromhex(tip["txid"])[::-1]
             and u.is_legacy
             and u.block_height > 0
             for u in script_client.utxos().ok().utxos
@@ -93,7 +93,7 @@ class ChronikV2BridgeTest(BitcoinTestFramework):
         raw = bridge.serialize()
         txid = bridge.txid_hex
         validated = chronik.validate_tx(raw).ok()
-        assert_equal(validated.txid, bytes.fromhex(txid))
+        assert_equal(validated.txid, bytes.fromhex(txid)[::-1])
         assert_equal(validated.version, 7)
         assert_equal(validated.inputs[0].is_legacy, True)
         assert_equal(validated.inputs[0].output_script, legacy_script)
@@ -106,12 +106,11 @@ class ChronikV2BridgeTest(BitcoinTestFramework):
             chronik.tx(tip["txid"]).ok().outputs[0].spent_by.txid, validated.txid
         )
         assert not any(
-            u.outpoint.txid == bytes.fromhex(tip["txid"])
+            u.outpoint.txid == bytes.fromhex(tip["txid"])[::-1]
             for u in script_client.utxos().ok().utxos
         )
-        assert txid in [t.txid.hex() for t in script_client.history().ok().txs]
+        assert txid in [t.txid[::-1].hex() for t in script_client.history().ok().txs]
         self.generate(node, 1)
-        wire_id = txid
         tip_b64 = base64.b64encode(
             bytes.fromhex(node.getbestblockhash())
         ).decode("ascii")
@@ -122,9 +121,7 @@ class ChronikV2BridgeTest(BitcoinTestFramework):
             )
         )
         legacy_id = tip["txid"]
-        framed_record = self.json_get(
-            f"outputs/{framed_id}/0"
-        )["output"]
+        framed_record = self.json_get(f"outputs/{framed_id}/0")["output"]
         assert_equal(framed_record["is_legacy"], True)
         assert_equal(framed_record["branches"], [])
         assert_equal(framed_record["has_state"], False)
@@ -140,7 +137,7 @@ class ChronikV2BridgeTest(BitcoinTestFramework):
         ]
         assert_equal(inputs[0]["kind"], "legacy_spend")
         assert_equal(inputs[0]["witness_count"], 0)
-        inputs = self.json_get(f"explorer/transactions/by-id/{wire_id}/inputs")[
+        inputs = self.json_get(f"explorer/transactions/by-id/{txid}/inputs")[
             "items"
         ]
         assert_equal(inputs[0]["kind"], "spend")
