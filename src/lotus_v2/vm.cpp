@@ -4,6 +4,7 @@
 #include "commitment.h"
 #include "field_size.h"
 #include "output_template.h"
+#include "shrincs.h"
 #include "tagged_hash.h"
 #include "vm_simulation.h"
 #include "batch_randomizers.h"
@@ -28,6 +29,7 @@
 #include <cstring>
 #include <limits>
 #include <memory>
+#include <set>
 #include <stdexcept>
 #include <utility>
 #if defined(__aarch64__) || defined(_M_ARM64)
@@ -75,7 +77,7 @@ namespace {
                op == 0x83 || op == 0x85 || op == 0x86 ||
                (op >= 0x88 && op <= 0x97) ||
                (op >= 0x98 && op <= 0xdf) || (op >= 0xe0 && op <= 0xef) ||
-               (op >= 0xf0 && op <= 0xfa) || op == 0xff;
+               (op >= 0xf0 && op <= 0xfc) || op == 0xff;
     }
     constexpr uint8_t OP_EMITLOG = 0x6c;
     // Current enforcement allocation. A future activated view may add bytes.
@@ -1413,6 +1415,17 @@ namespace {
     // 2 together (VerifyEd25519Batch), profiles 1 and 3 one by one. True
     // only when every one verifies. A failure of the arithmetic counts as a
     // failed check; the caller then checks each script alone.
+    // CHECKSHRINCSVERIFY's deferred checks: each signature alone, as there
+    // is no batch equation. True only when every one verifies.
+    bool VerifyDeferredShrincsSignatures(
+        std::span<const DeferredShrincsItem> items) {
+        for (const DeferredShrincsItem &item : items)
+            if (!item.msg || !item.sig || !item.ctx ||
+                !VerifyShrincsSignature(*item.msg, *item.sig, *item.ctx,
+                                        item.pubkey, item.mode))
+                return false;
+        return true;
+    }
     bool VerifyDeferredDataSignatures(std::span<const DeferredSigItem> items) {
         try {
             std::vector<const DeferredSigItem *> ed25519;
@@ -1570,6 +1583,19 @@ namespace {
         const VmExecutionContext *context;
         const PreparedSigningContext *prepared_signing;
         BatchSigCollector *batch_sigs;
+        // A script may use the same large operand for several deferred
+        // checks. Keep one immutable copy per distinct value per invocation.
+        using Operand = std::shared_ptr<const VmBytes>;
+        struct OperandLess {
+            bool operator()(const Operand &a, const Operand &b) const {
+                return *a < *b;
+            }
+        };
+        std::set<Operand, OperandLess> shrincs_operands;
+        Operand ShareOperand(const VmBytes &value) {
+            return *shrincs_operands.insert(
+                std::make_shared<const VmBytes>(value)).first;
+        }
         // Set only by the simulation evaluator (vm_simulation.h).
         detail::VmSimulationHooks *const simulation;
         std::span<const uint8_t> active_script;
@@ -1904,6 +1930,35 @@ namespace {
                     return MlDsaVerify(MlDsaProfile(algorithm), key, message,
                                        {}, signature);
             }
+        }
+        // CHECKSHRINCS and CHECKSHRINCSVERIFY after their operand checks:
+        // whether the signature verifies under BIP 363. `deferrable`
+        // (CHECKSHRINCSVERIFY) leaves a well-framed signature to the
+        // collector, which checks it after the scripts; the answer is then
+        // true and the collector rejects the transaction if it was not.
+        bool CheckShrincsSignature(uint8_t mode, const VmBytes &pubkey,
+                                   const VmBytes &shrincs_ctx,
+                                   const VmBytes &message,
+                                   const VmBytes &signature, bool deferrable) {
+            if (!CheckShrincsSignatureFraming(signature, mode)) return false;
+            if (simulation && simulation->AssumeSignatures()) {
+                simulation->ShrincsSigningRequest(mode, pubkey, message,
+                                                  shrincs_ctx);
+                return true;
+            }
+            if (deferrable && batch_sigs) {
+                DeferredShrincsItem item;
+                item.mode = mode;
+                std::copy(pubkey.begin(), pubkey.end(), item.pubkey.begin());
+                item.ctx = ShareOperand(shrincs_ctx);
+                item.msg = ShareOperand(message);
+                item.sig = ShareOperand(signature);
+                batch_sigs->AddShrincsDeferred(std::move(item),
+                                               VerifyDeferredShrincsSignatures);
+                return true;
+            }
+            return VerifyShrincsSignature(message, signature, shrincs_ctx,
+                                          pubkey, mode);
         }
         // 0=continue; positive value exits that many active loops.
         unsigned Execute(size_t begin, size_t end, unsigned active_loops) {
@@ -2621,6 +2676,30 @@ namespace {
                             Push(Number(verified));
                         else if (!verified)
                             throw VmFailure("CHECKDATASIGVERIFY false");
+                        break;
+                    }
+                    case 0xfb:   // CHECKSHRINCS
+                    case 0xfc: { // CHECKSHRINCSVERIFY
+                        // signature message context public_key N(mode)
+                        const Int mode = Numeric(Pop());
+                        const auto pubkey = Pop();
+                        const auto shrincs_ctx = Pop();
+                        const auto message = Pop();
+                        const auto signature = Pop();
+                        if (mode < 0 || mode > 2)
+                            throw VmFailure("CHECKSHRINCS mode");
+                        step_selector = mode;
+                        if (pubkey.size() != SHRINCS_PUBKEY_SIZE)
+                            throw VmFailure("CHECKSHRINCS key width");
+                        if (shrincs_ctx.size() > SHRINCS_CTX_MAX_SIZE)
+                            throw VmFailure("CHECKSHRINCS context width");
+                        const bool verified = CheckShrincsSignature(
+                            uint8_t(mode), pubkey, shrincs_ctx, message,
+                            signature, op == 0xfc);
+                        if (op == 0xfb)
+                            Push(Number(verified));
+                        else if (!verified)
+                            throw VmFailure("CHECKSHRINCSVERIFY false");
                         break;
                     }
                     case 0xb5: { // WOTS_PK: sig msg pk_seed adrs_base N(params) -> pk_out
@@ -4290,6 +4369,11 @@ VmCostProfile ApprovedVmCostProfile(VmCostUnits max_invocation_cost) {
     // entries only mark the opcodes as priced.
     c.opcode[0xf7] = {uint64_t(APPROVED_BLS_MSM_TERM), 0, 0};
     c.opcode[0xf8] = {uint64_t(APPROVED_BLS_PAIRING_PAIR), 0, 0};
+    // CHECKSHRINCS and CHECKSHRINCSVERIFY are priced by their mode and
+    // operand bounds (ApprovedCheckShrincsCost); these entries only mark the
+    // opcodes as priced.
+    c.opcode[0xfb] = {uint64_t(APPROVED_SHRINCS_STATELESS), 0, 0};
+    c.opcode[0xfc] = {uint64_t(APPROVED_SHRINCS_STATELESS), 0, 0};
     return c;
 }
 bool TransactionStaticInvocationCost(const Transaction &tx,
