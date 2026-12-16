@@ -199,6 +199,139 @@ double ParseQValue(std::string_view s) {
     return v;
 }
 
+/**
+ * Standalone 32-byte hash fields encoded as `bytes` in protobuf.
+ *
+ * Binary protobuf keeps raw digest bytes; Proto3 JSON text forms reverse
+ * these fields before base64 encoding (and reverse them back when parsing
+ * JSON requests). Serialized structures (header_wire, wire_bytes, raw_header,
+ * raw_tx, scripts) and network/domain constants (chain_id, profile_id,
+ * service_epoch) are never reversed.
+ */
+bool IsJsonHashField(const google::protobuf::FieldDescriptor *fd) {
+    const std::string_view msg = fd->containing_type()->full_name();
+    const std::string_view name = fd->name();
+    if (msg == "chronik.LotusAnchor") {
+        return name == "block_id";
+    }
+    if (msg == "chronik.LotusBinding") {
+        return name == "genesis";
+    }
+    if (msg == "chronik.LotusSnapshot") {
+        return name == "genesis" || name == "tip";
+    }
+    if (msg == "chronik.LotusFeeRate") {
+        return name == "block_id";
+    }
+    if (msg == "chronik.LotusTxLocation") {
+        return name == "block_id" || name == "txid" || name == "txhash";
+    }
+    if (msg == "chronik.LotusUnconfirmedSpend") {
+        return name == "txid";
+    }
+    if (msg == "chronik.LotusOutputRecord") {
+        return name == "txid" || name == "token_id" || name == "state_root" ||
+               name == "branches";
+    }
+    if (msg == "chronik.BranchPositionClause") {
+        return name == "roots";
+    }
+    if (msg == "chronik.BranchQueryRequest") {
+        return name == "any_branch";
+    }
+    if (msg == "chronik.LotusBlockHeader") {
+        return name == "prev_id" || name == "tx_root" || name == "state_root";
+    }
+    if (msg == "chronik.LotusBlockSummary") {
+        return name == "block_id" || name == "prev_id";
+    }
+    if (msg == "chronik.LotusBlockTxLocation") {
+        return name == "block_id";
+    }
+    if (msg == "chronik.LotusTxSummary") {
+        return name == "txid" || name == "txhash";
+    }
+    if (msg == "chronik.LotusTxInputRecord") {
+        return name == "prev_txid";
+    }
+    if (msg == "chronik.LotusTxWireResponse") {
+        return name == "txid" || name == "txhash";
+    }
+    if (msg == "chronik.LotusAssetSummary" ||
+        msg == "chronik.LotusAssetEvent") {
+        return name == "token_id";
+    }
+    if (msg == "chronik.BlockHeader") {
+        return name == "root" || name == "branch";
+    }
+    if (msg == "chronik.BlockchainInfo") {
+        return name == "tip_hash";
+    }
+    if (msg == "chronik.BlockInfo") {
+        return name == "hash" || name == "prev_hash";
+    }
+    if (msg == "chronik.Tx" || msg == "chronik.OutPoint" ||
+        msg == "chronik.SpentBy" || msg == "chronik.BroadcastTxResponse" ||
+        msg == "chronik.MsgTx") {
+        return name == "txid";
+    }
+    if (msg == "chronik.BroadcastTxsResponse") {
+        return name == "txids";
+    }
+    if (msg == "chronik.TxOutput") {
+        return name == "state_root";
+    }
+    if (msg == "chronik.BlockMetadata") {
+        return name == "hash";
+    }
+    if (msg == "chronik.MsgBlock") {
+        return name == "block_hash";
+    }
+    return false;
+}
+
+void ReverseJsonHashFields(google::protobuf::Message &msg) {
+    const google::protobuf::Reflection *refl = msg.GetReflection();
+    const google::protobuf::Descriptor *desc = msg.GetDescriptor();
+    for (int i = 0; i < desc->field_count(); ++i) {
+        const google::protobuf::FieldDescriptor *fd = desc->field(i);
+        if (fd->cpp_type() ==
+            google::protobuf::FieldDescriptor::CPPTYPE_MESSAGE) {
+            if (fd->is_map()) {
+                continue;
+            }
+            if (fd->is_repeated()) {
+                const int n = refl->FieldSize(msg, fd);
+                for (int j = 0; j < n; ++j) {
+                    ReverseJsonHashFields(
+                        *refl->MutableRepeatedMessage(&msg, fd, j));
+                }
+            } else if (refl->HasField(msg, fd)) {
+                ReverseJsonHashFields(*refl->MutableMessage(&msg, fd));
+            }
+        } else if (fd->type() ==
+                       google::protobuf::FieldDescriptor::TYPE_BYTES &&
+                   IsJsonHashField(fd)) {
+            if (fd->is_repeated()) {
+                const int n = refl->FieldSize(msg, fd);
+                for (int j = 0; j < n; ++j) {
+                    std::string s = refl->GetRepeatedString(msg, fd, j);
+                    if (s.size() == 32) {
+                        std::reverse(s.begin(), s.end());
+                        refl->SetRepeatedString(&msg, fd, j, std::move(s));
+                    }
+                }
+            } else if (refl->HasField(msg, fd)) {
+                std::string s = refl->GetString(msg, fd);
+                if (s.size() == 32) {
+                    std::reverse(s.begin(), s.end());
+                    refl->SetString(&msg, fd, std::move(s));
+                }
+            }
+        }
+    }
+}
+
 } // namespace
 
 const std::string *HttpRequest::Header(std::string_view name) const {
