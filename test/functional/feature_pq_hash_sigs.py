@@ -327,7 +327,7 @@ class PqHashSigsTest(BitcoinTestFramework):
     def run_test(self):
         node = self.nodes[0]
 
-        self.log.info("Check getvmprofile reports b5/b6 assigned and fb/fc success")
+        self.log.info("Check getvmprofile reports b5, b6, fb and fc assigned")
         profile = node.getvmprofile()
         opcodes = {entry["byte"]: entry for entry in profile["opcodes"]}
         assert_equal(opcodes["b5"]["class"], "assigned")

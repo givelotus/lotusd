@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Independent vectors for CHECKDATASIG (bd) and CHECKDATASIGVERIFY (c6)
-profiles 4 (ML-DSA-44) and 5 (ML-DSA-65), under the approved schedule.
+profiles 4 (ML-DSA-44), 5 (ML-DSA-65) and 6 (ML-DSA-87), under the approved
+schedule.
 
 Usage: python3 differential_mldsa.py NATIVE_RUNNER [PYTHON_REFERENCE_ROOT]
 
@@ -34,7 +35,9 @@ if len(sys.argv) >= 3:
     reference = approved_vm_profile(10_000, 64, 8192, 1000, 1000, 65536, 64,
                                     10_000_000)
 
-SETS = {4: ("ML-DSA-44", 1312, 2420, 80, 4), 5: ("ML-DSA-65", 1952, 3309, 55, 6)}
+SETS = {4: ("ML-DSA-44", 1312, 2420, 80, 4), 5: ("ML-DSA-65", 1952, 3309, 55, 6),
+        6: ("ML-DSA-87", 2592, 4627, 75, 8)}
+ALGORITHM = {name: algorithm for algorithm, (name, *_) in SETS.items()}
 counts: dict[str, int] = {}
 divergences: list[str] = []
 
@@ -103,7 +106,7 @@ def datasig(group, sig, msg, key, algorithm, verdict):
 
 vectors = json.loads((here.parent / "mldsa_test" / "reference_sign.json").read_text())
 for case in vectors["tests"]:
-    algorithm = 4 if case["parameterSet"] == "ML-DSA-44" else 5
+    algorithm = ALGORITHM[case["parameterSet"]]
     name, key_bytes, sig_bytes, omega, k = SETS[algorithm]
     scheme = ML_DSA(name)
     pk, _ = scheme.keygen_internal(bytes.fromhex(case["xi"]))
@@ -116,8 +119,10 @@ for case in vectors["tests"]:
     datasig(group, sig, msg, other, algorithm, False)
     for wrong in (b"", bytes(64), sig[:-1], sig + b"\x00"):
         datasig(group + " size", wrong, msg, pk, algorithm, False)
-    # The other parameter set's selector: the key is the wrong size.
-    datasig(group + " key", sig, msg, pk, 9 - algorithm, None)
+    # Another parameter set's selector: the key is the wrong size.
+    for other_set in SETS:
+        if other_set != algorithm:
+            datasig(group + " key", sig, msg, pk, other_set, None)
     for bad_key in (pk[:-1], pk + b"\x00", b"", bytes(32)):
         datasig(group + " key", sig, msg, bad_key, algorithm, None)
         datasig(group + " key", b"", msg, bad_key, algorithm, None)
@@ -133,9 +138,10 @@ for case in vectors["tests"]:
         padded[start + omega - 1] = 1
         datasig(group + " hint", bytes(padded), msg, pk, algorithm, False)
 
-# Selectors 6 and above remain script errors.
-for algorithm in (6, 7, 255):
-    datasig("SELECTOR", b"", bytes(32), bytes(1312), algorithm, None)
+# Selectors 7 and above remain script errors.
+for algorithm in (7, 8, 255):
+    for key_bytes in (1312, 2592):
+        datasig("SELECTOR", b"", bytes(32), bytes(key_bytes), algorithm, None)
 
 if divergences:
     print("\n".join(divergences))
