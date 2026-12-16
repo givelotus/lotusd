@@ -1330,7 +1330,9 @@ RPCHelpMan gettxout() {
                 ret.pushKV("scriptPubKey", std::move(o));
                 if (const auto v2out = snap_coin->GetTxOut().ToV2Output();
                     v2out.HasState()) {
-                    ret.pushKV("stateRoot", HexStr(v2out.state_root));
+                    ret.pushKV("stateRoot",
+                               uint256(Span<const uint8_t>(v2out.state_root))
+                                   .GetHex());
                 }
                 ret.pushKV("output", OutputFieldsToUniv(snap_coin->GetTxOut()));
                 ret.pushKV("coinbase", snap_coin->IsCoinBase());
@@ -1377,7 +1379,9 @@ RPCHelpMan gettxout() {
             ret.pushKV("scriptPubKey", std::move(o));
             if (const auto v2out = coin->GetTxOut().ToV2Output();
                 v2out.HasState()) {
-                ret.pushKV("stateRoot", HexStr(v2out.state_root));
+                ret.pushKV("stateRoot",
+                           uint256(Span<const uint8_t>(v2out.state_root))
+                               .GetHex());
             }
             ret.pushKV("output", OutputFieldsToUniv(coin->GetTxOut()));
             ret.pushKV("coinbase", coin->IsCoinBase());
@@ -2207,10 +2211,14 @@ static RPCHelpMan getblockmonetarystate() {
             result.pushKV("committed", HexStr(committed));
             result.pushKV("core", HexStr(Span<const uint8_t>(record.data(),
                                                              record.size())));
-            result.pushKV("history_root", HexStr(monetary.history_root));
+            result.pushKV(
+                "history_root",
+                uint256(Span<const uint8_t>(monetary.history_root)).GetHex());
             lotus::v2::Hash utxo_root;
             if (GetRecordedBlockUtxoRoot(hash, utxo_root)) {
-                result.pushKV("utxo_root", HexStr(utxo_root));
+                result.pushKV(
+                    "utxo_root",
+                    uint256(Span<const uint8_t>(utxo_root)).GetHex());
             }
             result.pushKV(
                 "bootstrap_reserve",
