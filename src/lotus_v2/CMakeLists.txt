@@ -192,7 +192,7 @@ include(blst.cmake)
 
 add_library(lotus_v2_validation STATIC
     transaction.cpp signing.cpp vm.cpp vm_simulation.cpp field_size.cpp
-    bls12_381.cpp
+    bls12_381.cpp shrincs.cpp
     monetary.cpp block_wire.cpp block_cost.cpp
     asert_candidate.cpp
     chronik_explorer.cpp
