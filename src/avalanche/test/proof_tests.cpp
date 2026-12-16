@@ -99,8 +99,8 @@ BOOST_AUTO_TEST_CASE(deserialization) {
          "c8bc67bb05a971f5ac2745fd683797dde3ac135da984db510334abe41134e3d4ef09a"
          "d006b1152be8bc413182bf6f947eac1f8580fe265a382195aa2d73935cabf86d90a8f"
          "666d0a62385ae24732eca51575",
-         ProofId::fromHex("027be88b3b6412cdbc17c3bf5e3da793df1fe6047e531ff912ee"
-                          "51133bbc9d97"),
+         ProofId::fromHex("979dbc3b1351ee12f91f537e04e61fdf93a73d5ebfc317bccd12"
+                          "643b8be87b02"),
          0, ProofValidationResult::NO_STAKE},
         {"1 utxo staked",
          "a6d66db9fe9378fdd37a0ad2c01c2acd21023beefdde700a6bc02036335b4df141c8b"
@@ -113,8 +113,8 @@ BOOST_AUTO_TEST_CASE(deserialization) {
          "6335b4df141c8bc67bb05a971f5ac2745fd683797dde3ac845148594a3067f06bc2cf"
          "495a1191c00e012dd3d0e4b0c393b3e46c2adcebc3df50f1a203f02e445a0101f4675"
          "26becb0aa4c64400a10bbde83b3f0290bdeaa",
-         ProofId::fromHex("f107ab02f875a4d7dc01e53c25ef4696ebbce07f4e21065e8d9e"
-                          "d33e29ac1be0"),
+         ProofId::fromHex("e01bac293ed39e8d5e06214e7fe0bceb9646ef253ce501dcd7a4"
+                          "75f802ab07f1"),
          7584312, ProofValidationResult::INVALID_STAKE_SIGNATURE},
         {"2 utxo staked",
          "872379ab64f55b4166ca0e79639999ec21023beefdde700a6bc02036335b4df141c8b"
@@ -130,8 +130,8 @@ BOOST_AUTO_TEST_CASE(deserialization) {
          "023beefdde700a6bc02036335b4df141c8bc67bb05a971f5ac2745fd683797dde3ace"
          "a8c988e488eaeef3dc441eb8ede93d2e249ecac3a4277d0347bb1abfdb79b7ebc507e"
          "5447309db034983b38bd663242834b89026424472e192220863274b266",
-         ProofId::fromHex("c40390c8a9d040005b8ac587ccbb5f2e163775a345f15ee56157"
-                          "843c8d2ff5eb"),
+         ProofId::fromHex("ebf52f8d3c845761e55ef145a37537162e5fbbcc87c58a5b0040"
+                          "d0a9c89003c4"),
          15610172, ProofValidationResult::INVALID_STAKE_SIGNATURE},
         {"3 utxo staked",
          "525e2aa04af0e2457c66ac9e7f66257f21023beefdde700a6bc02036335b4df141c8b"
@@ -153,8 +153,8 @@ BOOST_AUTO_TEST_CASE(deserialization) {
          "3797dde3acf3c32376092a751c432eb727544e6e5caab7e9be1c947ece79995ddc883"
          "e6e1d48c6865554267cd8f388af277e4fa7a4ad6801f17db36074985ac477e250702"
          "b",
-         ProofId::fromHex("2b78e18e61b6589b718815c2773f5e3fc253dea3e8d981c70b02"
-                          "f8835d634285"),
+         ProofId::fromHex("8542635d83f8020bc781d9e8a3de53c23f5e3f77c21588719b58"
+                          "b6618ee1782b"),
          29026903, ProofValidationResult::INVALID_STAKE_SIGNATURE},
         {"4 utxo staked",
          "eef33172651f752ac255c85a4e13749921023beefdde700a6bc02036335b4df141c8b"
@@ -180,8 +180,8 @@ BOOST_AUTO_TEST_CASE(deserialization) {
          "a971f5ac2745fd683797dde3ac157f7621dd2ce427c07dc0da1fc46412edd5c78b10c"
          "e70e7e6010c65d22de2f434e4f08c158af3c9f5a2411677bd69adbaec068cbb04e79f"
          "90dbdcb6be2b437f",
-         ProofId::fromHex("c961294e8ae43f01ace588e9f48cfd8c40ab6b0993a67d45c45b"
-                          "6d98ffa3a26b"),
+         ProofId::fromHex("6ba2a3ff986d5bc4457da693096bab408cfd8cf4e988e5ac013f"
+                          "e48a4e2961c9"),
          44059793, ProofValidationResult::INVALID_STAKE_SIGNATURE},
         {"Properly signed 1 UTXO proof",
          "d97587e6c882615796011ec8f9a7b1c621023beefdde700a6bc02036335b4df141c8b"
@@ -194,8 +194,8 @@ BOOST_AUTO_TEST_CASE(deserialization) {
          "3f30e8d9da978de4027c70ce7e0d3b0ad62eb08edd8f9ac05a9ea3a5333926249331f"
          "34a41a3519bab179ce9228dc940019ee80f754da0499379229f9b49f1bccc6566a734"
          "7227299f775939444505952f920ccea8b9f18",
-         ProofId::fromHex("46fc3f7acbcf5fb2b30b768a007bf009e36b9a3d0c4b88d4499f"
-                          "130516d7cdcd"),
+         ProofId::fromHex("cdcdd71605139f49d4884b0c3d9a6be309f07b008a760bb3b25f"
+                          "cfcb7a3ffc46"),
          444638638, ProofValidationResult::NONE},
         {"Duplicated UTXO",
          "c964aa6fde575e4ce8404581c7be874e21023beefdde700a6bc02036335b4df141c8b"
@@ -211,8 +211,8 @@ BOOST_AUTO_TEST_CASE(deserialization) {
          "038439233261789dd340bdc1450172d9c671b72ee8c0b2736ed2a3a250760897fdac3"
          "dfb66133d94674a3a6565d8f84e1a31e2f79a4bb399c04adc802abcf8b395f62315d3"
          "ad8450ba57e11dfb61b1f5a7325094d5ffda1f5830e0990dcc2ebb9be8",
-         ProofId::fromHex("73ad9885fd354eec11b9b65d126205a1ea978367f1daedcd6afb"
-                          "1a3ab419495d"),
+         ProofId::fromHex("5d4919b43a1afb6acdeddaf1678397eaa10562125db6b911ec4e"
+                          "35fd8598ad73"),
          // The stakes sum to more than the 21 million coins that once
          // limited an amount. The limit is 2^62 atoms now, so the score is
          // the sum's own.
@@ -236,8 +236,8 @@ BOOST_AUTO_TEST_CASE(deserialization) {
          "249d456987881976a914f8172c51efbf34413a308a030fd4b164c5bfcd8f88ac87b98"
          "97ce7b037539f910559fc8ddf69edd509484119f39a344cad40b4b7655438dabf7142"
          "7a37b92e0e6e29226b6474022ea16be6108ab0f9075f0cd391e746",
-         ProofId::fromHex("b061d4578da855800906beee278681005a0bc38c20154c8c7d85"
-                          "9def5a0e6e52"),
+         ProofId::fromHex("526e0e5aef9d857d8c4c15208cc30b5a00818627eebe06098055"
+                          "a88d57d461b0"),
          101506, ProofValidationResult::NONE},
         {"Changing sequence affect ProofId but not the stake signature",
          "d87587e6c882615796011ec8f9a7b1c621023beefdde700a6bc02036335b4df141c8b"
@@ -250,8 +250,8 @@ BOOST_AUTO_TEST_CASE(deserialization) {
          "3f30e8d9da978de4027c70ce7e0d3b0ad62eb08edd8f9ac80bdeb2ada22b35856fa25"
          "d2fe7a145b4ce09c6332b72925dbf2b09140d6163863437a8076f7836fcbb7154b831"
          "65a65910d1b2a8c3655d111f008a57315f5a0",
-         ProofId::fromHex("1eba524e1289b2184687e6a48d41ae1ec44bad3e5c6b0dd987f4"
-                          "81bfe740068b"),
+         ProofId::fromHex("8b0640e7bf81f487d90d6b5c3ead4bc41eae418da4e6874618b2"
+                          "89124e52ba1e"),
          444638638, ProofValidationResult::NONE},
         {"Changing expiration affect ProofId",
          "d97587e6c882615797011ec8f9a7b1c621023beefdde700a6bc02036335b4df141c8b"
@@ -264,8 +264,8 @@ BOOST_AUTO_TEST_CASE(deserialization) {
          "3f30e8d9da978de4027c70ce7e0d3b0ad62eb08edd8f9ac5995555107107e656abd8e"
          "2852f311ff0f5c4f606695b63ec44e04303e3378a2e21e16bf05727240ebee1334d2f"
          "858c6c2e3bdd8d289400b99d7f70b35f9d2fa",
-         ProofId::fromHex("650445d8e5483b1b10fbc4599a26ca32ffa63fd23e748dd4d3c8"
-                          "dfb5e740ce26"),
+         ProofId::fromHex("26ce40e7b5dfc8d3d48d743ed23fa6ff32ca269a59c4fb101b3b"
+                          "48e5d8450465"),
          444638638, ProofValidationResult::INVALID_STAKE_SIGNATURE},
         {"Changing the TxId affect the ProofId",
          "d97587e6c882615796011ec8f9a7b1c621023beefdde700a6bc02036335b4df141c8b"
@@ -278,8 +278,8 @@ BOOST_AUTO_TEST_CASE(deserialization) {
          "3f30e8d9da978de4027c70ce7e0d3b0ad62eb08edd8f9acaefee33b8b7a0ce4d5d1ab"
          "92ea8d08dd2538102a4dde790f6317558ceb68e5d2267aac97a0f313dccec827d0401"
          "a3095b4e862068077ce942380b474c30b64e0",
-         ProofId::fromHex("842d8c424769c5586cf8f91bd500bc65659d0e0eeb21ce204817"
-                          "c5ad63e1574b"),
+         ProofId::fromHex("4b57e163adc5174820ce21eb0e0e9d6565bc00d51bf9f86c58c5"
+                          "6947428c2d84"),
          444638638, ProofValidationResult::INVALID_STAKE_SIGNATURE},
         {"Changing the outpoint index change the ProofId",
          "d97587e6c882615796011ec8f9a7b1c621023beefdde700a6bc02036335b4df141c8b"
@@ -292,8 +292,8 @@ BOOST_AUTO_TEST_CASE(deserialization) {
          "3f30e8d9da978de4027c70ce7e0d3b0ad62eb08edd8f9acecc6e78166848efad9772b"
          "a11ed0a8b1e9e844cbc2727c69c5e1898430548c9062a52ca9dc1dbe614213d9f7d54"
          "65dc297d0dc1880adb7daf088f6927a4d6a51",
-         ProofId::fromHex("bc4c934cedff852a35808c5436296034c47a664c36c3894a9083"
-                          "b6779b9669b5"),
+         ProofId::fromHex("b569969b77b683904a89c3364c667ac434602936548c80352a85"
+                          "ffed4c934cbc"),
          444638638, ProofValidationResult::INVALID_STAKE_SIGNATURE},
         {"Changing the amount changes the ProofId",
          "d97587e6c882615796011ec8f9a7b1c621023beefdde700a6bc02036335b4df141c8b"
@@ -306,8 +306,8 @@ BOOST_AUTO_TEST_CASE(deserialization) {
          "3f30e8d9da978de4027c70ce7e0d3b0ad62eb08edd8f9acefbdde03c4cc7065075d06"
          "6c693086c0df0b6b349ec9300ff1333cca65d076364560fb2cbb1365240cdd6c9c323"
          "d73fc17576da71a5c336a170f76a1b52ffc89",
-         ProofId::fromHex("46a8ba3020eb39eb57e768f0eddd1997f8f33cd76fae7e176c19"
-                          "640030ce8969"),
+         ProofId::fromHex("6989ce300064196c177eae6fd73cf3f89719ddedf068e757eb39"
+                          "eb2030baa846"),
          444638638, ProofValidationResult::INVALID_STAKE_SIGNATURE},
         {"Changing the height changes the ProofId",
          "d97587e6c882615796011ec8f9a7b1c621023beefdde700a6bc02036335b4df141c8b"
@@ -320,8 +320,8 @@ BOOST_AUTO_TEST_CASE(deserialization) {
          "3f30e8d9da978de4027c70ce7e0d3b0ad62eb08edd8f9ac4fc8c51b5a993c0a8f3a53"
          "c88fb49f228305da66d20b8c73e7e9de55300ac1de52c898fa73e8c5f54a727edc4a6"
          "76a66dc8bb89bd6c54d41053edceaead6d7b1",
-         ProofId::fromHex("8d6d286613ba4acce37e7a04e626eb933b708b2be0fb6dab3994"
-                          "01fabb17d281"),
+         ProofId::fromHex("81d217bbfa019439ab6dfbe02b8b703b93eb26e6047a7ee3cc4a"
+                          "ba1366286d8d"),
          444638638, ProofValidationResult::INVALID_STAKE_SIGNATURE},
         {"Changing the pubkey changes the ProofId",
          "d97587e6c882615796011ec8f9a7b1c621023beefdde700a6bc02036335b4df141c8b"
@@ -334,8 +334,8 @@ BOOST_AUTO_TEST_CASE(deserialization) {
          "3f30e8d9da978de4027c70ce7e0d3b0ad62eb08edd8f9ac893ad17cf6a17016f35337"
          "f6a10f85357689be2760734137c51225cbe0eca4fa00b671f50deacfb86afd61d9cdf"
          "ae24aa1e9ced62954c4f8eb8114bb4fb852fe",
-         ProofId::fromHex("34983bd07b4151329ea7f302ff6f7118377683e23e3b7c44a6b4"
-                          "08d6f3023ee3"),
+         ProofId::fromHex("e33e02f3d608b4a6447c3b3ee283763718716fff02f3a79e3251"
+                          "417bd03b9834"),
          444638638, ProofValidationResult::INVALID_STAKE_SIGNATURE},
         {"Changing the signature does NOT change the ProofId",
          "d97587e6c882615796011ec8f9a7b1c621023beefdde700a6bc02036335b4df141c8b"
@@ -348,8 +348,8 @@ BOOST_AUTO_TEST_CASE(deserialization) {
          "3f30e8d9da978de4027c70ce7e0d3b0ad62eb08edd8f9ac3359ba425e0084157ca510"
          "e30865693578e3f5eb426d97597ccbd7766db411abaf653aea59c34861cbafeaee076"
          "8ae58fa2b68a7bfdcdbdc041c50ea59cf1b22",
-         ProofId::fromHex("46fc3f7acbcf5fb2b30b768a007bf009e36b9a3d0c4b88d4499f"
-                          "130516d7cdcd"),
+         ProofId::fromHex("cdcdd71605139f49d4884b0c3d9a6be309f07b008a760bb3b25f"
+                          "cfcb7a3ffc46"),
          444638638, ProofValidationResult::INVALID_STAKE_SIGNATURE},
         {"1 utxo staked but zero coins",
          "a6d6852ffa70b172d37a0ad2c01c2acd21023beefdde700a6bc02036335b4df141c8b"
@@ -361,8 +361,8 @@ BOOST_AUTO_TEST_CASE(deserialization) {
          "c02036335b4df141c8bc67bb05a971f5ac2745fd683797dde3ac6ad76de70caa0fb07"
          "12a44e24f791244f733017920ef42c876220a9c50f0239d97414829fe9103741aba28"
          "7579d8ea26ca28162e3091d53cc51fd58be9b18d22",
-         ProofId::fromHex("6a74df270ad1c6bdf0f9fe700813e1d2b32fa19e68af8530dd99"
-                          "a717643c5ec9"),
+         ProofId::fromHex("c95e3c6417a799dd3085af689ea12fb3d2e1130870fef9f0bdc6"
+                          "d10a27df746a"),
          0, ProofValidationResult::DUST_THRESHOLD},
         {"Properly signed 1 UTXO proof, P2PK payout script",
          "d97587e6c882615796011ec8f9a7b1c621023beefdde700a6bc02036335b4df141c8b"
@@ -374,8 +374,8 @@ BOOST_AUTO_TEST_CASE(deserialization) {
          "c02036335b4df141c8bc67bb05a971f5ac2745fd683797dde3ac7b0b7865200f63052"
          "ff980b93f965f398dda04917d411dd46e3c009a5fef35661fac28779b6a22760c0000"
          "4f5ddf7d9865c7fead7e4a840b947939590261640f",
-         ProofId::fromHex("6ddbe74aaa74e933ac84145b035316db1b4828071c07309679b0"
-                          "008aeb345f45"),
+         ProofId::fromHex("455f34eb8a00b0799630071c0728481bdb1653035b1484ac33e9"
+                          "74aa4ae7db6d"),
          444638638, ProofValidationResult::NONE},
         {"Properly signed 1 UTXO proof, P2PKH payout script",
          "d97587e6c882615796011ec8f9a7b1c621023beefdde700a6bc02036335b4df141c8b"
@@ -387,8 +387,8 @@ BOOST_AUTO_TEST_CASE(deserialization) {
          "34413a308a030fd4b164c5bfcd8f88ac2d805b078f5efe022304f8c6ccd0ef5255d80"
          "6a473fc85a5ad1caf1aa94a4e49ef7625b9dc85d263b2829d5822af62226bc50a4a83"
          "76a3a6e1cd0a37ea2fbbf9",
-         ProofId::fromHex("5a745a21e69d3c4e74dfa91508281ff63b350232df6c72a3379f"
-                          "a80057cc2f8a"),
+         ProofId::fromHex("8a2fcc5700a89f37a3726cdf3202353bf61f280815a9df744e3c"
+                          "9de6215a745a"),
          444638638, ProofValidationResult::NONE},
         {"Properly signed 1 UTXO proof, P2SH payout script",
          "d97587e6c882615796011ec8f9a7b1c621023beefdde700a6bc02036335b4df141c8b"
@@ -400,8 +400,8 @@ BOOST_AUTO_TEST_CASE(deserialization) {
          "0bfa1a569971c77eba30cd5a4b87fea0a245528a4aadfc1dd5731c0cfe738e276c938"
          "15c69789fe97b15a5fb5b4f75b598ed94096205561e8d16203b8ef21763891d8e79a5"
          "9862bccbbd5bdf3a58",
-         ProofId::fromHex("fc01e40ddd02ccab59dfdc0aabd3a51aa162602cfd9de0a09e54"
-                          "b96e41e01ec6"),
+         ProofId::fromHex("c61ee0416eb9549ea0e09dfd2c6062a11aa5d3ab0adcdf59abcc"
+                          "02dd0de401fc"),
          444638638, ProofValidationResult::NONE},
         {"Properly signed 1 UTXO proof, 1-of-1 multisig payout script",
          "d97587e6c882615796011ec8f9a7b1c621023beefdde700a6bc02036335b4df141c8b"
@@ -413,8 +413,8 @@ BOOST_AUTO_TEST_CASE(deserialization) {
          "6bc02036335b4df141c8bc67bb05a971f5ac2745fd683797dde351ae29eaecb058c9b"
          "b74eef68dbeaa5da8b96aacc00bc89c911095ad016cfbdc53b1eeb10a9f29d6c48a5f"
          "b3a1e6e30d332a05bdc67062f94acffbe6d6c909bb5643",
-         ProofId::fromHex("68a48ee136a076fa58f10106e55a1cb90168ae6fe98ff8d4c4bb"
-                          "1347c9edde29"),
+         ProofId::fromHex("29deedc94713bbc4d4f88fe96fae6801b91c5ae50601f158fa76"
+                          "a036e18ea468"),
          444638638, ProofValidationResult::NONE},
         {"Properly signed 1 UTXO proof, 2-of-3 multisig payout script",
          "d97587e6c882615796011ec8f9a7b1c621023beefdde700a6bc02036335b4df141c8b"
@@ -428,8 +428,8 @@ BOOST_AUTO_TEST_CASE(deserialization) {
          "c02036335b4df141c8bc67bb05a971f5ac2745fd683797dde353ae34814734c1bd2c4"
          "76fdae6fb1145530c3244878f3c2e0c2e5c05da14f17456aedee6beb80f68f42248fd"
          "89042346be54beaef7da8e549d7d5ff07f9a2cc63c83",
-         ProofId::fromHex("c80751a2ec899d178c08c0650f6fa657853690956b34190ca8e0"
-                          "d0983dc14dc2"),
+         ProofId::fromHex("c24dc13d98d0e0a80c19346b9590368557a66f0f65c0088c179d"
+                          "89eca25107c8"),
          444638638, ProofValidationResult::NONE},
         {"Properly signed 1 UTXO proof, OP_RETURN payout script",
          "d97587e6c882615796011ec8f9a7b1c621023beefdde700a6bc02036335b4df141c8b"
@@ -441,8 +441,8 @@ BOOST_AUTO_TEST_CASE(deserialization) {
          "746f206275726e206d792072657761726473f42ae2e5fa253a700e5dcb3970a894db4"
          "48b61960b45c84723bf769d4dab0370994d0163e235b688da2fabc8e5b57e24805dce"
          "3baa62e064c32266a723c6adb6",
-         ProofId::fromHex("4c36eaf5c489356dcee0e7b33cd21689aa80ffea269f77cc7a17"
-                          "8619ca50c2bf"),
+         ProofId::fromHex("bfc250ca1986177acc779f26eaff80aa8916d23cb3e7e0ce6d35"
+                          "89c4f5ea364c"),
          444638638, ProofValidationResult::NONE},
         {"Invalid payout script (OP_FALSE)",
          "d97587e6c882615796011ec8f9a7b1c621023beefdde700a6bc02036335b4df141c8b"
@@ -453,8 +453,8 @@ BOOST_AUTO_TEST_CASE(deserialization) {
          "6551b8ec927a83d16caaf8fc32636110407cfc9effbaf8c210100b71f0e77b4ad5d73"
          "d5a872ab43699309b5c194f72be5ee0812236c1a46a5b2c22ddd71d909cf52143f487"
          "54a61dfe0c6566342fa50b7d62c40fb44d1ff5abed3",
-         ProofId::fromHex("76b026ed6d7390dfdfc2d5b0f8b8496afc57f6bd3b68fadc6808"
-                          "7f2dfa756e04"),
+         ProofId::fromHex("046e75fa2d7f0868dcfa683bbdf657fc6a49b8f8b0d5c2dfdf90"
+                          "736ded26b076"),
          444638638, ProofValidationResult::INVALID_PAYOUT_SCRIPT},
         {"Invalid payout script (1-of-5 multisig)",
          "d97587e6c882615796011ec8f9a7b1c621023beefdde700a6bc02036335b4df141c8b"
@@ -470,8 +470,8 @@ BOOST_AUTO_TEST_CASE(deserialization) {
          "2036335b4df141c8bc67bb05a971f5ac2745fd683797dde355ae005dfe80b01bc99f9"
          "3ae1d1c2d7176f7ea54a7f7c76b6eabb1aec5d31de170b0690282f624d01070fb2700"
          "18694aea6a73ac5b7a96e30ed69df9b7684298b986",
-         ProofId::fromHex("a618a2e162b273112fd4f5a9101f4a8e60be1e5bf6e1d258f3e2"
-                          "e51db10a6be6"),
+         ProofId::fromHex("e66b0ab11de5e2f358d2e1f65b1ebe608e4a1f10a9f5d42f1173"
+                          "b262e1a218a6"),
          444638638, ProofValidationResult::INVALID_PAYOUT_SCRIPT},
         {"Changing the payout address changes the proof signature (P2PK) but "
          "not the stake signature",
@@ -484,8 +484,8 @@ BOOST_AUTO_TEST_CASE(deserialization) {
          "c02036335b4df141c8bc67bb05a971f5ac2745fd683797dde4ac7b0b7865200f63052"
          "ff980b93f965f398dda04917d411dd46e3c009a5fef35661fac28779b6a22760c0000"
          "4f5ddf7d9865c7fead7e4a840b947939590261640f",
-         ProofId::fromHex("a1d2cc085a28b93dbd0f7d7b2f29adecc553ab686c26e06702ef"
-                          "cddea11228ce"),
+         ProofId::fromHex("ce2812a1decdef0267e0266c68ab53c5ecad292f7b7d0fbd3db9"
+                          "285a08ccd2a1"),
          444638638, ProofValidationResult::INVALID_PROOF_SIGNATURE},
         // The following tests are based on the valid 1 UTXO proof (P2PK script)
         {"Changing the sequence changes the proof signature",
@@ -498,8 +498,8 @@ BOOST_AUTO_TEST_CASE(deserialization) {
          "c02036335b4df141c8bc67bb05a971f5ac2745fd683797dde3ac7b0b7865200f63052"
          "ff980b93f965f398dda04917d411dd46e3c009a5fef35661fac28779b6a22760c0000"
          "4f5ddf7d9865c7fead7e4a840b947939590261640f",
-         ProofId::fromHex("1955aeb223a0736dd75c284fc03a4e1db451834b72a5240b41d6"
-                          "354f008ea037"),
+         ProofId::fromHex("37a08e004f35d6410b24a5724b8351b41d4e3ac04f285cd76d73"
+                          "a023b2ae5519"),
          444638638, ProofValidationResult::INVALID_PROOF_SIGNATURE},
         {"Changing the expiration time changes the proof signature",
          "d97587e6c882615797011ec8f9a7b1c621023beefdde700a6bc02036335b4df141c8b"
@@ -511,8 +511,8 @@ BOOST_AUTO_TEST_CASE(deserialization) {
          "c02036335b4df141c8bc67bb05a971f5ac2745fd683797dde3ac7b0b7865200f63052"
          "ff980b93f965f398dda04917d411dd46e3c009a5fef35661fac28779b6a22760c0000"
          "4f5ddf7d9865c7fead7e4a840b947939590261640f",
-         ProofId::fromHex("bc0b3841479549cfabbf176f704ce4e7d3f22c6bc344f0613ef6"
-                          "9435f5ef1213"),
+         ProofId::fromHex("1312eff53594f63e61f044c36b2cf2d3e7e44c706f17bfabcf49"
+                          "954741380bbc"),
          444638638, ProofValidationResult::INVALID_PROOF_SIGNATURE},
         {"Changing the master pubkey does NOT change the proof signature (but "
          "signature verification obviously fails)",
@@ -525,8 +525,8 @@ BOOST_AUTO_TEST_CASE(deserialization) {
          "c02036335b4df141c8bc67bb05a971f5ac2745fd683797dde3ac7b0b7865200f63052"
          "ff980b93f965f398dda04917d411dd46e3c009a5fef35661fac28779b6a22760c0000"
          "4f5ddf7d9865c7fead7e4a840b947939590261640f",
-         ProofId::fromHex("13772eb740d9509ae614e2158a50ea613ae59a0342dc898f40f5"
-                          "2dae447b83de"),
+         ProofId::fromHex("de837b44ae2df5408f89dc42039ae53a61ea508a15e214e69a50"
+                          "d940b72e7713"),
          444638638, ProofValidationResult::INVALID_PROOF_SIGNATURE},
         {"Changing the TxId changes the proof signature",
          "d97587e6c882615796011ec8f9a7b1c621023beefdde700a6bc02036335b4df141c8b"
@@ -538,8 +538,8 @@ BOOST_AUTO_TEST_CASE(deserialization) {
          "c02036335b4df141c8bc67bb05a971f5ac2745fd683797dde3ac7b0b7865200f63052"
          "ff980b93f965f398dda04917d411dd46e3c009a5fef35661fac28779b6a22760c0000"
          "4f5ddf7d9865c7fead7e4a840b947939590261640f",
-         ProofId::fromHex("b513a6587c6027bc477f8c4b9825a2c1b7ff76ca0c572b9575d6"
-                          "409735b8902c"),
+         ProofId::fromHex("2c90b8359740d675952b570cca76ffb7c1a225984b8c7f47bc27"
+                          "607c58a613b5"),
          444638638, ProofValidationResult::INVALID_PROOF_SIGNATURE},
         {"Changing the outpoint index changes the proof signature",
          "d97587e6c882615796011ec8f9a7b1c621023beefdde700a6bc02036335b4df141c8b"
@@ -551,8 +551,8 @@ BOOST_AUTO_TEST_CASE(deserialization) {
          "c02036335b4df141c8bc67bb05a971f5ac2745fd683797dde3ac7b0b7865200f63052"
          "ff980b93f965f398dda04917d411dd46e3c009a5fef35661fac28779b6a22760c0000"
          "4f5ddf7d9865c7fead7e4a840b947939590261640f",
-         ProofId::fromHex("681418574cc42adcd502abcacd30ff3d35bb7dee1a5eb924dd2e"
-                          "5c832f089c28"),
+         ProofId::fromHex("289c082f835c2edd24b95e1aee7dbb353dff30cdcaab02d5dc2a"
+                          "c44c57181468"),
          444638638, ProofValidationResult::INVALID_PROOF_SIGNATURE},
         {"Changing the amount changes the proof signature",
          "d97587e6c882615796011ec8f9a7b1c621023beefdde700a6bc02036335b4df141c8b"
@@ -564,8 +564,8 @@ BOOST_AUTO_TEST_CASE(deserialization) {
          "c02036335b4df141c8bc67bb05a971f5ac2745fd683797dde3ac7b0b7865200f63052"
          "ff980b93f965f398dda04917d411dd46e3c009a5fef35661fac28779b6a22760c0000"
          "4f5ddf7d9865c7fead7e4a840b947939590261640f",
-         ProofId::fromHex("baf51902595fb4c0be59b8afeab5c43f59786770a46d97222146"
-                          "8418edd3978d"),
+         ProofId::fromHex("8d97d3ed1884462122976da4706778593fc4b5eaafb859bec0b4"
+                          "5f590219f5ba"),
          444638638, ProofValidationResult::INVALID_PROOF_SIGNATURE},
         {"Changing the height changes the proof signature",
          "d97587e6c882615796011ec8f9a7b1c621023beefdde700a6bc02036335b4df141c8b"
@@ -577,8 +577,8 @@ BOOST_AUTO_TEST_CASE(deserialization) {
          "c02036335b4df141c8bc67bb05a971f5ac2745fd683797dde3ac7b0b7865200f63052"
          "ff980b93f965f398dda04917d411dd46e3c009a5fef35661fac28779b6a22760c0000"
          "4f5ddf7d9865c7fead7e4a840b947939590261640f",
-         ProofId::fromHex("3c618dd1e250c90c33da597dc5867511416d4286f14c7dfb1cdd"
-                          "5a4bd7b30c69"),
+         ProofId::fromHex("690cb3d74b5add1cfb7d4cf186426d41117586c57d59da330cc9"
+                          "50e2d18d613c"),
          444638638, ProofValidationResult::INVALID_PROOF_SIGNATURE},
         {"Changing the coinbase flag changes the proof signature",
          "d97587e6c882615796011ec8f9a7b1c621023beefdde700a6bc02036335b4df141c8b"
@@ -590,8 +590,8 @@ BOOST_AUTO_TEST_CASE(deserialization) {
          "c02036335b4df141c8bc67bb05a971f5ac2745fd683797dde3ac7b0b7865200f63052"
          "ff980b93f965f398dda04917d411dd46e3c009a5fef35661fac28779b6a22760c0000"
          "4f5ddf7d9865c7fead7e4a840b947939590261640f",
-         ProofId::fromHex("efbe98e0806e1f564dbcf0c5b90657a4d571e1ac4f9148073698"
-                          "f7d2c5de13f7"),
+         ProofId::fromHex("f713dec5d2f798360748914face171d5a45706b9c5f0bc4d561f"
+                          "6e80e098beef"),
          444638638, ProofValidationResult::INVALID_PROOF_SIGNATURE},
         {"Changing the stake pubkey changes the proof signature",
          "d97587e6c882615796011ec8f9a7b1c621023beefdde700a6bc02036335b4df141c8b"
@@ -603,8 +603,8 @@ BOOST_AUTO_TEST_CASE(deserialization) {
          "c02036335b4df141c8bc67bb05a971f5ac2745fd683797dde3ac7b0b7865200f63052"
          "ff980b93f965f398dda04917d411dd46e3c009a5fef35661fac28779b6a22760c0000"
          "4f5ddf7d9865c7fead7e4a840b947939590261640f",
-         ProofId::fromHex("5bc64cf82ae588f5f340425d59e8cb9e1cfdd23ae8a58bd5295e"
-                          "083a8b5484df"),
+         ProofId::fromHex("df84548b3a085e29d58ba5e83ad2fd1c9ecbe8595d4240f3f588"
+                          "e52af84cc65b"),
          444638638, ProofValidationResult::INVALID_PROOF_SIGNATURE},
         {"Changing the stake signature does NOT change the proof signature",
          "d97587e6c882615796011ec8f9a7b1c621023beefdde700a6bc02036335b4df141c8b"
@@ -616,8 +616,8 @@ BOOST_AUTO_TEST_CASE(deserialization) {
          "c02036335b4df141c8bc67bb05a971f5ac2745fd683797dde3ac7b0b7865200f63052"
          "ff980b93f965f398dda04917d411dd46e3c009a5fef35661fac28779b6a22760c0000"
          "4f5ddf7d9865c7fead7e4a840b947939590261640f",
-         ProofId::fromHex("6ddbe74aaa74e933ac84145b035316db1b4828071c07309679b0"
-                          "008aeb345f45"),
+         ProofId::fromHex("455f34eb8a00b0799630071c0728481bdb1653035b1484ac33e9"
+                          "74aa4ae7db6d"),
          444638638, ProofValidationResult::INVALID_STAKE_SIGNATURE},
         {"Adding a stake changes the proof signature but does not involve "
          "changing the previous stake signature",
@@ -634,8 +634,8 @@ BOOST_AUTO_TEST_CASE(deserialization) {
          "023beefdde700a6bc02036335b4df141c8bc67bb05a971f5ac2745fd683797dde3ac9"
          "32ce54c4d405de52399cf48b4b10038d1bbbd65206f0934b2bdfc7b6a4a2e1cff1803"
          "a69bd03dd3897d4cfde46c2ee2cf17895880770c8b49089a26b6b5ff1e",
-         ProofId::fromHex("442f1cd6c3c5a2d1824576a8c746603fdf79d91560e230bcf981"
-                          "9d75ee9fbd96"),
+         ProofId::fromHex("96bd9fee759d81f9bc30e26015d979df3f6046c7a8764582d1a2"
+                          "c5c3d61c2f44"),
          889277276, ProofValidationResult::NONE},
     };
 

@@ -81,7 +81,7 @@ class TokenBlockTotalsTest(BitcoinTestFramework):
         coins = []
         for height in (1, 2):
             cb = node.getblock(node.getblockhash(height), 2)["tx"][0]
-            coins.append((bytes.fromhex(cb["txid"]), atoms(cb["vout"][0]["value"])))
+            coins.append((bytes.fromhex(cb["txid"])[::-1], atoms(cb["vout"][0]["value"])))
         (cb1, value1), (cb2, value2) = coins
 
         mint = v7(
@@ -92,7 +92,7 @@ class TokenBlockTotalsTest(BitcoinTestFramework):
         transfer = v7(
             [
                 spend_input(cb2, 0, OP_TRUE),
-                spend_input(bytes.fromhex(mint_txid), 1, OP_TRUE),
+                spend_input(bytes.fromhex(mint_txid)[::-1], 1, OP_TRUE),
             ],
             [output(value2 - FEE, root), output(QUANTITY, root, token_id)],
         )

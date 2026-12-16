@@ -27,7 +27,7 @@ class ChronikBlockchainInfoTest(BitcoinTestFramework):
         assert_equal(
             chronik.blockchain_info().ok(),
             pb.BlockchainInfo(
-                tip_hash=bytes.fromhex(GENESIS_BLOCK_HASH),
+                tip_hash=bytes.fromhex(GENESIS_BLOCK_HASH)[::-1],
                 tip_height=0,
             ),
         )
@@ -37,7 +37,7 @@ class ChronikBlockchainInfoTest(BitcoinTestFramework):
         assert_equal(
             chronik.blockchain_info().ok(),
             pb.BlockchainInfo(
-                tip_hash=bytes.fromhex(block_hashes[11]),
+                tip_hash=bytes.fromhex(block_hashes[11])[::-1],
                 tip_height=12,
             ),
         )
@@ -47,7 +47,7 @@ class ChronikBlockchainInfoTest(BitcoinTestFramework):
         assert_equal(
             chronik.blockchain_info().ok(),
             pb.BlockchainInfo(
-                tip_hash=bytes.fromhex(block_hashes[5]),
+                tip_hash=bytes.fromhex(block_hashes[5])[::-1],
                 tip_height=6,
             ),
         )

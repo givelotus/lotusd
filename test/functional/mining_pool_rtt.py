@@ -71,7 +71,7 @@ class MiningPoolRTTTest(BitcoinTestFramework):
         share = int(job["share_target"], 16)
         for local_nonce in range(1, 200_000):
             header.nNonce = (job["nonce_prefix"] << 40) | local_nonce
-            if low < header.pow_int <= min(high, share):
+            if low < header.hash_int <= min(high, share):
                 return header
         raise AssertionError("No nonce found")
 
@@ -147,7 +147,7 @@ class MiningPoolRTTTest(BitcoinTestFramework):
             int(tip, 16), create_coinbase(node.getblockcount() + 1), self.now
         )
         control.solve()
-        while control.pow_int <= at_10:
+        while control.hash_int <= at_10:
             control.nNonce += 1
             control.solve()
         assert_equal(self.rtt_parkings(), 0)
@@ -159,7 +159,7 @@ class MiningPoolRTTTest(BitcoinTestFramework):
         self.log.info("The pool's block waits until the target reaches its hash")
         self.bump(2)
         at_12 = self.rtt_target()
-        assert_greater_than(held.pow_int, at_12)
+        assert_greater_than(held.hash_int, at_12)
         # A second later it will still constrain blocks at nBits.
         assert_greater_than(network, at_12 * 2)
         # The pool looks every second: give it three to do nothing.
@@ -201,7 +201,7 @@ class MiningPoolRTTTest(BitcoinTestFramework):
                 result = self.submit(worker, job, share)
                 shares += 1
                 best = node.getbestblockhash()
-                if share.pow_int <= network:
+                if share.hash_int <= network:
                     mine.add(share.hash_hex)
                     if result["block_found"]:
                         # Found and on the chain in the same call.

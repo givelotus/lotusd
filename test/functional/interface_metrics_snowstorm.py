@@ -154,7 +154,7 @@ class SnowstormMetricsTest(SnowstormMesh, BitcoinTestFramework):
             (b for b in info["blocks"] if "min_id" in b),
             key=lambda b: int(b["min_id"], 16),
         )
-        block = bytes.fromhex(target["hash"])
+        block = bytes.fromhex(target["hash"])[::-1]
         limit = int(target["min_id"], 16)
         while True:
             sk = random.randrange(1, netsize.N)
@@ -195,7 +195,7 @@ class SnowstormMetricsTest(SnowstormMesh, BitcoinTestFramework):
             (b for b in info["blocks"] if "min_id" in b),
             key=lambda b: int(b["min_id"], 16),
         )
-        block = bytes.fromhex(target["hash"])
+        block = bytes.fromhex(target["hash"])[::-1]
         limit = int(target["min_id"], 16)
         while True:
             sk = random.randrange(1, netsize.N)

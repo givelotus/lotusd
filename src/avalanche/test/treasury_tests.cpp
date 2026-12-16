@@ -34,9 +34,9 @@ BOOST_AUTO_TEST_SUITE(treasury_tests)
 
 BOOST_FIXTURE_TEST_CASE(treasury_contender_id_and_inv, BasicTestingSetup) {
     const BlockHash prevHash1(uint256S(
-        "201f1e1d1c1b1a191817161514131211100f0e0d0c0b0a090807060504030201"));
-    const BlockHash prevHash2(uint256S(
         "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20"));
+    const BlockHash prevHash2(uint256S(
+        "201f1e1d1c1b1a191817161514131211100f0e0d0c0b0a090807060504030201"));
 
     const CScript script1 = CScript() << OP_DUP << OP_HASH160
                                       << std::vector<uint8_t>(20, 0xaa)
@@ -595,7 +595,7 @@ BOOST_FIXTURE_TEST_CASE(default_treasury_follows_committed_subsidy,
     const lotus::v2::MonetaryState state =
         lotus::v2::GetInitialV2MonetaryState();
     const BlockHash parent{uint256S(
-        "a700000000000000000000000000000000000000000000000000000000000000")};
+        "00000000000000000000000000000000000000000000000000000000000000a7")};
     BOOST_REQUIRE(ImportV2BlockStateCoinsAndMonetary(
         parent, {}, state, lotus::v2::HeaderHistoryFrontier{}, {},
         /*nBits=*/0x207fffff, /*is_tip=*/false));
@@ -615,7 +615,7 @@ BOOST_FIXTURE_TEST_CASE(default_treasury_follows_committed_subsidy,
                               GetTreasuryRewardsAmount(subsidy)));
 
     const BlockHash unknown{uint256S(
-        "a800000000000000000000000000000000000000000000000000000000000000")};
+        "00000000000000000000000000000000000000000000000000000000000000a8")};
     BOOST_CHECK(!cache.getWinner(unknown, winner));
     BOOST_CHECK(winner.empty());
 }

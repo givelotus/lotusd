@@ -114,7 +114,7 @@ def raw_ser_bytes(b: bytes) -> bytes:
 
 
 def raw_v7_input(txid_hex: str, vout: int, script: bytes, args=()) -> bytes:
-    out = bytes.fromhex(txid_hex) + struct.pack("<IIB", vout, 0xFFFFFFFF, 1)
+    out = bytes.fromhex(txid_hex)[::-1] + struct.pack("<IIB", vout, 0xFFFFFFFF, 1)
     out += ser_compact_size(0) + ser_compact_size(1)
     out += raw_ser_bytes(script) + ser_compact_size(0)
     out += ser_compact_size(len(args)) + b"".join(raw_ser_bytes(a) for a in args)
