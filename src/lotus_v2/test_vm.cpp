@@ -96,15 +96,14 @@ void Ext2Framing() {
     CHECK(VmExt2(0x12) == 0xff12 && IsVmExt2(VmExt2(0)) && !IsVmExt2(0xff));
 }
 // The P03 registry (docs/lotus/tools/opcodes.json) leaves exactly these
-// 22 single-byte OP_SUCCESS_N; check_opcode_coverage.py checks the registry
+// 19 single-byte OP_SUCCESS_N; check_opcode_coverage.py checks the registry
 // itself against vm_test/opcode_coverage.json. 0x6d is COND_BREAK, not one
 // of them.
 const std::vector<uint8_t> REGISTRY_SUCCESS_BYTES{
     0x5e, 0x5f, 0x67, 0x68, 0x6e, 0x6f, 0x82, 0x83, 0x84, 0x85,
-    0x86, 0x87, 0xb5, 0xb6, 0xf7,
-    0xf8, 0xf9, 0xfa, 0xfb, 0xfc, 0xfd, 0xfe};
+    0x86, 0xf7, 0xf8, 0xf9, 0xfa, 0xfb, 0xfc, 0xfd, 0xfe};
 void RegistryAllocation() {
-    CHECK(REGISTRY_SUCCESS_BYTES.size() == 22);
+    CHECK(REGISTRY_SUCCESS_BYTES.size() == 19);
     // Relay policy: the scan reports a reserved byte wherever an instruction
     // starts, skipped arms included, and never inside a push payload.
     for (uint8_t b : REGISTRY_SUCCESS_BYTES)
@@ -540,6 +539,87 @@ void SliceSpliceAndSmtRoot() {
     }
 }
 // POPCOUNT (97) and KECCAK256 (b7).
+void ModularArithmetic() {
+    const VmProfile full{10000, 65535, 8192, 1000, 1000, 65536, 64, 1000000};
+    // A 16-byte N literal (push of 16 bytes), or wider with `width`.
+    auto num = [](int64_t v, size_t width = 16) {
+        VmBytes out{uint8_t(width)};
+        for (size_t i = 0; i < width; ++i)
+            out.push_back(i < 8 ? uint8_t(uint64_t(v) >> (8 * i)) : (v < 0 ? 0xff : 0));
+        return out;
+    };
+    auto script = [&](std::initializer_list<VmBytes> pushes, uint8_t op,
+                      const VmBytes &expected) {
+        VmBytes s;
+        for (const auto &p : pushes) s.insert(s.end(), p.begin(), p.end());
+        s.push_back(op);
+        if (!expected.empty()) {
+            s.insert(s.end(), expected.begin(), expected.end());
+            s.push_back(0x91); // EQUAL
+        }
+        return s;
+    };
+    auto ok = [&](std::initializer_list<VmBytes> pushes, uint8_t op, const VmBytes &expected) {
+        CHECK(EvaluateVm(script(pushes, op, expected), {}, full).status == VmStatus::Success);
+    };
+    auto bad = [&](std::initializer_list<VmBytes> pushes, uint8_t op) {
+        VmBytes s = script(pushes, op, {});
+        s.push_back(0x79);
+        s.push_back(0x4e);
+        CHECK(EvaluateVm(s, {}, full).status == VmStatus::Invalid);
+    };
+    // MULMOD (b5): a b m -> (a*b) mod m in [0, m), at m's width.
+    ok({num(3), num(5), num(7)}, 0xb5, num(1));
+    ok({num(-3), num(5), num(7)}, 0xb5, num(6));   // Euclidean, not truncating
+    ok({num(-3), num(-5), num(7)}, 0xb5, num(1));
+    ok({num(123), num(456), num(1)}, 0xb5, num(0));
+    ok({num(6), num(7), num(1000, 32)}, 0xb5, num(42, 32)); // width of m
+    bad({num(3), num(5), num(0)}, 0xb5);
+    bad({num(3), num(5), num(-7)}, 0xb5);
+    bad({num(3), num(5)}, 0xb5);
+    // MODEXP (b6): base m e -> base^e mod m.
+    ok({num(4), num(497), num(13)}, 0xb6, num(445));
+    ok({num(-2), num(7), num(3)}, 0xb6, num(6));
+    ok({num(0), num(7), num(0)}, 0xb6, num(1));   // 0^0 mod m = 1 mod m
+    ok({num(0), num(1), num(0)}, 0xb6, num(0));
+    ok({num(5), num(7), num(0)}, 0xb6, num(1));
+    ok({num(3), num(1000000007), num(1000000005)}, 0xb6, num(333333336));
+    bad({num(2), num(7), num(-1)}, 0xb6);
+    bad({num(2), num(0), num(3)}, 0xb6);
+    // MODINV (87): a m -> a^-1 mod m; a script error without an inverse.
+    ok({num(3), num(11)}, 0x87, num(4));
+    ok({num(-3), num(11)}, 0x87, num(7));
+    ok({num(5), num(1)}, 0x87, num(0));
+    ok({num(1000000005), num(1000000007)}, 0x87, num(500000003));
+    bad({num(2), num(4)}, 0x87);
+    bad({num(0), num(7)}, 0x87);
+    bad({num(3), num(0)}, 0x87);
+    bad({num(3), num(-11)}, 0x87);
+
+    // A constant exponent just before MODEXP is priced at its bit length;
+    // otherwise every bit its size allows.
+    const VmCostProfile approved = ApprovedVmCostProfile(1'000'000);
+    auto charge = [&](const VmBytes &s, const std::vector<VmBytes> &args) {
+        const auto r = EvaluateVmCharged(s, args, full, approved);
+        CHECK(r.charged && r.invocation.status == VmStatus::Success);
+        return r.accounting_cost;
+    };
+    VmBytes literal = script({num(3), num(1000000007), num(65537)}, 0xb6, {});
+    literal.push_back(0x79);
+    literal.push_back(0x4e);
+    VmBytes computed = script({num(3), num(1000000007), num(65536)}, 0xb6, {});
+    computed.insert(computed.end() - 1, 0x98); // 1ADD before the opcode
+    computed.push_back(0x79);
+    computed.push_back(0x4e);
+    CHECK(charge(literal, {}) + 50 < charge(computed, {}));
+    // MODEXP of base 3, m one limb, exponent 17 bits: base 3 + ceil(3 x
+    // (operands + surcharge) / 1024) + 1.
+    const size_t surcharge = (1 * 1 + 17 * (96 + 6)) * 16;
+    const size_t expect = 3 + (3 * (48 + surcharge) + 16 + 1023) / 1024;
+    // Structural bytes, three pushes at 2, the opcode, DROP and ONE at 2.
+    CHECK(charge(literal, {}) == literal.size() + 3 * 2 + expect + 2 + 2);
+}
+
 void PopcountAndKeccak() {
     // The node's limits: 8,192-byte elements.
     const VmProfile full{10000, 65535, 8192, 1000, 1000, 65536, 64, 1000000};
@@ -3494,6 +3574,7 @@ int main() {
     ByteOpcodes();
     SliceSpliceAndSmtRoot();
     PopcountAndKeccak();
+    ModularArithmetic();
     NumericOpcodes();
     BigIntAndZeroPadding();
     MerkleProofBounds();

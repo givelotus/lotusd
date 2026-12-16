@@ -177,6 +177,14 @@ VmCostUnits WorstOpCost(VmOpcode op, size_t limit,
         const size_t quad = max_limbs * max_limbs;
         if (quad > 1) operands.push_back((quad - 1) * 16);
     }
+    if (op == VM_MULMOD || op == VM_MODEXP || op == VM_MODINV) {
+        const size_t l = NumericLimbs(limit);
+        operands.push_back(
+            op == VM_MULMOD   ? MulModSurcharge(l, l, l)
+            : op == VM_MODEXP ? ModExpSurcharge(
+                                    l, l, 8 * std::min<size_t>(limit, VM_MAX_NUMERIC_BYTES))
+                              : ModInvSurcharge(l, l));
+    }
     std::array<size_t, 4> results;
     results.fill(limit);
     return OpCost(op, operands, results, profile, false, selector);
@@ -530,6 +538,28 @@ class SizePass {
             } else if (op == 0x94) {
                 pop();
                 push(pop());
+            } else if (op == VM_MULMOD) { // a b m -> (a*b) mod m
+                const size_t m = pop(), b = pop(), a = pop();
+                operands.push_back(MulModSurcharge(
+                    NumericLimbs(a), NumericLimbs(b), NumericLimbs(m)));
+                push(std::clamp<size_t>(m, VM_MIN_NUMERIC_BYTES, VM_MAX_NUMERIC_BYTES));
+            } else if (op == VM_MODEXP) { // base m e -> base^e mod m
+                const size_t e = pop(), m = pop(), b = pop();
+                // A constant exponent just before is priced at its bit
+                // length; otherwise at every bit its size allows.
+                const auto literal = LiteralValue(previous);
+                size_t bits = 8 * std::min<size_t>(e, VM_MAX_NUMERIC_BYTES);
+                if (literal) {
+                    bits = 0;
+                    for (Int v = *literal; v > 0; v >>= 1) ++bits;
+                }
+                operands.push_back(
+                    ModExpSurcharge(NumericLimbs(b), NumericLimbs(m), bits));
+                push(std::clamp<size_t>(m, VM_MIN_NUMERIC_BYTES, VM_MAX_NUMERIC_BYTES));
+            } else if (op == VM_MODINV) { // a m -> a^-1 mod m
+                const size_t m = pop(), a = pop();
+                operands.push_back(ModInvSurcharge(NumericLimbs(a), NumericLimbs(m)));
+                push(std::clamp<size_t>(m, VM_MIN_NUMERIC_BYTES, VM_MAX_NUMERIC_BYTES));
             } else if (op == 0x97) { // POPCOUNT: bytes -> N(count)
                 pop();
                 push(VM_MIN_NUMERIC_BYTES);

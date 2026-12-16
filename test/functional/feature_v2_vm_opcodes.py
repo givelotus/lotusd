@@ -197,6 +197,9 @@ def approved_opcode_costs():
             0xB2: (2, 8, 8, 0),  # MUL128_WIDE
             0xB3: (3, 175, 1, 0),  # LOG
             0xB4: (4, 34, 1, 0),  # SQRT
+            0xB5: (3, 2, 1, 0),  # MULMOD
+            0xB6: (3, 3, 1, 0),  # MODEXP
+            0x87: (3, 4, 1, 0),  # MODINV
             0xB7: (3, 16, 0, 0),  # KECCAK256
             0xB8: (3, 5, 0, 0),  # SHA256
             0xB9: (4, 5, 0, 0),  # HASH256
