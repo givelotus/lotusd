@@ -199,6 +199,7 @@ def approved_opcode_costs():
             0xB4: (4, 34, 1, 0),  # SQRT
             0xB5: (4, 0, 0, 0),  # WOTS_PK
             0xB6: (3, 0, 0, 0),  # TWEAK_MERKLE
+            0xB7: (3, 16, 0, 0),  # KECCAK256
             0xB8: (3, 5, 0, 0),  # SHA256
             0xB9: (4, 5, 0, 0),  # HASH256
             0xBA: (2, 11, 0, 0),  # BLAKE3
