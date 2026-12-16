@@ -21,6 +21,7 @@
 // 1,000,000 units per invocation) unless its name says otherwise.
 #include "commitment.h"
 #include "mldsa.h"
+#include "shrincs.h"
 #include "output.h"
 #include "signing.h"
 #include "transaction.h"
@@ -28,6 +29,10 @@
 
 #include <crypto/sha3.h>
 #include <util/strencodings.h>
+#include <univalue.h>
+
+#include <fstream>
+#include <sstream>
 
 #include <openssl/bn.h>
 #include <openssl/core_names.h>
@@ -626,6 +631,73 @@ void MlDsaTimingRandom(uint8_t *out, size_t len) {
         out[i] = uint8_t(g_mldsa_rng);
     }
 }
+// SHRINCS (CHECKSHRINCS fb, CHECKSHRINCSVERIFY fc). The signatures are the
+// shared vectors (vm_test/shrincs_vectors.json), made by the BIP 363
+// reference. A stateful check's work is fixed by its depth (the constant
+// sum fixes 240 chain steps). A stateless one's varies with the digits the
+// hypertree's messages give: `steps` is what this signature took, and the
+// projection scales the time to the worst case, 5 layers of 510 steps (all
+// 32 message digits 0, checksum 1e0), keeping the rest of the work, about
+// SHRINCS_FIXED_HASHES compressions, fixed.
+constexpr double SHRINCS_WORST_STEPS = 5 * 510;
+constexpr double SHRINCS_FIXED_HASHES = 250;
+struct ShrincsVector {
+    std::string name;
+    int mode;
+    VmBytes pk, msg, ctx, sig;
+};
+std::vector<ShrincsVector> LoadShrincsVectors(const char *path) {
+    std::ifstream in(path);
+    std::stringstream ss;
+    ss << in.rdbuf();
+    UniValue root;
+    std::vector<ShrincsVector> out;
+    if (!root.read(ss.str())) return out;
+    const UniValue &valid = root["valid"];
+    for (size_t i = 0; i < valid.size(); ++i) {
+        const UniValue &v = valid[i];
+        out.push_back({v["name"].get_str(), v["mode"].getInt<int>(),
+                       ParseHex(v["pubkey"].get_str()),
+                       ParseHex(v["msg"].get_str()),
+                       ParseHex(v["ctx"].get_str()),
+                       ParseHex(v["sig"].get_str())});
+    }
+    return out;
+}
+// The opcode alone: the operands are the invocation's arguments, so the
+// charge is the opcode's own price and two pushes and bytes of script.
+Script ShrincsScript(const ShrincsVector &v, uint8_t op) {
+    Script s;
+    s.Num(v.mode).Op(op);
+    if (op == 0xfb) s.Op(0x79);
+    s.Op(0x4e);
+    return s;
+}
+// Time per check: `runs` evaluations; the VERIFY form's collector, holding
+// that one check, is verified after each (a batch of one).
+double ShrincsSeconds(const ShrincsVector &v, uint8_t op, size_t runs,
+                      double &charged) {
+    const VmCostProfile cost = ApprovedVmCostProfile(NODE_INVOCATION_CAP);
+    const Script script = ShrincsScript(v, op);
+    const std::vector<VmBytes> args{v.sig, v.msg, v.ctx, v.pk};
+    double best = 1e9;
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        const auto start = Clock::now();
+        for (size_t r = 0; r < runs; ++r) {
+            BatchSigCollector batch;
+            const auto result =
+                EvaluateVmCharged(script.bytes, args, NODE_PROFILE, cost, 0, 0,
+                                  nullptr, op == 0xfc ? &batch : nullptr);
+            if (result.invocation.status != VmStatus::Success) return -1;
+            if (op == 0xfc && (batch.Size() != 1 || !batch.VerifyAll(1)))
+                return -1;
+            charged = double(result.accounting_cost);
+        }
+        best = std::min(best, Seconds(start, Clock::now()));
+    }
+    return best / double(runs);
+}
+
 void PriceRow(const std::string &name, double seconds, double charged,
               double hash) {
     if (seconds < 0) {
@@ -702,6 +774,47 @@ int main(int argc, char **argv) {
                     PriceRow(std::string(name) + " plain, failing signature",
                              PlainSeconds(bad, 1, 2048, charged), charged,
                              hash);
+                }
+            }
+        }
+    }
+    if (want("shrincs")) {
+        const auto vectors = LoadShrincsVectors(
+            std::getenv("SHRINCS_VECTORS") ? std::getenv("SHRINCS_VECTORS")
+                                           : LOTUS_SHRINCS_VECTORS);
+        if (vectors.empty()) {
+            std::printf("shrincs: no vectors at %s\n", LOTUS_SHRINCS_VECTORS);
+            ++g_failures;
+        }
+        for (const auto &v : vectors) {
+            size_t steps = 0;
+            if (!VerifyShrincsSignature(v.msg, v.sig, v.ctx, v.pk,
+                                        uint8_t(v.mode), &steps)) {
+                std::printf("%s does not verify\n", v.name.c_str());
+                ++g_failures;
+                continue;
+            }
+            const bool stateless = v.sig[0] == 0xff;
+            const size_t depth = stateless ? 0 : 255 - v.sig[0];
+            for (const uint8_t op : {uint8_t(0xfb), uint8_t(0xfc)}) {
+                double charged = 0;
+                double hash = TimeHash();
+                const double seconds = ShrincsSeconds(v, op, 64, charged);
+                char label[160];
+                std::snprintf(label, sizeof(label), "%s %s (%s, msg %zu, ctx %zu)",
+                              v.name.c_str(), op == 0xfb ? "plain" : "VERIFY",
+                              stateless ? "stateless"
+                                        : ("depth " + std::to_string(depth)).c_str(),
+                              v.msg.size(), v.ctx.size());
+                PriceRow(label, seconds, charged, hash);
+                if (stateless && seconds > 0) {
+                    const double worst =
+                        seconds * (SHRINCS_FIXED_HASHES + SHRINCS_WORST_STEPS) /
+                        (SHRINCS_FIXED_HASHES + double(steps));
+                    std::snprintf(label, sizeof(label),
+                                  "  projected worst case (%zu -> %.0f steps)",
+                                  steps, SHRINCS_WORST_STEPS);
+                    PriceRow(label, worst, charged, hash);
                 }
             }
         }
