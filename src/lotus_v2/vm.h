@@ -130,11 +130,6 @@ struct VmCostProfile {
     // Costs for two-byte `ff xx` opcodes, indexed by the selector byte. No
     // two-byte opcode is assigned yet, so every entry is currently unused.
     std::array<VmOpcodeCost, 256> ext_opcode{};
-    // Static charge of each read input (flags 05) beside its wire bytes: the
-    // lookup of its coin in the parent's coin set. Counted in the
-    // transaction's script charge, so in L(tx), the fee floor and the
-    // block's script budget.
-    uint64_t read_input = 0;
     // P05 field-size hints for db/dc/e6/e7. With an execution context, an
     // absent vector for the transaction's own outputs (e6, e7) is the
     // serialized field; a caller vector may only be larger. An absent vector
