@@ -1,6 +1,6 @@
 {
   "schema": "lotus/v2/native-vm-opcode-coverage/v1",
-  "spec_sha256": "8080b59ec7507529242a7ecd7f9bcd0182c876de2822581824c434b273e5b198",
+  "spec_sha256": "bc3a96abb1f7c257a2ee89d16447c2bddc1469fec4e3dcda7c341d32ca01f369",
   "entries": [
     {
       "byte": "00",
@@ -1410,6 +1410,18 @@
       "byte": "f6",
       "name": "ACTIVEWITNESSINDEX",
       "group": "invocation_and_locks",
+      "status": "implemented"
+    },
+    {
+      "byte": "f7",
+      "name": "BLS_G1_MSM",
+      "group": "cryptography",
+      "status": "implemented"
+    },
+    {
+      "byte": "f8",
+      "name": "BLS_PAIRING_CHECK",
+      "group": "cryptography",
       "status": "implemented"
     },
     {
