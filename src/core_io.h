@@ -62,7 +62,7 @@ void ScriptToUniv(const CScript &script, UniValue &out, bool include_address);
 /**
  * An output's or coin's own fields: flags, value in atoms (an integer),
  * token id, state root, branch roots and paths; for a coin in the inherited
- * format its value and script. Hashes are in digest order.
+ * format its value and script. Standalone hash fields are byte-reversed hex.
  */
 UniValue OutputFieldsToUniv(const CTxOut &txout);
 void TxToUniv(const CTransaction &tx, const BlockHash &hashBlock,
