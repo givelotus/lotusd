@@ -15977,7 +15977,7 @@ static bool coherency_check(const MDBX_env *env, const txnid_t txnid, const vola
    * в пределах текущего отображения. Иначе возможны SIGSEGV до переноса
    * вызова coherency_check_head() после dxb_resize() внутри txn_renew(). */
   if (likely(freedb_root && freedb_mod_txnid &&
-             (size_t)ptr_dist(env->dxb_mmap.base, freedb_root) < env->dxb_mmap.limit)) {
+             (size_t)ptr_dist(freedb_root, env->dxb_mmap.base) < env->dxb_mmap.limit)) {
     VALGRIND_MAKE_MEM_DEFINED(freedb_root, sizeof(freedb_root->txnid));
     MDBX_ASAN_UNPOISON_MEMORY_REGION(freedb_root, sizeof(freedb_root->txnid));
     const txnid_t root_txnid = freedb_root->txnid;
@@ -15992,7 +15992,7 @@ static bool coherency_check(const MDBX_env *env, const txnid_t txnid, const vola
     }
   }
   if (likely(maindb_root && maindb_mod_txnid &&
-             (size_t)ptr_dist(env->dxb_mmap.base, maindb_root) < env->dxb_mmap.limit)) {
+             (size_t)ptr_dist(maindb_root, env->dxb_mmap.base) < env->dxb_mmap.limit)) {
     VALGRIND_MAKE_MEM_DEFINED(maindb_root, sizeof(maindb_root->txnid));
     MDBX_ASAN_UNPOISON_MEMORY_REGION(maindb_root, sizeof(maindb_root->txnid));
     const txnid_t root_txnid = maindb_root->txnid;
