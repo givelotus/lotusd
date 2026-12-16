@@ -147,6 +147,33 @@ VmCostUnits ApprovedCheckDataSigCost(const std::optional<Int> &selector,
 }
 constexpr bool IsCheckMultisig(VmOpcode op) { return op == 0xc4 || op == 0xc5; }
 constexpr bool IsCheckDataSig(VmOpcode op) { return op == 0xbd || op == 0xc6; }
+constexpr bool IsCheckDataMultisig(VmOpcode op) {
+    return op == VM_CHECKDATAMULTISIG || op == VM_CHECKDATAMULTISIGVERIFY;
+}
+// CHECKDATAMULTISIG's price depends on two constants, its algorithm and its
+// signature count m; its selector carries both: 128 x algorithm + m, where
+// an algorithm that is not a known profile (0 to 5) is 6 and an m that is
+// not a count the opcode accepts (1 to 64) is 0.
+Int DataMultisigSelector(const std::optional<Int> &algorithm,
+                         const std::optional<Int> &m) {
+    const Int a = algorithm && *algorithm >= 0 && *algorithm <= 5 ? *algorithm
+                                                                  : 6;
+    const Int count =
+        m && *m >= 1 && *m <= Int(VM_CHECKMULTISIG_MAX_KEYS) ? *m : 0;
+    return 128 * a + count;
+}
+// The profile a selector names, if any, and the signatures it pays for: m,
+// or the most one instruction checks when m is not a constant.
+std::optional<Int> DataMultisigAlgorithm(const std::optional<Int> &selector) {
+    if (!selector || *selector < 0 || *selector / 128 > 5) return std::nullopt;
+    return *selector / 128;
+}
+VmCostUnits DataMultisigRepeats(const std::optional<Int> &selector) {
+    const Int m = selector && *selector >= 0 ? *selector % 128 : 0;
+    return m >= 1 && m <= Int(VM_CHECKMULTISIG_MAX_KEYS)
+               ? VmCostUnits(m)
+               : VmCostUnits(VM_CHECKMULTISIG_MAX_KEYS);
+}
 constexpr bool IsBlsCounted(VmOpcode op) { return op == 0xf7 || op == 0xf8; }
 // The term or pair count that prices a BLS opcode: the constant when it is
 // one the opcode accepts, otherwise the most it accepts.
@@ -166,6 +193,13 @@ VmCostUnits OpCost(VmOpcode op, std::span<const size_t> operands,
     if (profile.approved_pricing && !IsVmExt2(op)) {
         if (IsCheckDataSig(op))
             return ApprovedCheckDataSigCost(selector, op == 0xc6);
+        // CHECKDATAMULTISIG(VERIFY): CHECKDATASIG(VERIFY)'s price for the
+        // algorithm, once per signature.
+        if (IsCheckDataMultisig(op))
+            return RawMul(ApprovedCheckDataSigCost(
+                              DataMultisigAlgorithm(selector),
+                              op == VM_CHECKDATAMULTISIGVERIFY),
+                          DataMultisigRepeats(selector));
         if (op == 0xb5) return APPROVED_WOTS_PK_BASE;
         if (op == 0xb6 || op == 0xc0 || op == 0xc1) return APPROVED_MERKLE_BASE;
         if (op == 0xf7)
@@ -179,8 +213,9 @@ VmCostUnits OpCost(VmOpcode op, std::span<const size_t> operands,
     // signature. `selector` is the signature count m; without a constant
     // count they pay for the most signatures one instruction can check.
     const VmCostUnits repeats =
-        IsBlsCounted(op)     ? BlsCount(op, selector)
-        : !IsCheckMultisig(op) ? 1
+        IsBlsCounted(op)          ? BlsCount(op, selector)
+        : IsCheckDataMultisig(op) ? DataMultisigRepeats(selector)
+        : !IsCheckMultisig(op)    ? 1
         : selector && *selector >= 1 &&
               *selector <= Int(VM_CHECKMULTISIG_MAX_KEYS)
             ? VmCostUnits(*selector)
@@ -251,6 +286,9 @@ VmCostUnits WorstOpCost(VmOpcode op, size_t limit,
     }
     if (IsCheckMultisig(op)) // counts, keys, signatures, bitfield
         operands.assign(2 * VM_CHECKMULTISIG_MAX_KEYS + 3, limit);
+    if (IsCheckDataMultisig(op)) // algorithm, counts, keys, message,
+                                 // signatures, bitfield
+        operands.assign(2 * VM_CHECKMULTISIG_MAX_KEYS + 5, limit);
     if (op == 0xf7) // count, then a point and a scalar per term
         operands.assign(2 * VM_BLS_MSM_MAX_TERMS + 1, limit);
     if (op == 0xf8) // count, then two points per pair
@@ -421,14 +459,36 @@ class SizePass {
             return std::nullopt;
         return std::pair<Int, Int>{*m, *n};
     }
+    // CHECKDATAMULTISIG's constants: `<m> <n> <algorithm> fd`, the three
+    // instructions just before it (CHECKDATAMULTISIGVERIFY, fe, alike). The
+    // counts are read only when the algorithm is a constant too, as they
+    // are then the two instructions before it.
+    std::optional<Int> DataMultisigConstantAlgorithm(
+        const Instruction *previous) const {
+        return LiteralValue(previous);
+    }
+    std::optional<std::pair<Int, Int>>
+    DataMultisigCounts(const Instruction *previous) const {
+        if (!previous || previous == code.data() ||
+            !LiteralValue(previous))
+            return std::nullopt;
+        return MultisigCounts(previous - 1);
+    }
     // The constant that sets the price of `op`: the signature count of
-    // CHECKMULTISIG or CHECKMULTISIGVERIFY, or under approved pricing the
-    // selector pushed just before.
+    // CHECKMULTISIG or CHECKMULTISIGVERIFY, the algorithm and signature
+    // count of CHECKDATAMULTISIG(VERIFY) (DataMultisigSelector), or under
+    // approved pricing the selector pushed just before.
     std::optional<Int> PriceSelector(VmOpcode op,
                                      const Instruction *previous) const {
         if (IsCheckMultisig(op)) {
             const auto counts = MultisigCounts(previous);
             return counts ? std::optional<Int>(counts->first) : std::nullopt;
+        }
+        if (IsCheckDataMultisig(op)) {
+            const auto counts = DataMultisigCounts(previous);
+            return DataMultisigSelector(
+                DataMultisigConstantAlgorithm(previous),
+                counts ? std::optional<Int>(counts->first) : std::nullopt);
         }
         // The count of a BLS opcode prices it under every schedule.
         if (IsBlsCounted(op)) return LiteralValue(previous);
@@ -795,6 +855,15 @@ class SizePass {
                 pop();
                 pop();
                 if (op == 0xbd) push(16);
+            } else if (IsCheckDataMultisig(op)) {
+                const auto counts = DataMultisigCounts(previous);
+                if (!counts) return {UnknownSizes(), Worst(op, previous)};
+                // N(algorithm), N(n), N(m), n keys, the message, m
+                // signatures and the bitfield; then the Boolean of
+                // CHECKDATAMULTISIG, nothing for CHECKDATAMULTISIGVERIFY.
+                for (Int k = 0; k < counts->first + counts->second + 5; ++k)
+                    pop();
+                if (op == VM_CHECKDATAMULTISIG) push(16);
             } else if (IsCheckMultisig(op)) {
                 const auto counts = MultisigCounts(previous);
                 if (!counts) return {UnknownSizes(), Worst(op)};
@@ -940,7 +1009,7 @@ class SizePass {
         VmCostUnits charged = CostAdd(
             OpCost(op, operands, results, schedule, true,
                    IsCheckDataSig(op) || IsCheckMultisig(op) ||
-                           IsBlsCounted(op)
+                           IsCheckDataMultisig(op) || IsBlsCounted(op)
                        ? PriceSelector(op, previous)
                                             : std::nullopt),
             ScanCost(op), schedule);
