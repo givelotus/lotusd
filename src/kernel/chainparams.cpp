@@ -275,10 +275,9 @@ public:
                                  "09a67962e0ea1f61deb649f6bc3f4cef38c4f35504e51e"
                                  "c112de5c384df7ba0b8d578a4c702b6bf11d5f")
                           << OP_CHECKSIG;
-            // Lotus Legacy mainnet genesis block hash (display order:
-            // 000000000abc0cde58ee7e919d3d4de183e6844add1fd5d14b4eac89d958f470).
+            // Lotus Legacy mainnet genesis block hash.
             const BlockHash legacyGenesis = *BlockHash::FromHex(
-                "70f458d989ac4e4bd1d51fdd4a84e683e14d3d9d917eee58de0cbc0a00000000");
+                "000000000abc0cde58ee7e919d3d4de183e6844add1fd5d14b4eac89d958f470");
             const CScript coinbaseScriptSig =
                 CScript() << 486604799 << CScriptNum(4)
                           << MessageBytes("In the beginning was the Logos")
@@ -286,16 +285,16 @@ public:
                                                   legacyGenesis.end());
 
             // A plain version 1 (Bitcoin-format) transaction spending Bitcoin's
-            // genesis coinbase output (display order:
-            // 4a5e1e4baab89f3a32518a88c31bc87f618f76673e2cc77ab2127b7afdeda33b:0),
+            // genesis coinbase output
+            // (4a5e1e4baab89f3a32518a88c31bc87f618f76673e2cc77ab2127b7afdeda33b:0),
             // named by its SHA256d. Genesis transactions are symbolic only and
             // are never validated or added to the coin set.
             CMutableTransaction returnToSender;
             returnToSender.nVersion = 1;
             returnToSender.vin.resize(1);
             returnToSender.vin[0].prevout = COutPoint(
-                *TxId::FromHex("3ba3edfd7a7b12b27ac72c3e67768f617fc81bc3888a51"
-                               "323a9fb8aa4b1e5e4a"),
+                *TxId::FromHex("4a5e1e4baab89f3a32518a88c31bc87f618f76673e2cc77"
+                               "ab2127b7afdeda33b"),
                 0);
             returnToSender.vin[0].scriptSig =
                 CScript() << MessageBytes(
@@ -573,20 +572,20 @@ public:
         m_assumeutxo_data = {
             {.height = 110,
              .hash_serialized =
-                 AssumeutxoHash{uint256S("0x11193ef556ada5d5b48998cd9ac97327f083199424657daaaf473092b6451849")},
+                 AssumeutxoHash{uint256S("0x491845b6923047afaa7d6524941983f02773c99acd9889b4d5a5ad56f53e1911")},
              .m_chain_tx_count = 111,
              .blockhash =
-                 BlockHash{uint256S("0x8ef4f64ed1116550b630f35d1136ffa6864d52f1573dbe50c4e0212bd9a5535a")},
+                 BlockHash{uint256S("0x5a53a5d92b21e0c450be3d57f1524d86a6ff36115df330b6506511d14ef6f48e")},
              .native_monetary_state = RegtestMonetaryStateAt(110)},
             {// For use by test/functional/feature_assumeutxo.py
              .height = 299,
              .hash_serialized =
-                 AssumeutxoHash{uint256S("0xdbd4c8038085bec01d6f892161a32a8dec8d"
-                                         "bc7a0c0db75e265af1bd52111eec")},
+                 AssumeutxoHash{uint256S("0xec1e1152bdf15a265eb70d0c7abc8dec8d2a"
+                                         "a36121896f1dc0be858003c8d4db")},
              .m_chain_tx_count = 334,
              .blockhash =
-                 BlockHash{uint256S("0xcca3c548ff462d7db7f7a224ff30df62dabd"
-                                    "d0fead363823759c96f65aec9d0a")},
+                 BlockHash{uint256S("0x0a9dec5af6969c75233836adfed0bdda62df"
+                                    "30ff24a2f7b77d2d46ff48c5a3cc")},
              .native_monetary_state = RegtestMonetaryStateAt(299)},
         };
 
