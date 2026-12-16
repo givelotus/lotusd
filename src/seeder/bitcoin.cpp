@@ -130,7 +130,7 @@ void CSeederNode::PushVersion() {
                  WithParams(CNetAddr::V1, you), uint64_t{0},
                  WithParams(CNetAddr::V1, CService{}), BITCOIN_SEED_NONCE,
                  FormatUserAgent(client_name, client_version, {"seeder"}),
-                 int32_t{0}, uint8_t{0});
+                 int32_t{0}, uint8_t{0}, uint64_t{0}, m_genesis);
 }
 
 PeerMessagingState CSeederNode::ProcessMessage(std::string command,
@@ -154,6 +154,14 @@ PeerMessagingState CSeederNode::ProcessMessage(std::string command,
             uint64_t nonce;
             recv >> nonce >> LIMITED_STRING(strSubVer, MAX_SUBVERSION_LENGTH);
             recv >> nStartingHeight;
+            bool relay{false};
+            uint64_t extra_entropy{0};
+            BlockHash peer_genesis;
+            recv >> relay >> extra_entropy >> peer_genesis;
+            if (peer_genesis != m_genesis) {
+                ban = BAD_PEER_BAN;
+                return PeerMessagingState::Finished;
+            }
             WriteMessage(vSend, NetMsgType::VERACK);
             WriteMessage(vSend, NetMsgType::SENDADDRV2);
         } else if (command == NetMsgType::VERACK) {
