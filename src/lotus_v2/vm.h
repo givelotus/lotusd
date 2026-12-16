@@ -148,7 +148,7 @@ bool ValidateVmCostProfile(const VmProfile &, const VmCostProfile &, std::string
 // SHA-256 of the P03 opcode registry snapshot (opcodes.json) this VM
 // allocates, as recorded in vm_test/opcode_coverage.json.
 inline constexpr const char *VM_OPCODE_REGISTRY_SHA256 =
-    "41488f21895f61eec82fc0cc90d17a22e6a4a8f779edd88a904c8a3ab39639cf";
+    "373e25b08b6dbd6313248927a07d04e308efc3fcdb9830d662c726c2e07a274f";
 // On-chain meaning of a single opcode byte in the current allocation.
 enum class VmOpcodeClass {
     Success,        // unassigned: OP_SUCCESS_N
