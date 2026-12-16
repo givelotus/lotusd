@@ -327,13 +327,13 @@ class PqHashSigsTest(BitcoinTestFramework):
     def run_test(self):
         node = self.nodes[0]
 
-        self.log.info("Check getvmprofile reports b5/b6 assigned and fb/fc success")
+        self.log.info("Check getvmprofile reports b5, b6, fb and fc assigned")
         profile = node.getvmprofile()
         opcodes = {entry["byte"]: entry for entry in profile["opcodes"]}
         assert_equal(opcodes["b5"]["class"], "assigned")
         assert_equal(opcodes["b6"]["class"], "assigned")
-        assert_equal(opcodes["fb"]["class"], "success")
-        assert_equal(opcodes["fc"]["class"], "success")
+        assert_equal(opcodes["fb"]["class"], "assigned")
+        assert_equal(opcodes["fc"]["class"], "assigned")
         costs = {entry["byte"]: entry for entry in profile["cost_profile"]["opcodes"]}
         assert_equal(costs["b5"]["base"], 4)
         assert_equal(costs["b6"]["base"], 3)

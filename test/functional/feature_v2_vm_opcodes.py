@@ -230,6 +230,10 @@ def approved_opcode_costs():
             # the charge per term or pair.
             0xF7: (1300, 0, 0, 0),  # BLS_G1_MSM
             0xF8: (2500, 0, 0, 0),  # BLS_PAIRING_CHECK
+            # CHECKSHRINCS(VERIFY) is priced by its operands' sizes; the
+            # entries hold the stateless charge, the costliest.
+            0xFB: (8000, 0, 0, 0),
+            0xFC: (8000, 0, 0, 0),
         }
     )
     return costs

@@ -125,6 +125,27 @@ constexpr VmCostUnits APPROVED_SIG_MLDSA44 = 650;
 constexpr VmCostUnits APPROVED_SIG_MLDSA44_VERIFY = APPROVED_SIG_MLDSA44;
 constexpr VmCostUnits APPROVED_SIG_MLDSA65 = 1'150;
 constexpr VmCostUnits APPROVED_SIG_MLDSA65_VERIFY = APPROVED_SIG_MLDSA65;
+// CHECKSHRINCS (fb) and CHECKSHRINCSVERIFY (fc), BIP 363. One formula for
+// both forms (a VERIFY check deferred alone costs what an inline one does):
+//   cost = V + ceil(APPROVED_SHRINCS_MESSAGE_PER_KIB * (m + min(c, 255)) / 1024)
+// with m, c the message and context bounds, and V the verification:
+//   APPROVED_SHRINCS_STATELESS when the mode can be 0 or 2 (a constant
+//     pushed just before the opcode, any mode when it is not a constant) and
+//     the signature bound L is at least SHRINCS_SL_SIG_SIZE;
+//   otherwise APPROVED_SHRINCS_STATEFUL + APPROVED_SHRINCS_LEVEL * D, where
+//     D = min(255, (L - 532) / 16) for L >= 532 and 0 below: the deepest
+//     stateful signature L bytes can hold (1 + 16 + 1 + 2 + 512 + 16 D).
+// test_vm_cost_work shrincs, the shared vectors with their operands as
+// arguments, each form 64 times, three runs (load average 12, the ratio
+// taken against the hash timed beside each row, 114 to 130 ns): stateless
+// 2,292 to 3,190, projected to the worst digits (5 x 510 chain steps) 4,336
+// to 6,035; stateful depth 255 785 to 937; depth 8 with an 8,192-byte
+// message and a 255-byte context 623 to 636 (priced 858). The worst case
+// is about 2,800 SHA-256 compressions stateless and 510 + depth stateful.
+constexpr VmCostUnits APPROVED_SHRINCS_STATELESS = 8'000;
+constexpr VmCostUnits APPROVED_SHRINCS_STATEFUL = 800;
+constexpr VmCostUnits APPROVED_SHRINCS_LEVEL = 2;
+constexpr VmCostUnits APPROVED_SHRINCS_MESSAGE_PER_KIB = 5;
 constexpr VmCostUnits APPROVED_MERKLE_BASE = 3;
 constexpr std::array<VmCostUnits, 4> APPROVED_MERKLE_STEP{2, 2, 2, 4};
 constexpr VmCostUnits APPROVED_WOTS_PK_BASE = 4;
@@ -148,6 +169,32 @@ VmCostUnits ApprovedCheckDataSigCost(const std::optional<Int> &selector,
 constexpr bool IsCheckMultisig(VmOpcode op) { return op == 0xc4 || op == 0xc5; }
 constexpr bool IsCheckDataSig(VmOpcode op) { return op == 0xbd || op == 0xc6; }
 constexpr bool IsBlsCounted(VmOpcode op) { return op == 0xf7 || op == 0xf8; }
+constexpr bool IsCheckShrincs(VmOpcode op) { return op == 0xfb || op == 0xfc; }
+// `operands` are byte bounds in pop order: mode, public key, context,
+// message, signature. A missing one is taken at the hard element limit.
+VmCostUnits ApprovedCheckShrincsCost(const std::optional<Int> &selector,
+                                     std::span<const size_t> operands) {
+    auto bound = [&](size_t i) {
+        return i < operands.size() ? operands[i] : VM_HARD_ELEMENT_BYTES;
+    };
+    const size_t ctx = std::min(bound(2), SHRINCS_CTX_MAX_SIZE);
+    const size_t msg = bound(3), sig = bound(4);
+    const bool stateless =
+        !(selector && *selector == SHRINCS_MODE_STATEFUL) &&
+        sig >= SHRINCS_SL_SIG_SIZE;
+    VmCostUnits cost;
+    if (stateless) {
+        cost = APPROVED_SHRINCS_STATELESS;
+    } else {
+        const size_t depth =
+            std::min<size_t>(255, sig >= 532 ? (sig - 532) / 16 : 0);
+        cost = APPROVED_SHRINCS_STATEFUL +
+               APPROVED_SHRINCS_LEVEL * VmCostUnits(depth);
+    }
+    const VmCostUnits hashed =
+        APPROVED_SHRINCS_MESSAGE_PER_KIB * (VmCostUnits(msg) + VmCostUnits(ctx));
+    return cost + hashed / 1024 + (hashed % 1024 != 0);
+}
 // The term or pair count that prices a BLS opcode: the constant when it is
 // one the opcode accepts, otherwise the most it accepts.
 VmCostUnits BlsCount(VmOpcode op, const std::optional<Int> &selector) {
@@ -167,6 +214,8 @@ VmCostUnits OpCost(VmOpcode op, std::span<const size_t> operands,
         if (IsCheckDataSig(op))
             return ApprovedCheckDataSigCost(selector, op == 0xc6);
         if (op == 0xb5) return APPROVED_WOTS_PK_BASE;
+        if (IsCheckShrincs(op))
+            return ApprovedCheckShrincsCost(selector, operands);
         if (op == 0xb6 || op == 0xc0 || op == 0xc1) return APPROVED_MERKLE_BASE;
         if (op == 0xf7)
             return APPROVED_BLS_MSM_BASE +
@@ -795,6 +844,11 @@ class SizePass {
                 pop();
                 pop();
                 if (op == 0xbd) push(16);
+            } else if (IsCheckShrincs(op)) {
+                // mode, public key, context, message and signature; then
+                // CHECKSHRINCS's Boolean, nothing for CHECKSHRINCSVERIFY.
+                for (size_t k = 0; k < 5; ++k) pop();
+                if (op == 0xfb) push(16);
             } else if (IsCheckMultisig(op)) {
                 const auto counts = MultisigCounts(previous);
                 if (!counts) return {UnknownSizes(), Worst(op)};
@@ -940,7 +994,7 @@ class SizePass {
         VmCostUnits charged = CostAdd(
             OpCost(op, operands, results, schedule, true,
                    IsCheckDataSig(op) || IsCheckMultisig(op) ||
-                           IsBlsCounted(op)
+                           IsBlsCounted(op) || IsCheckShrincs(op)
                        ? PriceSelector(op, previous)
                                             : std::nullopt),
             ScanCost(op), schedule);
