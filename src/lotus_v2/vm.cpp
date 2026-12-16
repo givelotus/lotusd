@@ -19,6 +19,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstring>
 #include <limits>
 #include <memory>
@@ -58,7 +59,7 @@ namespace {
 
     // Genesis allocation for C_account, byte for byte the P03 registry
     // (docs/lotus/tools/opcodes.json, sha256 recorded in
-    // vm_test/opcode_coverage.json): 229 assigned bytes, 27 OP_SUCCESS_N.
+    // vm_test/opcode_coverage.json): 232 assigned bytes, 24 OP_SUCCESS_N.
     // This is a pre-genesis reallocation (67/68 retired, new bytes added);
     // after genesis, only unassigned bytes may become assigned (soft fork).
     // 0x6c (EMITLOG) counts as assigned but the scan rejects it on-chain, and
@@ -66,10 +67,9 @@ namespace {
     bool GenesisAssigned(uint8_t op) {
         return op <= 0x5d || (op >= 0x60 && op <= 0x66) ||
                (op >= 0x69 && op <= 0x6d) || (op >= 0x70 && op <= 0x81) ||
-               (op >= 0x88 && op <= 0x94) || (op >= 0x98 && op <= 0xb4) ||
-               (op >= 0xb8 && op <= 0xc6) || (op >= 0xc8 && op <= 0xdf) ||
-               (op >= 0xe0 && op <= 0xef) || (op >= 0xf0 && op <= 0xf6) ||
-               op == 0xff;
+               (op >= 0x88 && op <= 0x96) || (op >= 0x98 && op <= 0xb4) ||
+               (op >= 0xb8 && op <= 0xdf) || (op >= 0xe0 && op <= 0xef) ||
+               (op >= 0xf0 && op <= 0xf6) || op == 0xff;
     }
     constexpr uint8_t OP_EMITLOG = 0x6c;
     // Current enforcement allocation. A future activated view may add bytes.
@@ -683,6 +683,27 @@ namespace {
         Hash result{};
         std::copy(digest.begin(), digest.end(), result.begin());
         return result;
+    }
+
+    Hash SmtNodeHash(uint8_t level, const Hash &left, const Hash &right) {
+        std::array<uint8_t, 66> preimage;
+        preimage[0] = 0x01;
+        preimage[1] = level;
+        std::memcpy(preimage.data() + 2, left.data(), 32);
+        std::memcpy(preimage.data() + 34, right.data(), 32);
+        return TaggedHash(HashDomain::SmtNode, preimage);
+    }
+
+    const std::array<Hash, 256> &EmptySmtNodes() {
+        static const std::array<Hash, 256> table = []() {
+            std::array<Hash, 256> t{};
+            t[0].fill(0);
+            for (size_t s = 0; s < 255; ++s) {
+                t[s + 1] = SmtNodeHash(uint8_t(s), t[s], t[s]);
+            }
+            return t;
+        }();
+        return table;
     }
 
     // Carry input of ADDCARRY/SUBCARRY must be canonical N(0) or N(1).
@@ -1991,6 +2012,45 @@ namespace {
                         Push(std::move(result));
                         break;
                     }
+                    case 0x95: { // SLICE: bytes N(off) N(len) -> bytes[off:off+len]
+                        const Int length = Numeric(Pop());
+                        const Int offset = Numeric(Pop());
+                        auto value = Pop();
+                        if (offset < 0 || length < 0 ||
+                            offset > Int(value.size()) ||
+                            length > Int(value.size()) - offset)
+                            throw VmFailure("SLICE bounds");
+                        const size_t pos = size_t(offset);
+                        const size_t count = size_t(length);
+                        VmBytes result(value.begin() + pos,
+                                       value.begin() + pos + count);
+                        Push(std::move(result));
+                        break;
+                    }
+                    case 0x96: { // SPLICE: bytes repl N(off) N(len) -> bytes'
+                        const Int length = Numeric(Pop());
+                        const Int offset = Numeric(Pop());
+                        auto repl = Pop();
+                        auto value = Pop();
+                        if (offset < 0 || length < 0 ||
+                            offset > Int(value.size()) ||
+                            length > Int(value.size()) - offset)
+                            throw VmFailure("SPLICE bounds");
+                        const size_t pos = size_t(offset);
+                        const size_t count = size_t(length);
+                        const size_t remaining = value.size() - count;
+                        if (remaining > profile.max_element_bytes - repl.size())
+                            throw VmFailure("SPLICE element bound");
+                        VmBytes result;
+                        result.reserve(remaining + repl.size());
+                        result.insert(result.end(), value.begin(),
+                                      value.begin() + pos);
+                        result.insert(result.end(), repl.begin(), repl.end());
+                        result.insert(result.end(), value.begin() + pos + count,
+                                      value.end());
+                        Push(std::move(result));
+                        break;
+                    }
                     case 0x98:
                     case 0x99:
                     case 0x9a:
@@ -2414,6 +2474,46 @@ namespace {
                                 StateHashFramingBytes(items));
                         const Hash digest = ContractStateHash(items);
                         Push(VmBytes(digest.begin(), digest.end()));
+                        break;
+                    }
+                    case 0xc7: { // SMT_ROOT: leaf32 key32 mask32 siblings -> root32
+                        const auto siblings = Pop();
+                        const auto mask = Pop();
+                        const auto key = Pop();
+                        const auto leaf = Pop();
+                        if (leaf.size() != 32 || key.size() != 32 ||
+                            mask.size() != 32)
+                            throw VmFailure("SMT_ROOT operand width");
+                        size_t popcount = 0;
+                        for (uint8_t byte : mask)
+                            popcount += std::popcount(byte);
+                        if (siblings.size() != 32 * popcount)
+                            throw VmFailure("SMT_ROOT sibling length");
+                        const auto &empty = EmptySmtNodes();
+                        Hash acc{};
+                        std::copy(leaf.begin(), leaf.end(), acc.begin());
+                        size_t sib_offset = 0;
+                        for (size_t s = 0; s < 256; ++s) {
+                            const bool key_bit =
+                                ((key[s / 8] >> (s % 8)) & 1) != 0;
+                            const bool mask_bit =
+                                ((mask[s / 8] >> (s % 8)) & 1) != 0;
+                            Hash sibling;
+                            if (mask_bit) {
+                                std::memcpy(sibling.data(),
+                                            siblings.data() + sib_offset, 32);
+                                sib_offset += 32;
+                                if (sibling == empty[s])
+                                    throw VmFailure(
+                                        "SMT_ROOT non-canonical empty sibling");
+                            } else {
+                                sibling = empty[s];
+                            }
+                            const Hash &left = key_bit ? sibling : acc;
+                            const Hash &right = key_bit ? acc : sibling;
+                            acc = SmtNodeHash(uint8_t(s), left, right);
+                        }
+                        Push(VmBytes(acc.begin(), acc.end()));
                         break;
                     }
                     case 0xc8:
@@ -3480,6 +3580,8 @@ VmCostProfile ApprovedVmCostProfile(VmCostUnits max_invocation_cost) {
     c.opcode[0x8a] = {2, 25, 4};   // NUM2BIN
     c.opcode[0x8b] = {2, 17, 17};  // BIN2NUM
     c.opcode[0x94] = {1, 11, 1};   // RAWLEFTBITSHIFT
+    c.opcode[0x95] = {1, 0, 1};    // SLICE
+    c.opcode[0x96] = {1, 0, 1};    // SPLICE
     c.opcode[0xa0] = {2, 7, 7};    // MUL (operands include the limb surcharge)
     c.opcode[0xa1] = {2, 24, 24};  // DIV
     c.opcode[0xa2] = {2, 24, 24};  // MOD
@@ -3510,6 +3612,7 @@ VmCostProfile ApprovedVmCostProfile(VmCostUnits max_invocation_cost) {
     c.opcode[0xc6] = {uint64_t(APPROVED_SIG_ED25519_VERIFY), 0, 0};
     c.opcode[0xc0] = {uint64_t(APPROVED_MERKLE_BASE), 0, 0};
     c.opcode[0xc1] = {uint64_t(APPROVED_MERKLE_BASE), 0, 0};
+    c.opcode[0xc7] = {515, 0, 0};  // SMT_ROOT (3 + 2 * 256)
     return c;
 }
 bool TransactionStaticInvocationCost(const Transaction &tx,

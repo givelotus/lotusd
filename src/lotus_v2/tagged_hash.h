@@ -49,6 +49,10 @@ enum class HashDomain {
     ReconSipKey,
     // A network's chain id, from its name (ChainIdFromName).
     Chain,
+    // Sparse Merkle Tree domains (SMT_ROOT).
+    SmtNode,
+    SmtKey,
+    SmtLeaf,
 };
 
 // Hardware-accelerated BIP-340 style tagged SHA-256:

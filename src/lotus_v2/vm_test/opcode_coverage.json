@@ -1,6 +1,6 @@
 {
   "schema": "lotus/v2/native-vm-opcode-coverage/v1",
-  "spec_sha256": "2d039fafe7917024dfe06f004d6f35c347f290b220347c2a14ffb46844ad5400",
+  "spec_sha256": "4973e6f3902c2f941e732967d80b6ce051471197074df2faf3282a7251881d13",
   "entries": [
     {
       "byte": "00",
@@ -825,6 +825,18 @@
       "status": "implemented"
     },
     {
+      "byte": "95",
+      "name": "SLICE",
+      "group": "bytes",
+      "status": "implemented"
+    },
+    {
+      "byte": "96",
+      "name": "SPLICE",
+      "group": "bytes",
+      "status": "implemented"
+    },
+    {
       "byte": "98",
       "name": "1ADD",
       "group": "arithmetic",
@@ -1085,6 +1097,12 @@
     {
       "byte": "c6",
       "name": "CHECKDATASIGVERIFY",
+      "group": "cryptography",
+      "status": "implemented"
+    },
+    {
+      "byte": "c7",
+      "name": "SMT_ROOT",
       "group": "cryptography",
       "status": "implemented"
     },
