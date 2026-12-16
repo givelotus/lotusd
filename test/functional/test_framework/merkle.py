@@ -9,7 +9,7 @@ import math
 import unittest
 
 from .messages import hash256
-from .util import assert_equal
+from .util import assert_equal, hex_to_be_bytes
 
 
 def branch_length(num_hashes: int):
@@ -82,48 +82,48 @@ class TestFrameworkMerkle(unittest.TestCase):
 
     def setUp(self):
         self.block_hashes = [
-            bytes.fromhex(h)
+            hex_to_be_bytes(h)
             for h in (
-                "6fe28c0ab6f1b372c1a6a246ae63f74f931e8365e15a089c68d6190000000000",
-                "4860eb18bf1b1620e37e9490fc8a427514416fd75159ab86688e9a8300000000",
-                "bddd99ccfda39da1b108ce1a5d70038d0a967bacb68b6b63065f626a00000000",
-                "4944469562ae1c2c74d9a535e00b6f3e40ffbad4f2fda3895501b58200000000",
-                "85144a84488ea88d221c8bd6c059da090e88f8a2c99690ee55dbba4e00000000",
-                "fc33f596f822a0a1951ffdbf2a897b095636ad871707bf5d3162729b00000000",
-                "8d778fdc15a2d3fb76b7122a3b5582bea4f21f5a0c693537e7a0313000000000",
-                "4494c8cf4154bdcc0720cd4a59d9c9b285e4b146d45f061d2b6c967100000000",
-                "c60ddef1b7618ca2348a46e868afc26e3efc68226c78aa47f8488c4000000000",
-                "0508085c47cc849eb80ea905cc7800a3be674ffc57263cf210c59d8d00000000",
-                "e915d9a478e3adf3186c07c61a22228b10fd87df343c92782ecc052c00000000",
-                "7330d7adf261c69891e6ab08367d957e74d4044bc5d9cd06d656be9700000000",
-                "5e2b8043bd9f8db558c284e00ea24f78879736f4acd110258e48c22700000000",
-                "89304d4ba5542a22fb616d1ca019e94222ee45c1ad95a83120de515c00000000",
-                "378a6f6593e2f0251132d96616e837eb6999bca963f6675a0c7af18000000000",
-                "7384231257343f2fa3c55ee69ea9e676a709a06dcfd2f73e8c2c32b300000000",
-                "f5c46c41c30df6aaff3ae9f74da83e4b1cffdec89c009b39bb254a1700000000",
+                "000000000019d6689c085ae165831e934ff763ae46a2a6c172b3f1b60a8ce26f",
+                "00000000839a8e6886ab5951d76f411475428afc90947ee320161bbf18eb6048",
+                "000000006a625f06636b8bb6ac7b960a8d03705d1ace08b1a19da3fdcc99ddbd",
+                "0000000082b5015589a3fdf2d4baff403e6f0be035a5d9742c1cae6295464449",
+                "000000004ebadb55ee9096c9a2f8880e09da59c0d68b1c228da88e48844a1485",
+                "000000009b7262315dbf071787ad3656097b892abffd1f95a1a022f896f533fc",
+                "000000003031a0e73735690c5a1ff2a4be82553b2a12b776fbd3a215dc8f778d",
+                "0000000071966c2b1d065fd446b1e485b2c9d9594acd2007ccbd5441cfc89444",
+                "00000000408c48f847aa786c2268fc3e6ec2af68e8468a34a28c61b7f1de0dc6",
+                "000000008d9dc510f23c2657fc4f67bea30078cc05a90eb89e84cc475c080805",
+                "000000002c05cc2e78923c34df87fd108b22221ac6076c18f3ade378a4d915e9",
+                "0000000097be56d606cdd9c54b04d4747e957d3608abe69198c661f2add73073",
+                "0000000027c2488e2510d1acf4369787784fa20ee084c258b58d9fbd43802b5e",
+                "000000005c51de2031a895adc145ee2242e919a01c6d61fb222a54a54b4d3089",
+                "0000000080f17a0c5a67f663a9bc9969eb37e81666d9321125f0e293656f8a37",
+                "00000000b3322c8c3ef7d2cf6da009a776e6a99ee65ec5a32f3f345712238473",
+                "00000000174a25bb399b009cc8deff1c4b3ea84df7e93affaaf60dc3416cc4f5",
             )
         ]
 
         self.expected_roots = [
-            bytes.fromhex(h)
+            hex_to_be_bytes(h)
             for h in (
-                "6fe28c0ab6f1b372c1a6a246ae63f74f931e8365e15a089c68d6190000000000",
-                "b8c02be1675dc8b30aacf903a1a752927057125c0815be774b112dd02722dcab",
-                "f64f241194e96eb2bc4d02474a7d6c6973c9b1e75dd5c049e4da49ece268e66c",
-                "36b6b206991a8b9e2dc71501ab03e73cc39c1e65758045fecfbbce8240c95a96",
-                "a5439a8aa3ccc9e4741b1c87c385c3790a58196ad8ec643848a11dc98ee3b8a7",
-                "521f691e5f34b4dd36df57a305c31c9946f20ce987cbbabdef1ba46912c72881",
-                "888d68bb71f872aa64db5c99854c690033a5fb102a2abb9105518695e4dc7218",
-                "a2249296d16bfe0d6602e3bbdd80cbd7f68ae8055f6fff74c4b4a498a6e709c8",
-                "db255eb8fe455f40c3f9240e4daf8db78482db0827d9f05b41b5d93fc4b147e3",
-                "7e6a98c08abfaa8ca9d904b6a04ba7ced51b71fe79064005ef3ea522e727508a",
-                "5f9f80c1bb07946fd3669dde64cd3ce22b0497cd0fc7da2c1febfe343a518f8b",
-                "6d702e2ad73cc51796dd0e201453f61f4eb54d037ee34a234d38d96e645251b0",
-                "f0f58f85a2d672ebb487f16cb2202b9927bdf11ac90199804b9933a2278b2815",
-                "7af67e39b2f00509f67721ae336808116cf6b8f6b26f742ff9181eae6ebcf977",
-                "7611bdfda838705deb1f3b85908b07859be82a8e9cae5b92b133cd9eac2ffb4f",
-                "d794e0917d3b95ae210df16ad3938bcb1cb6c5222c7c73a245fcc3354fb6dc3c",
-                "219f70537573375c267ca3b2603ba449dae51a80cc81c23c2e78eb4eb8b21bad",
+                "000000000019d6689c085ae165831e934ff763ae46a2a6c172b3f1b60a8ce26f",
+                "abdc2227d02d114b77be15085c1257709252a7a103f9ac0ab3c85d67e12bc0b8",
+                "6ce668e2ec49dae449c0d55de7b1c973696c7d4a47024dbcb26ee99411244ff6",
+                "965ac94082cebbcffe458075651e9cc33ce703ab0115c72d9e8b1a9906b2b636",
+                "a7b8e38ec91da1483864ecd86a19580a79c385c3871c1b74e4c9cca38a9a43a5",
+                "8128c71269a41befbdbacb87e90cf246991cc305a357df36ddb4345f1e691f52",
+                "1872dce49586510591bb2a2a10fba53300694c85995cdb64aa72f871bb688d88",
+                "c809e7a698a4b4c474ff6f5f05e88af6d7cb80ddbbe302660dfe6bd1969224a2",
+                "e347b1c43fd9b5415bf0d92708db8284b78daf4d0e24f9c3405f45feb85e25db",
+                "8a5027e722a53eef05400679fe711bd5cea74ba0b604d9a98caabf8ac0986a7e",
+                "8b8f513a34feeb1f2cdac70fcd97042be23ccd64de9d66d36f9407bbc1809f5f",
+                "b05152646ed9384d234ae37e034db54e1ff65314200edd9617c53cd72a2e706d",
+                "15288b27a233994b809901c91af1bd27992b20b26cf187b4eb72d6a2858ff5f0",
+                "77f9bc6eae1e18f92f746fb2f6b8f66c11086833ae2177f60905f0b2397ef67a",
+                "4ffb2fac9ecd33b1925bae9c8e2ae89b85078b90853b1feb5d7038a8fdbd1176",
+                "3cdcb64f35c3fc45a2737c2c22c5b61ccb8b93d36af10d21ae953b7d91e094d7",
+                "ad1bb2b84eeb782e3cc281cc801ae5da49a43b60b2a37c265c37737553709f21",
             )
         ]
 
@@ -153,8 +153,8 @@ class TestFrameworkMerkle(unittest.TestCase):
             0,
             [
                 self.block_hashes[1],
-                bytes.fromhex(
-                    "2bc9c533c43698b1f79f83716bb978e731277a90ddcb65ac83ea2ce0a612e566"
+                hex_to_be_bytes(
+                    "66e512a6e02cea83ac65cbdd907a2731e778b96b71839ff7b19836c433c5c92b"
                 ),
             ],
         )
@@ -163,8 +163,8 @@ class TestFrameworkMerkle(unittest.TestCase):
             1,
             [
                 self.block_hashes[0],
-                bytes.fromhex(
-                    "2bc9c533c43698b1f79f83716bb978e731277a90ddcb65ac83ea2ce0a612e566"
+                hex_to_be_bytes(
+                    "66e512a6e02cea83ac65cbdd907a2731e778b96b71839ff7b19836c433c5c92b"
                 ),
             ],
         )
@@ -173,8 +173,8 @@ class TestFrameworkMerkle(unittest.TestCase):
             2,
             [
                 self.block_hashes[2],
-                bytes.fromhex(
-                    "b8c02be1675dc8b30aacf903a1a752927057125c0815be774b112dd02722dcab"
+                hex_to_be_bytes(
+                    "abdc2227d02d114b77be15085c1257709252a7a103f9ac0ab3c85d67e12bc0b8"
                 ),
             ],
         )
@@ -183,14 +183,14 @@ class TestFrameworkMerkle(unittest.TestCase):
             7,
             [
                 self.block_hashes[6],
-                bytes.fromhex(
-                    "a51c98ba86758140eedf3322ae7f11f40b37df5611b1cc0e92b0026d3c7af1f9"
+                hex_to_be_bytes(
+                    "f9f17a3c6d02b0920eccb11156df370bf4117fae2233dfee40817586ba981ca5"
                 ),
-                bytes.fromhex(
-                    "36b6b206991a8b9e2dc71501ab03e73cc39c1e65758045fecfbbce8240c95a96"
+                hex_to_be_bytes(
+                    "965ac94082cebbcffe458075651e9cc33ce703ab0115c72d9e8b1a9906b2b636"
                 ),
-                bytes.fromhex(
-                    "623fcd9ebb7002e4098f23f66ff827f6a4dcdcf3c98a270f37f1e81d03dfc4a0"
+                hex_to_be_bytes(
+                    "a0c4df031de8f1370f278ac9f3dcdca4f627f86ff6238f09e40270bb9ecd3f62"
                 ),
             ],
         )
@@ -199,14 +199,14 @@ class TestFrameworkMerkle(unittest.TestCase):
             10,
             [
                 self.block_hashes[11],
-                bytes.fromhex(
-                    "c2b6702758a97c3dd20a7e9d49e64e918fc36e9ebd62c88d5cd68abca5215dcd"
+                hex_to_be_bytes(
+                    "cd5d21a5bc8ad65c8dc862bd9e6ec38f914ee6499d7e0ad23d7ca9582770b6c2"
                 ),
-                bytes.fromhex(
-                    "3a7d71fc7b4791bc7b5e93e009630d5c99150397501ddd29d1b8704611d74ed8"
+                hex_to_be_bytes(
+                    "d84ed7114670b8d129dd1d50970315995c0d6309e0935e7bbc91477bfc717d3a"
                 ),
-                bytes.fromhex(
-                    "a2249296d16bfe0d6602e3bbdd80cbd7f68ae8055f6fff74c4b4a498a6e709c8"
+                hex_to_be_bytes(
+                    "c809e7a698a4b4c474ff6f5f05e88af6d7cb80ddbbe302660dfe6bd1969224a2"
                 ),
             ],
         )
@@ -215,14 +215,14 @@ class TestFrameworkMerkle(unittest.TestCase):
             15,
             [
                 self.block_hashes[14],
-                bytes.fromhex(
-                    "d109908999ed88eb576c851b56cfdef63c6aa7589072e287379cf86e732150e5"
+                hex_to_be_bytes(
+                    "e55021736ef89c3787e2729058a76a3cf6decf561b856c57eb88ed99899009d1"
                 ),
-                bytes.fromhex(
-                    "85100f0ab5a72aa56e6903589221fecb52322b3cedee0f71eac915dc876910e9"
+                hex_to_be_bytes(
+                    "e9106987dc15c9ea710feeed3c2b3252cbfe21925803696ea52aa7b50a0f1085"
                 ),
-                bytes.fromhex(
-                    "a2249296d16bfe0d6602e3bbdd80cbd7f68ae8055f6fff74c4b4a498a6e709c8"
+                hex_to_be_bytes(
+                    "c809e7a698a4b4c474ff6f5f05e88af6d7cb80ddbbe302660dfe6bd1969224a2"
                 ),
             ],
         )

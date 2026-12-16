@@ -37,7 +37,7 @@ class HeaderTimeLoggingTest(BitcoinTestFramework):
         # Preserve the actual file's version. Only this owned diagnostic file
         # references an unknown index; no block or chainstate is fabricated.
         times.write_bytes(
-            struct.pack("<QQ", version, 1) + bytes.fromhex(unknown) + b"\0" * 8
+            struct.pack("<QQ", version, 1) + bytes.fromhex(unknown)[::-1] + b"\0" * 8
         )
         self.start_node(0)
         assert_equal(node.getblockcount(), 20)

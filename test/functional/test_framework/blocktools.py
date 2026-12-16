@@ -38,9 +38,9 @@ from .util import assert_equal, satoshi_round
 
 # Genesis block data (regtest)
 TIME_GENESIS_BLOCK = 1296688602
-GENESIS_BLOCK_HASH = "a5333ff94c5e5c1d82649917d3f6ed5def793feebd91a9afbf4ec7e349d5c440"
+GENESIS_BLOCK_HASH = "40c4d549e3c74ebfafa991bdee3f79ef5dedf6d3179964821d5c5e4cf93f33a5"
 GENESIS_BLOCK_HEADER = "0000000000000000000000000000000000000000000000000000000000000000ffff7f20dae5494d0000010000000000000002000000fe000000000000000000000000000000c4d11d3dea01f1f8504bd7eda30ef112c3c4ad928cc1fb0d908f559a33bc48b4e4296fc83db7d7299f9a7a0f0c1b3db04b2932b6af2e818f321da0c0907ef638"
-GENESIS_CB_TXID = "dffc1d20fd7abcb0ccf96ea5e61b347d6d1587a71084dfb664a5046e5c305e2c"
+GENESIS_CB_TXID = "2c5e305c6e04a564b6df8410a787156d7d341be6a56ef9ccb0bc7afd201dfcdf"
 # The key of the legacy genesis coinbase. The Lotus genesis coinbase pays no
 # key; Chronik tests use this one as a script that the genesis does not pay.
 GENESIS_CB_PK = (
@@ -139,10 +139,7 @@ def create_block(
 
 
 def make_conform_to_ctor(block: CBlock):
-    # The node orders transactions by TxID read as a little-endian number.
-    block.vtx = [block.vtx[0]] + sorted(
-        block.vtx[1:], key=lambda tx: bytes.fromhex(tx.txid_hex)[::-1]
-    )
+    block.vtx = [block.vtx[0]] + sorted(block.vtx[1:], key=lambda tx: tx.txid_hex)
 
 
 def script_BIP34_coinbase_height(height: int) -> CScript:
