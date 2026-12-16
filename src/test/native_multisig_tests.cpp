@@ -34,7 +34,7 @@ using Bytes = std::vector<uint8_t>;
 // vm_checkmultisig_tests.cpp.
 constexpr VmProfile VM{10000, 65535, 8192, 1000, 1000, 65536, 64, 1000000};
 constexpr TxProfile TX_PROFILE{256, 256, 256, 8192, 1024, 8192, 64};
-constexpr uint64_t SIGNATURE_PRICE = 210;
+constexpr uint64_t SIGNATURE_PRICE = 320;
 
 UniValue Vectors() {
     UniValue parsed;
