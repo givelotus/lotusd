@@ -159,6 +159,13 @@ enum class VmOpcodeClass {
 VmOpcodeClass ClassifyVmOpcode(uint8_t op);
 // Whether `ff selector` is assigned (otherwise it is OP_SUCCESS_EXT).
 bool IsVmExt2Assigned(uint8_t selector);
+// Relay policy, not consensus (scripts.md, "Relay of unassigned opcodes"):
+// whether the success scan of a revealed script reaches an unassigned single
+// byte or an unassigned `ff xx` pair. The scan reads every instruction
+// boundary, skipped arms included, and never push payloads. A script whose
+// framing is malformed before any such byte returns false: running it fails
+// anyway, which consensus decides.
+bool VmScriptRevealsReservedOpcode(std::span<const uint8_t> script);
 // Commitment to a VM profile and cost schedule (every field, little-endian,
 // tagged "Lotus/vmprofile"). Reported to compilers as the target profile
 // digest; never part of consensus.
