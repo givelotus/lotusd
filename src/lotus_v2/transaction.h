@@ -13,7 +13,8 @@ namespace lotus::v2 {
 
 // Consensus caps on a V2 transaction (decision I-6, 2026-10-19). The wire
 // format counts inputs and outputs with u16 (65,535), but consensus accepts
-// at most 256 of each, so `TXINPUTCOUNT ENUMERATE` and `TXOUTPUTCOUNT
+// at most 256 of each (read inputs count as inputs), so `TXINPUTCOUNT
+// ENUMERATE`, `TXREADCOUNT ENUMERATE` and `TXOUTPUTCOUNT
 // ENUMERATE` (bound 0..256) always cover the whole transaction. Profiles may
 // only tighten these caps. They are validation rules only: transaction
 // identity (ComputeTransactionIdentities) never depends on them.
@@ -57,10 +58,30 @@ struct Input {
     std::vector<uint8_t> coinbase_data;
 };
 
+// A read input (flags 5) names a coin the transaction reads without spending
+// it. On the wire it is the 41-byte common input prefix with sequence
+// ffffffff and flags 05, and nothing after it; every read input follows every
+// other input. It is kept apart from `inputs`, so that nothing that walks the
+// inputs (accounting, signatures, the VM's input opcodes, the coin set
+// update) ever sees one: a read coin is visible only through TXREADCOUNT and
+// READCOIN. It counts towards MAX_TX_INPUTS and may not repeat the outpoint
+// of any input or other read.
+constexpr uint8_t INPUT_FLAG_READ = 5;
+constexpr size_t READ_INPUT_BYTES = 41;
+struct ReadInput {
+    Hash32 prev_txid{};
+    uint32_t prev_index = 0;
+    bool operator==(const ReadInput &other) const = default;
+};
+// The 41 wire bytes of a read input, which are also its core.
+void EncodeReadInput(const ReadInput &read, std::vector<uint8_t> &out);
+
 struct Transaction {
     uint64_t lock = 0;
     std::vector<Input> inputs;
     std::vector<Output> outputs;
+    // Read inputs in wire order, after all of `inputs`.
+    std::vector<ReadInput> reads;
 };
 
 // The profile is required and caller-selected; no production limits are

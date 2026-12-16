@@ -938,7 +938,8 @@ bool CheckInputScripts(const CTransaction &tx, TxValidationState &state,
                        ValidationCache &validation_cache, int &nSigChecksOut,
                        TxSigCheckLimiter &txLimitSigChecks,
                        CheckInputsLimiter *pBlockLimitSigChecks,
-                       std::vector<CScriptCheck> *pvChecks)
+                       std::vector<CScriptCheck> *pvChecks,
+                       const std::vector<Coin> *read_coins = nullptr)
     EXCLUSIVE_LOCKS_REQUIRED(cs_main);
 
 /**

@@ -516,6 +516,11 @@ public:
     bool SpendsFrozenInput(const CTransaction &tx) const override;
     bool SpendsFrozenInputLocked(const CTransaction &tx) const
         EXCLUSIVE_LOCKS_REQUIRED(m_frozen_mutex);
+    // A transaction, not itself frozen, that reads a coin a frozen batch
+    // spends: the block that mines that batch leaves it nothing to read, so
+    // a later layer holding it would be dropped at carry-over.
+    bool ReadsFrozenSpendLocked(const CTransaction &tx) const
+        EXCLUSIVE_LOCKS_REQUIRED(m_frozen_mutex);
     void FillInfo(UniValue &out) override EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex);
     SnowstormMetricValues MetricValues() const override {
         StdLockGuard lock(m_metric_mutex);
@@ -3798,6 +3803,15 @@ bool SnowstormHost::SpendsFrozenInputLocked(const CTransaction &tx) const {
     return false;
 }
 
+bool SnowstormHost::ReadsFrozenSpendLocked(const CTransaction &tx) const {
+    if (tx.vread.empty()) return false;
+    if (m_frozen_keys.count(SnowstormHolding::KeyOf(tx)) != 0) return false;
+    for (const COutPoint &read : tx.vread) {
+        if (m_frozen_spends.count(read) != 0) return true;
+    }
+    return false;
+}
+
 std::vector<COutPoint> SnowstormHost::SharedWithTracked(const CTransaction &tx) const {
     AssertLockHeld(m_mempool.cs);
     std::vector<COutPoint> shared;
@@ -4371,7 +4385,9 @@ AdmissionVerdict SnowstormHost::TryHold(NodeId donor, const CTransactionRef &tx,
         }
         if (m_hold_hook) m_hold_hook(SnowstormHoldPoint::COMMIT);
         StdLockGuard frozen_lock(m_frozen_mutex);
-        if (SpendsFrozenInputLocked(*tx)) return AdmissionVerdict::REFUSED_FROZEN_CONFLICT;
+        if (SpendsFrozenInputLocked(*tx) || ReadsFrozenSpendLocked(*tx)) {
+            return AdmissionVerdict::REFUSED_FROZEN_CONFLICT;
+        }
         if (named && m_naming_epoch != naming) {
             ++m_plans_redone;
             continue;
@@ -4442,7 +4458,11 @@ void SnowstormHost::AdmissionThread() {
                                                 .count());
             if (m_chainman.IsInitialBlockDownload()) {
                 // The refusal above stands.
-            } else if (SpendsFrozenInput(*work.tx)) {
+            } else if (SpendsFrozenInput(*work.tx) ||
+                       [&] {
+                           StdLockGuard frozen_lock(m_frozen_mutex);
+                           return ReadsFrozenSpendLocked(*work.tx);
+                       }()) {
                 verdict = AdmissionVerdict::REFUSED_FROZEN_CONFLICT;
             } else {
                 // One decision (§1.5 item 11, entry): the map says whether the

@@ -297,6 +297,7 @@ inline void UnserializeTransaction(TxType &tx, Stream &s) {
     s >> raw_version;
     tx.vin.clear();
     tx.vout.clear();
+    tx.vread.clear();
     tx.nV2Lock = 0;
     if (raw_version == 1 || raw_version == 2) {
         // Legacy grammar: (vin[prevout, scriptSig, nSequence],
@@ -373,6 +374,16 @@ inline void UnserializeTransaction(TxType &tx, Stream &s) {
                         }
                     }
                 }
+            } else if (in.flags == lotus::v2::INPUT_FLAG_READ) {
+                // A read input: nothing follows the flags byte. It is kept
+                // in vread, not vin; every read follows every other input.
+                if (in.sequence != UINT32_MAX) {
+                    throw std::ios_base::failure("invalid read input sequence");
+                }
+                uint256 prev_hash;
+                std::memcpy(prev_hash.begin(), in.prev_txid.data(), 32);
+                tx.vread.emplace_back(TxId(prev_hash), in.prev_index);
+                continue;
             } else if (in.flags == 4) {
                 has_spend = true;
                 if (in.sequence != UINT32_MAX) {
@@ -436,20 +447,30 @@ inline void UnserializeTransaction(TxType &tx, Stream &s) {
             } else {
                 throw std::ios_base::failure("invalid input flags");
             }
+            if (!tx.vread.empty()) {
+                throw std::ios_base::failure(
+                    "invalid transaction framing: read input order");
+            }
             tx.vin.push_back(CTxIn::FromV2Input(std::move(in)));
             if (in_count <= 16) {
-                for (uint16_t j = 0; j < i; ++j) {
-                    if (tx.vin[j].prevout == tx.vin[i].prevout) {
+                for (size_t j = 0; j + 1 < tx.vin.size(); ++j) {
+                    if (tx.vin[j].prevout == tx.vin.back().prevout) {
                         throw std::ios_base::failure(
                             "invalid transaction framing: repeated outpoint");
                     }
                 }
             }
         }
-        if (in_count > 16) {
+        if (in_count > 16 || !tx.vread.empty()) {
             std::set<COutPoint> seen_outpoints;
             for (const auto &txin : tx.vin) {
                 if (!seen_outpoints.insert(txin.prevout).second) {
+                    throw std::ios_base::failure(
+                        "invalid transaction framing: repeated outpoint");
+                }
+            }
+            for (const auto &read : tx.vread) {
+                if (!seen_outpoints.insert(read).second) {
                     throw std::ios_base::failure(
                         "invalid transaction framing: repeated outpoint");
                 }
@@ -537,6 +558,9 @@ inline void SerializeTransaction(const TxType &tx, Stream &s) {
         if constexpr (std::is_same_v<TxType, CMutableTransaction>) {
             CheckLegacyTransactionFields(tx);
         }
+        if (!tx.vread.empty()) {
+            throw std::ios_base::failure("legacy transaction with read inputs");
+        }
         s << tx.nVersion;
         WriteCompactSize(s, tx.vin.size());
         for (const auto &in : tx.vin) s << in;
@@ -554,7 +578,8 @@ inline void SerializeTransaction(const TxType &tx, Stream &s) {
     {
         const uint32_t version = 7;
         const uint64_t lock = tx.nV2Lock;
-        const uint16_t in_count = static_cast<uint16_t>(tx.vin.size());
+        const uint16_t in_count =
+            static_cast<uint16_t>(tx.vin.size() + tx.vread.size());
         const uint16_t out_count = static_cast<uint16_t>(tx.vout.size());
         s << version << lock << in_count << out_count;
         for (const auto &txin : tx.vin) {
@@ -593,6 +618,12 @@ inline void SerializeTransaction(const TxType &tx, Stream &s) {
                     s << arg;
                 }
             }
+        }
+        for (const auto &read : tx.vread) {
+            // A read input: outpoint, sequence ffffffff, flags 05.
+            s.write(AsBytes(Span{read.GetTxId().begin(), 32}));
+            s << read.GetN() << uint32_t{CTxIn::SEQUENCE_FINAL}
+              << lotus::v2::INPUT_FLAG_READ;
         }
         for (const auto &txout : tx.vout) {
             const uint64_t val = static_cast<uint64_t>(
@@ -662,6 +693,8 @@ struct TransactionWire {
     uint32_t n_inputs{0};
     uint32_t n_outputs{0};
     size_t long_script_bytes{0};
+    // Read inputs (vread) of a version 7 transaction.
+    uint32_t n_reads{0};
     // Used only during immediate construction from an in-memory mutable tx.
     const CMutableTransaction *source{nullptr};
     // Consumed synchronously by the builder; never retained by CTransaction.
@@ -734,6 +767,10 @@ public:
     // CTransaction is never modified after construction.
     const Span<const CTxIn> vin;
     const Span<const CTxOut> vout;
+    // Version 7 only: the outpoints of the read inputs (flags 05), which
+    // follow vin on the wire. A read coin is not spent: vin, the coin set
+    // update, the fee and every conflict index ignore it.
+    const Span<const COutPoint> vread;
     const uint32_t nVersion;
     // Version 1 or 2: the lock time. Version 7: the legacy view of nV2Lock
     // (its value, truncated to 32 bits), for display only.
@@ -859,6 +896,7 @@ private:
     struct Layout {
         Span<const CTxIn> vin;
         Span<const CTxOut> vout;
+        Span<const COutPoint> vread;
         uint256 hash;
         uint32_t serialize_size;
         uint32_t long_script_bytes;
@@ -911,6 +949,8 @@ class CMutableTransaction {
 public:
     std::vector<CTxIn> vin;
     std::vector<CTxOut> vout;
+    // Version 7 only: read inputs (see CTransaction::vread).
+    std::vector<COutPoint> vread;
     uint32_t nVersion;
     // Version 1 or 2: the lock time. Version 7: must be the legacy view of
     // nV2Lock (uint32_t(nV2Lock >> 8)).
@@ -1081,6 +1121,7 @@ TransactionWire ReadTransactionWire(Stream &s, std::vector<uint8_t> &buf,
     UnserializeTransaction(decoded, recorder);
     TransactionWire wire{buf, static_cast<uint32_t>(decoded.vin.size()),
                          static_cast<uint32_t>(decoded.vout.size())};
+    wire.n_reads = static_cast<uint32_t>(decoded.vread.size());
     wire.movable_source = retained;
     for (const auto &in : decoded.vin)
         if (IsLongScript(in.scriptSig.size())) wire.long_script_bytes += in.scriptSig.size();

@@ -21,6 +21,7 @@ struct Amount;
 class CBlockIndex;
 class CCoinsViewCache;
 class Coin;
+class COutPoint;
 class CTransaction;
 class CTxIn;
 class TxValidationState;
@@ -55,6 +56,20 @@ bool CheckTxInputsFromSpentCoins(const CTransaction &tx,
                                  const std::vector<Coin> &spent_coins,
                                  TxValidationState &state, int nSpendHeight,
                                  Amount &txfee);
+
+/**
+ * The rule of a read input (flags 05, CTransaction::vread): the coin it names
+ * stands in the coin set of the parent of the block at `nReadHeight`. It was
+ * created below that height (so not in the same block), it is not spent
+ * before that block (a spend in the same block does not matter), it is not a
+ * legacy coin, and a coinbase coin is mature as for a spend. An expired coin
+ * may be read. The coin is not spent and adds nothing to the transaction's
+ * value, tokens or fee.
+ * @param[in] coin The coin the caller found at `read` before the block's
+ *                 spends (spent when there is none).
+ */
+bool CheckReadCoin(const COutPoint &read, const Coin &coin, int nReadHeight,
+                   TxValidationState &state);
 
 //! The conservation kinds' token key for a token id or mint input txid.
 std::array<uint8_t, 32> TokenKey(const uint256 &id);
