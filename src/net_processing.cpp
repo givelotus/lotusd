@@ -2753,6 +2753,7 @@ void PeerManagerImpl::PushNodeVersion(const Config &config, CNode &pnode,
     uint64_t your_services{addr.nServices};
 
     const bool tx_relay{!RejectIncomingTxs(pnode)};
+    const BlockHash genesis_hash{m_chainparams.GenesisBlock().GetHash()};
     MakeAndPushMessage(
         // your_services, addr_you: Together the pre-version-31402 serialization
         //     of CAddress "addrYou" (without nTime)
@@ -2761,7 +2762,7 @@ void PeerManagerImpl::PushNodeVersion(const Config &config, CNode &pnode,
         pnode, NetMsgType::VERSION, PROTOCOL_VERSION, my_services, nTime,
         your_services, WithParams(CNetAddr::V1, addr_you), my_services,
         WithParams(CNetAddr::V1, CService{}), nonce, userAgent(config),
-        nNodeStartingHeight, tx_relay, extraEntropy);
+        nNodeStartingHeight, tx_relay, extraEntropy, genesis_hash);
 
     if (fLogIPs) {
         LogEvent(
@@ -7048,14 +7049,85 @@ void PeerManagerImpl::ProcessMessage(
         int starting_height = -1;
         bool fRelay = true;
         uint64_t nExtraEntropy = 1;
+        BlockHash peer_genesis;
 
-        vRecv >> nVersion >> Using<CustomUintFormatter<8>>(nServices) >> nTime;
-        if (nTime < 0) {
-            nTime = 0;
+        try {
+            vRecv >> nVersion >> Using<CustomUintFormatter<8>>(nServices) >>
+                nTime;
+            if (nTime < 0) {
+                nTime = 0;
+            }
+            // Ignore the addrMe service bits sent by the peer
+            vRecv.ignore(8);
+            vRecv >> WithParams(CNetAddr::V1, addrMe);
+        } catch (const std::ios_base::failure &) {
+            LogEvent(
+                BCLog::NET, "peer_version_truncated",
+                "peer={peer_id} sent truncated or malformed version message; disconnecting")
+                .Field(BCLog::LogField::PeerId, pfrom.GetId());
+            pfrom.fDisconnect = true;
+            return;
         }
-        // Ignore the addrMe service bits sent by the peer
-        vRecv.ignore(8);
-        vRecv >> WithParams(CNetAddr::V1, addrMe);
+
+        if (nVersion < MIN_PEER_PROTO_VERSION) {
+            // disconnect from peers older than this proto version
+            LogEvent(
+                BCLog::NET, "peer_version_obsolete",
+                "peer={peer_id} using obsolete version {version}; disconnecting")
+                .Field(BCLog::LogField::PeerId, pfrom.GetId())
+                .Field(BCLog::LogField::Version, nVersion);
+            pfrom.fDisconnect = true;
+            return;
+        }
+
+        try {
+            // The version message includes information about the sending node
+            // which we don't use:
+            //   - 8 bytes (service bits)
+            //   - 16 bytes (ipv6 address)
+            //   - 2 bytes (port)
+            vRecv.ignore(26);
+            vRecv >> nNonce;
+
+            std::string strSubVer;
+            vRecv >> LIMITED_STRING(strSubVer, MAX_SUBVERSION_LENGTH);
+            cleanSubVer = SanitizeString(strSubVer);
+
+            vRecv >> starting_height;
+            vRecv >> fRelay;
+            vRecv >> nExtraEntropy;
+
+            if (vRecv.empty()) {
+                LogEvent(
+                    BCLog::NET, "peer_version_missing_genesis",
+                    "peer={peer_id} version message missing genesis block hash; disconnecting")
+                    .Field(BCLog::LogField::PeerId, pfrom.GetId());
+                pfrom.fDisconnect = true;
+                return;
+            }
+            vRecv >> peer_genesis;
+        } catch (const std::ios_base::failure &) {
+            LogEvent(
+                BCLog::NET, "peer_version_truncated",
+                "peer={peer_id} sent truncated or malformed version message; disconnecting")
+                .Field(BCLog::LogField::PeerId, pfrom.GetId());
+            pfrom.fDisconnect = true;
+            return;
+        }
+
+        const BlockHash expected_genesis{
+            m_chainparams.GenesisBlock().GetHash()};
+        if (peer_genesis != expected_genesis) {
+            LogEvent(
+                BCLog::NET, "peer_genesis_mismatch",
+                "peer={peer_id} peer_genesis_mismatch (got {block_hash}, expected {expected_block_hash}); disconnecting")
+                .Field(BCLog::LogField::PeerId, pfrom.GetId())
+                .Field(BCLog::LogField::BlockHash, peer_genesis)
+                .Field(BCLog::LogField::ExpectedBlockHash, expected_genesis);
+            pfrom.fDisconnect = true;
+            return;
+        }
+
         if (!pfrom.IsInboundConn()) {
             m_addrman.SetServices(pfrom.addr, nServices);
         }
@@ -7080,41 +7152,6 @@ void PeerManagerImpl::ProcessMessage(
                 .Field(BCLog::LogField::PeerId, pfrom.GetId());
             pfrom.fDisconnect = true;
             return;
-        }
-
-        if (nVersion < MIN_PEER_PROTO_VERSION) {
-            // disconnect from peers older than this proto version
-            LogEvent(
-                BCLog::NET, "peer_version_obsolete",
-                "peer={peer_id} using obsolete version {version}; disconnecting")
-                .Field(BCLog::LogField::PeerId, pfrom.GetId())
-                .Field(BCLog::LogField::Version, nVersion);
-            pfrom.fDisconnect = true;
-            return;
-        }
-
-        if (!vRecv.empty()) {
-            // The version message includes information about the sending node
-            // which we don't use:
-            //   - 8 bytes (service bits)
-            //   - 16 bytes (ipv6 address)
-            //   - 2 bytes (port)
-            vRecv.ignore(26);
-            vRecv >> nNonce;
-        }
-        if (!vRecv.empty()) {
-            std::string strSubVer;
-            vRecv >> LIMITED_STRING(strSubVer, MAX_SUBVERSION_LENGTH);
-            cleanSubVer = SanitizeString(strSubVer);
-        }
-        if (!vRecv.empty()) {
-            vRecv >> starting_height;
-        }
-        if (!vRecv.empty()) {
-            vRecv >> fRelay;
-        }
-        if (!vRecv.empty()) {
-            vRecv >> nExtraEntropy;
         }
         // Disconnect if we connected to ourself
         if (pfrom.IsInboundConn() && !m_connman.CheckIncomingNonce(nNonce)) {
