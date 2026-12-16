@@ -359,7 +359,7 @@ int main(int argc, char **argv) {
             BN_one(top.n);
             BN_lshift(top.n, top.n, k + 1);
             Num result;
-            BN_set_word(result.n, BN_ULONG(e));
+            BN_set_word(result.n, static_cast<BN_ULONG>(e));
             for (int i = 0; i < 64; ++i) {
                 BN_sqr(t.n, z.n, ctx);
                 BN_rshift(t.n, t.n, k);
