@@ -57,6 +57,8 @@ private:
     std::vector<Hash> output_leaves_;
     std::vector<std::optional<Hash>> own_input_hashes_;
     std::vector<std::vector<Invocation>> invocations_;
+    // ReadsRoot of a transaction with read inputs; modes 01 and 02 append it.
+    std::optional<Hash> reads_root_;
     bool ready_ = false;
 
     friend SigningPreparationStatus
@@ -117,6 +119,11 @@ bool ComputeOutputIdentitiesOnly(const Transaction &tx, const Hash &known_txid,
                                  IdentityDigests &result, std::string &error);
 bool ComputeCoinsRoot(const Transaction &tx, const ResolvedCoins &resolved,
                       Hash &result, std::string &error);
+// IndexedTreeRoot of the InputCoreLeaf of each read input, in order. The
+// signing preimages of modes 01 and 02 end with it when the transaction has
+// read inputs (182 bytes instead of 150); mode 00 covers the reads through
+// the TxID.
+Hash ComputeReadsRoot(const Transaction &tx);
 bool ComputeOwnInputHash(const Transaction &tx, const TxProfile &profile,
                          const ResolvedCoins &resolved, size_t input_index,
                          Hash &result, std::string &error);

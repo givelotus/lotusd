@@ -95,15 +95,15 @@ void Ext2Framing() {
     CHECK(VmExt2(0x12) == 0xff12 && IsVmExt2(VmExt2(0)) && !IsVmExt2(0xff));
 }
 // The P03 registry (docs/lotus/tools/opcodes.json) leaves exactly these
-// 24 single-byte OP_SUCCESS_N; check_opcode_coverage.py checks the registry
+// 22 single-byte OP_SUCCESS_N; check_opcode_coverage.py checks the registry
 // itself against vm_test/opcode_coverage.json. 0x6d is COND_BREAK, not one
 // of them.
 const std::vector<uint8_t> REGISTRY_SUCCESS_BYTES{
-    0x5e, 0x5f, 0x67, 0x68, 0x6e, 0x6f, 0x82, 0x83, 0x84, 0x85,
-    0x86, 0x87, 0x97, 0xb5, 0xb6, 0xb7, 0xf7,
+    0x5e, 0x5f, 0x67, 0x68, 0x6e, 0x6f, 0x82, 0x83, 0x84,
+    0x87, 0x97, 0xb5, 0xb6, 0xb7, 0xf7,
     0xf8, 0xf9, 0xfa, 0xfb, 0xfc, 0xfd, 0xfe};
 void RegistryAllocation() {
-    CHECK(REGISTRY_SUCCESS_BYTES.size() == 24);
+    CHECK(REGISTRY_SUCCESS_BYTES.size() == 22);
     for (unsigned b = 0; b < 255; ++b) { // ff: see Ext2Framing
         const bool success =
             std::find(REGISTRY_SUCCESS_BYTES.begin(),
@@ -3397,6 +3397,236 @@ void SizeBoundsHoldAtEveryStep() {
 }
 #endif
 } // namespace
+// Read inputs (kind 05): framing, identities, signature commitment, and the
+// two introspection opcodes. Existing input opcodes never see a read coin.
+void ReadInputs() {
+    const TxProfile tx_profile{32, 32, 8, 8192, 16, 8192, 64};
+    ChainId chain{};
+    for (size_t i = 0; i < chain.size(); ++i) chain[i] = uint8_t(i);
+    Transaction tx;
+    Input spend;
+    spend.flags = 1;
+    spend.prev_txid.fill(0x33);
+    spend.prev_index = 1;
+    spend.sequence = UINT32_MAX;
+    spend.witnesses.push_back(BranchWitness{Hex("4e"), {}, {}});
+    tx.inputs.push_back(spend);
+    Output coin;
+    coin.value = 2000;
+    coin.branches = {BranchLeaf(spend.witnesses[0].script)};
+    coin.paths = {{0}};
+    Output created = coin;
+    created.value = 1000;
+    tx.outputs.push_back(created);
+    ReadInput read0, read1;
+    read0.prev_txid.fill(0x55);
+    read0.prev_index = 0;
+    read1.prev_txid.fill(0x66);
+    read1.prev_index = 7;
+    tx.reads = {read0, read1};
+
+    // Framing: reads follow the inputs, 41 bytes each, counted in the
+    // header's input count.
+    std::vector<uint8_t> wire, plain_wire;
+    std::string error;
+    CHECK(EncodeTransaction(tx, tx_profile, wire, error));
+    Transaction plain = tx;
+    plain.reads.clear();
+    CHECK(EncodeTransaction(plain, tx_profile, plain_wire, error));
+    CHECK(wire.size() == plain_wire.size() + 2 * READ_INPUT_BYTES);
+    CHECK(wire[12] == 3 && wire[13] == 0);
+    Transaction decoded;
+    CHECK(DecodeTransaction(wire, tx_profile, decoded, error));
+    CHECK(decoded.reads == tx.reads && decoded.inputs.size() == 1);
+    // A read is outpoint, sequence ffffffff and flags 05.
+    {
+        std::vector<uint8_t> encoded;
+        EncodeReadInput(read1, encoded);
+        CHECK(encoded.size() == READ_INPUT_BYTES);
+        CHECK(std::search(wire.begin(), wire.end(), encoded.begin(),
+                          encoded.end()) != wire.end());
+        CHECK(encoded[36] == 0xff && encoded[39] == 0xff && encoded[40] == 5);
+        // Any other sequence is refused.
+        auto bad = wire;
+        auto at = std::search(bad.begin(), bad.end(), encoded.begin(),
+                              encoded.end());
+        at[36] = 0xfe;
+        Transaction out;
+        CHECK(!DecodeTransaction(bad, tx_profile, out, error));
+    }
+    {
+        // A spend after a read is refused: reads come last. Move the
+        // first read in front of the spend.
+        std::vector<uint8_t> a;
+        EncodeReadInput(read0, a);
+        std::vector<uint8_t> frame(wire.begin(), wire.begin() + 16);
+        frame.insert(frame.end(), a.begin(), a.end());
+        std::vector<uint8_t> rest(wire.begin() + 16, wire.end());
+        auto pos = std::search(rest.begin(), rest.end(), a.begin(), a.end());
+        CHECK(pos != rest.end());
+        rest.erase(pos, pos + a.size());
+        frame.insert(frame.end(), rest.begin(), rest.end());
+        Transaction out;
+        CHECK(!DecodeTransaction(frame, tx_profile, out, error));
+        CHECK(error == "read input order");
+    }
+    {
+        // An outpoint is named once, whether spent or read.
+        Transaction duplicate = tx;
+        duplicate.reads[0].prev_txid = spend.prev_txid;
+        duplicate.reads[0].prev_index = spend.prev_index;
+        std::vector<uint8_t> out;
+        CHECK(!EncodeTransaction(duplicate, tx_profile, out, error));
+        Hash32 a{}, b{};
+        CHECK(!ComputeTransactionIdentities(duplicate, tx_profile, chain, a, b,
+                                            error));
+        Transaction twice = tx;
+        twice.reads[1] = twice.reads[0];
+        CHECK(!EncodeTransaction(twice, tx_profile, out, error));
+    }
+    // The identities commit to the reads.
+    Hash32 txid{}, txhash{}, plain_txid{}, plain_txhash{};
+    CHECK(ComputeTransactionIdentities(tx, tx_profile, chain, txid, txhash,
+                                       error));
+    CHECK(ComputeTransactionIdentities(plain, tx_profile, chain, plain_txid,
+                                       plain_txhash, error));
+    CHECK(txid != plain_txid && txhash != plain_txhash);
+    {
+        Transaction other = tx;
+        other.reads[1].prev_index = 8;
+        Hash32 a{}, b{};
+        CHECK(ComputeTransactionIdentities(other, tx_profile, chain, a, b,
+                                           error));
+        CHECK(a != txid);
+    }
+
+    // Signatures: mode 00 commits through the TxID; modes 01 and 02 append
+    // ReadsRoot, so nobody can add or remove a read. Without reads the
+    // messages are unchanged.
+    ResolvedCoins resolved{coin};
+    for (uint8_t mode : {uint8_t(0), uint8_t(1), uint8_t(2)}) {
+        Hash with{}, without{}, changed{};
+        CHECK(SigningMessage(tx, tx_profile, chain, resolved, 0, 0, mode,
+                             std::nullopt, with, error));
+        CHECK(SigningMessage(plain, tx_profile, chain, resolved, 0, 0, mode,
+                             std::nullopt, without, error));
+        Transaction other = tx;
+        other.reads.pop_back();
+        CHECK(SigningMessage(other, tx_profile, chain, resolved, 0, 0, mode,
+                             std::nullopt, changed, error));
+        CHECK(with != without && with != changed && changed != without);
+    }
+
+    // Introspection.
+    Output token_coin;
+    token_coin.flags = 1 | 4;
+    token_coin.value = 77;
+    token_coin.token_id.fill(0xab);
+    token_coin.state_root.fill(0xcd);
+    token_coin.branches = {Hash32{}, Hash32{}};
+    token_coin.branches[0].fill(0x01);
+    token_coin.branches[1].fill(0x02);
+    token_coin.paths = {{0}, {1}};
+    Output native_coin;
+    native_coin.value = 5;
+    native_coin.branches = {Hash32{}};
+    native_coin.paths = {{0}};
+    ResolvedCoins read_coins{native_coin, token_coin};
+    VmExecutionContext ctx{tx, tx_profile, chain, resolved, 0, 0, std::nullopt};
+    ctx.reads = &read_coins;
+    auto run = [&](VmBytes script, std::vector<VmBytes> arguments = {}) {
+        auto &witness = tx.inputs[0].witnesses[0];
+        witness.script = std::move(script);
+        witness.arguments = std::move(arguments);
+        resolved[0]->branches[0] = BranchLeaf(witness.script);
+        return EvaluateVmWithContext(witness.script, witness.arguments,
+                                     PROFILE, ctx);
+    };
+    auto compare = [&](uint8_t j, uint8_t field, const VmBytes &expected) {
+        VmBytes script{0x86};
+        CHECK(expected.size() <= 75);
+        script.push_back(uint8_t(expected.size()));
+        script.insert(script.end(), expected.begin(), expected.end());
+        script.insert(script.end(), {0x92, 0x4e});
+        const auto result = run(script, {Number(j), Number(field)});
+        if (result.status != VmStatus::Success)
+            throw std::runtime_error("READCOIN " + std::to_string(j) + "/" +
+                                     std::to_string(field) + ": " +
+                                     result.error);
+    };
+    CHECK(run(Hex("850110924e")).status == VmStatus::Invalid); // count is 2
+    {
+        VmBytes script{0x85, 0x10};
+        const auto two = Number(2);
+        script.insert(script.end(), two.begin(), two.end());
+        script.insert(script.end(), {0x92, 0x4e});
+        CHECK(run(script).status == VmStatus::Success);
+    }
+    compare(0, 0, Number(0));
+    compare(0, 1, Number(5));
+    compare(0, 2, VmBytes(32));
+    compare(0, 3, VmBytes(32));
+    compare(0, 4, Number(1));
+    compare(1, 0, Number(5));
+    compare(1, 1, Number(77));
+    compare(1, 2, VmBytes(32, 0xab));
+    compare(1, 3, VmBytes(32, 0xcd));
+    compare(1, 4, Number(2));
+    compare(1, 5, VmBytes(32, 0x01));
+    compare(1, 6, VmBytes(32, 0x02));
+    compare(1, 9, Number(2));
+    compare(1, 11, VmBytes(32, 0x66));
+    compare(1, 12, Number(7));
+    {
+        VmBytes encoded;
+        CHECK(EncodeCoinOutput(native_coin, encoded, error));
+        compare(0, 10, encoded);
+    }
+    // Out of range: the read, the branch, the field.
+    CHECK(run(Hex("86794e"), {Number(2), Number(0)}).status == VmStatus::Invalid);
+    CHECK(run(Hex("86794e"), {Number(1), Number(7)}).status == VmStatus::Invalid);
+    CHECK(run(Hex("86794e"), {Number(0), Number(13)}).status ==
+          VmStatus::Invalid);
+    // The spent-input opcodes do not reach a read coin: index 1 is out of
+    // range for INPUTVALUE (d6) with one spent input.
+    CHECK(run(Hex("d6794e"), {Number(1)}).status == VmStatus::Invalid);
+    // No read coins resolved: an operational error, never a verdict.
+    ctx.reads = nullptr;
+    CHECK(run(Hex("86794e"), {Number(0), Number(0)}).status ==
+          VmStatus::OperationalError);
+    ctx.reads = &read_coins;
+
+    // A prepared transaction takes the read coins after the inputs' coins.
+    {
+        ResolvedCoins all{resolved[0], native_coin, token_coin};
+        PreparedVmTransaction prepared;
+        const auto status = prepared.PrepareChecked(
+            tx, tx_profile, chain, all, ApprovedVmCostProfile(1000000), error);
+        if (status != SigningPreparationStatus::Ready)
+            throw std::runtime_error("read prepare: " + error);
+        CHECK(prepared.ReadCoins().size() == 2);
+        CHECK(prepared.MatchesIdentityAndCoins(
+            prepared.Signing().Identities().txhash, chain, all));
+        CHECK(!prepared.MatchesIdentityAndCoins(
+            prepared.Signing().Identities().txhash, chain, resolved));
+        const auto context = prepared.Invocation(0, 0);
+        CHECK(context.reads && context.reads->size() == 2);
+        CHECK(context.resolved.size() == 1);
+    }
+    // The static charge counts each read.
+    {
+        VmCostProfile cost = ApprovedVmCostProfile(1000000);
+        VmCostUnits with = 0, without = 0;
+        CHECK(TransactionStaticInvocationCost(tx, tx_profile, PROFILE, cost,
+                                              with, error));
+        Transaction unread = tx;
+        unread.reads.clear();
+        CHECK(TransactionStaticInvocationCost(unread, tx_profile, PROFILE, cost,
+                                              without, error));
+        CHECK(with == without + 2 * cost.read_input);
+    }
+}
+
 int main() {
     FramingAndSuccess();
     Ext2Framing();
@@ -3409,6 +3639,7 @@ int main() {
     BigIntAndZeroPadding();
     MerkleProofBounds();
     ContextFieldOpcodes();
+    ReadInputs();
     StateAndActiveIndexOpcodes();
     TokenBalance();
     InputWitnessArg();

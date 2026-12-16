@@ -365,6 +365,30 @@ bool IsP2SHTemplate(const CScript &script) {
 //   coin's script hash, and the arguments are the pushes before it. The
 //   signatures and the redeem script run with the input's other scripts
 //   (CScriptCheck).
+bool CheckReadCoin(const COutPoint &read, const Coin &coin, int nReadHeight,
+                   TxValidationState &state) {
+    if (coin.IsSpent() || coin.GetHeight() >= uint32_t(std::max(0, nReadHeight))) {
+        return state.Invalid(TxValidationResult::TX_MISSING_INPUTS,
+                             "bad-txns-read-missing",
+                             strprintf("read coin %s is not in the parent's "
+                                       "coin set",
+                                       read.ToString()));
+    }
+    if (coin.IsLegacy()) {
+        return state.Invalid(TxValidationResult::TX_CONSENSUS,
+                             "bad-txns-read-legacy-coin");
+    }
+    if (coin.IsCoinBase() &&
+        nReadHeight - int(coin.GetHeight()) < COINBASE_MATURITY) {
+        return state.Invalid(
+            TxValidationResult::TX_PREMATURE_SPEND,
+            "bad-txns-premature-read-of-coinbase",
+            strprintf("tried to read coinbase at depth %d",
+                      nReadHeight - int(coin.GetHeight())));
+    }
+    return true;
+}
+
 static bool CheckSpentCoin(const CTransaction &tx, const CTxIn &in,
                            const Coin &coin, TxValidationState &state) {
     if (tx.nVersion != 7) {
