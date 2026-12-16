@@ -8,6 +8,7 @@
 #include "vm_simulation.h"
 #include "batch_randomizers.h"
 #include "crypto/sha256.h"
+#include "mldsa.h"
 #include "vendor/blake3/blake3.h"
 
 #include <crypto/sha3.h>
@@ -897,8 +898,24 @@ namespace {
     // well formed for the profile is a script error in both forms, and the
     // key check runs before the signature is looked at. A signature check
     // only answers whether the signature verifies: an operand of any size
-    // other than 64 bytes, the empty one included, does not, and costs no
+    // other than the profile's (64 bytes; 2,420 for ML-DSA-44, 3,309 for
+    // ML-DSA-65), the empty one included, does not, and costs no
     // cryptography.
+
+    // Profiles 4 and 5: ML-DSA-44 and ML-DSA-65 (FIPS 204), pure, empty
+    // context. Every key of the parameter set's size decodes (pkDecode
+    // cannot fail), so the key check is its size.
+    MlDsaParams MlDsaProfile(uint8_t algorithm) {
+        return algorithm == 4 ? MlDsaParams::MlDsa44 : MlDsaParams::MlDsa65;
+    }
+    void CheckMlDsaKey(uint8_t algorithm, std::span<const uint8_t> key) {
+        if (key.size() != MlDsaPublicKeyBytes(MlDsaProfile(algorithm)))
+            throw VmFailure("CHECKDATASIG ML-DSA key encoding");
+    }
+    size_t DataSignatureBytes(uint8_t algorithm) {
+        return algorithm >= 4 ? MlDsaSignatureBytes(MlDsaProfile(algorithm))
+                              : 64;
+    }
 
     // Profile 1: SEC1-compressed P-256 key. Whether it is a point is decided
     // by the node's own curve check; the curve's cofactor is one, so every
@@ -1711,8 +1728,9 @@ namespace {
         // CHECKDATASIG and CHECKDATASIGVERIFY after their algorithm and
         // message checks: the profile's key check (a script error), then
         // whether the signature verifies. `deferrable` (CHECKDATASIGVERIFY)
-        // lets the check go to the batch collector; the answer is then true
-        // and the batch rejects the transaction if it was not.
+        // lets a profile 1 to 3 check go to the batch collector; the answer
+        // is then true and the batch rejects the transaction if it was not.
+        // ML-DSA (profiles 4 and 5) is always checked here, inline.
         bool CheckDataSignature(uint8_t algorithm, const VmBytes &key,
                                 const VmBytes &message,
                                 const VmBytes &signature, bool deferrable) {
@@ -1731,18 +1749,22 @@ namespace {
                     curve.emplace();
                     CheckEd25519Key(*curve, key, ed_key);
                     break;
-                default:
+                case 3:
                     k1 = ParseSecp256k1Key(key);
                     break;
+                default:
+                    CheckMlDsaKey(algorithm, key);
+                    break;
             }
-            if (signature.size() != 64) return false;
+            if (signature.size() != DataSignatureBytes(algorithm)) return false;
             if (simulation && simulation->AssumeSignatures()) {
                 Hash digest;
                 std::copy(message.begin(), message.end(), digest.begin());
                 simulation->SigningRequest(true, algorithm, key, digest);
                 return true;
             }
-            if (deferrable && batch_sigs) {
+            // ML-DSA is not batched and is checked inline in both forms.
+            if (deferrable && batch_sigs && algorithm <= 3) {
                 Hash digest;
                 std::copy(message.begin(), message.end(), digest.begin());
                 if (algorithm == 0) {
@@ -1771,8 +1793,11 @@ namespace {
                 case 2:
                     return VerifyEd25519Signature(*curve, ed_key, key,
                                                   signature, message);
-                default:
+                case 3:
                     return VerifySecp256k1Signature(*k1, signature, message);
+                default:
+                    return MlDsaVerify(MlDsaProfile(algorithm), key, message,
+                                       {}, signature);
             }
         }
         // 0=continue; positive value exits that many active loops.
@@ -2413,7 +2438,7 @@ namespace {
                         const auto key = Pop();
                         const auto message = Pop();
                         const auto signature = Pop();
-                        if (algorithm < 0 || algorithm > 3)
+                        if (algorithm < 0 || algorithm > 5)
                             throw VmFailure("CHECKDATASIG algorithm");
                         step_selector = algorithm;
                         if (message.size() != 32)

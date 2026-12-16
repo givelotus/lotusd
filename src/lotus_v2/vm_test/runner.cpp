@@ -156,8 +156,12 @@ int main(int argc, char **argv) {
     try {
         const std::string mode = argv[1];
         const bool full = mode == "--charge-approved-full";
+        // --charge-approved-wide: the approved schedule with the node's
+        // element and script limits, for ML-DSA keys and signatures.
+        const bool wide = mode == "--charge-approved-wide";
         const bool approved = mode == "--charge-approved" ||
-                              mode == "--charge-approved-fields" || full;
+                              mode == "--charge-approved-fields" || full ||
+                              wide;
         const bool charged = mode == "--charge" || mode == "--charge-fields" ||
                              mode == "--charge-bigint" || approved;
         const bool fields = mode == "--charge-fields" ||
@@ -167,11 +171,11 @@ int main(int argc, char **argv) {
         if (argc < 4 + offset) return 2;
         const VmProfile profile =
             full ? VmProfile{10000, 64, 8192, 256, 256, 65536, 16, 10000000}
-                 : bigint
-                       ? VmProfile{8192, 16, 2048, 32, 16, 16384, 8, 10000000}
-                       : VmProfile{512, 8,  fields ? 1024u : 128u,
-                                   16,  8,  fields ? 2048u : 256u,
-                                   8,   100000};
+            : wide ? VmProfile{10000, 64, 8192, 1000, 1000, 65536, 64, 10000000}
+            : bigint ? VmProfile{8192, 16, 2048, 32, 16, 16384, 8, 10000000}
+                     : VmProfile{512, 8,  fields ? 1024u : 128u,
+                                 16,  8,  fields ? 2048u : 256u,
+                                 8,   100000};
         const auto script = Hex(argv[1 + offset]);
         const auto inputs = std::stoul(argv[2 + offset]);
         const auto outputs = std::stoul(argv[3 + offset]);
