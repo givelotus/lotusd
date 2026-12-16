@@ -132,7 +132,7 @@ class UTXOCacheChange(ctypes.Structure):
 
     def __repr__(self):
         return (
-            f"UTXOCacheChange(outpoint={bytes(self.txid).hex()}:{self.index},"
+            f"UTXOCacheChange(outpoint={bytes(self.txid[::-1]).hex()}:{self.index},"
             f" height={self.height}, value={self.value},"
             f" is_coinbase={self.is_coinbase})"
         )
@@ -212,7 +212,7 @@ class UTXOCacheTracepointTest(BitcoinTestFramework):
             nonlocal handle_uncache_succeeds
             event = ctypes.cast(data, ctypes.POINTER(UTXOCacheChange)).contents
             self.log.info(f"handle_utxocache_uncache(): {event}")
-            assert_equal(block_1_coinbase_txid, bytes(event.txid).hex())
+            assert_equal(block_1_coinbase_txid, bytes(event.txid[::-1]).hex())
             assert_equal(0, event.index)  # prevout index
             assert_equal(EARLY_BLOCK_HEIGHT, event.height)
             assert_equal("50000000.00 XEC", c_string_to_str(event.value))
@@ -285,7 +285,7 @@ class UTXOCacheTracepointTest(BitcoinTestFramework):
             event = ctypes.cast(data, ctypes.POINTER(UTXOCacheChange)).contents
             self.log.info(f"handle_utxocache_add(): {event}")
             add = expected_utxocache_adds.pop(0)
-            assert_equal(add["txid"], bytes(event.txid).hex())
+            assert_equal(add["txid"], bytes(event.txid[::-1]).hex())
             assert_equal(add["index"], event.index)
             assert_equal(add["height"], event.height)
             assert_equal(add["value"], c_string_to_str(event.value))
@@ -297,7 +297,7 @@ class UTXOCacheTracepointTest(BitcoinTestFramework):
             event = ctypes.cast(data, ctypes.POINTER(UTXOCacheChange)).contents
             self.log.info(f"handle_utxocache_spent(): {event}")
             spent = expected_utxocache_spents.pop(0)
-            assert_equal(spent["txid"], bytes(event.txid).hex())
+            assert_equal(spent["txid"], bytes(event.txid[::-1]).hex())
             assert_equal(spent["index"], event.index)
             assert_equal(spent["height"], event.height)
             assert_equal(spent["value"], c_string_to_str(event.value))

@@ -78,7 +78,7 @@ class ChronikWsOrdering(BitcoinTestFramework):
             return pb.WsMsg(
                 tx=pb.MsgTx(
                     msg_type=msg_type,
-                    txid=bytes.fromhex(txid),
+                    txid=bytes.fromhex(txid)[::-1],
                 )
             )
 
@@ -88,7 +88,7 @@ class ChronikWsOrdering(BitcoinTestFramework):
             return pb.WsMsg(
                 block=pb.MsgBlock(
                     msg_type=msg_type,
-                    block_hash=bytes.fromhex(block_hash),
+                    block_hash=bytes.fromhex(block_hash)[::-1],
                     block_height=block_height,
                     block_timestamp=block_timestamp,
                 )
