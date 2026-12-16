@@ -3313,7 +3313,8 @@ void DeferredDataSignaturesEveryProfile() {
               unused.Empty());
     }
 }
-// CHECKDATASIG profiles 4 (ML-DSA-44) and 5 (ML-DSA-65), FIPS 204 pure with
+// CHECKDATASIG profiles 4 (ML-DSA-44), 5 (ML-DSA-65) and 6 (ML-DSA-87),
+// FIPS 204 pure with
 // an empty context. A key of the wrong size is a script error before the
 // signature is looked at; a signature of any size other than the set's
 // does not verify; both forms are checked inline, also with a collector.
@@ -3329,9 +3330,13 @@ void MlDsaTestRandom(uint8_t *out, size_t len) {
 void MlDsaProfiles() {
     const VmProfile launch{10000, 65535, 8192, 1000, 1000, 65536, 64, 1000000};
     SetMlDsaRandomSource(MlDsaTestRandom);
-    for (const uint8_t algorithm : {uint8_t(4), uint8_t(5)}) {
-        const MlDsaParams params =
-            algorithm == 4 ? MlDsaParams::MlDsa44 : MlDsaParams::MlDsa65;
+    const auto params_of = [](uint8_t algorithm) {
+        return algorithm == 4   ? MlDsaParams::MlDsa44
+               : algorithm == 5 ? MlDsaParams::MlDsa65
+                                : MlDsaParams::MlDsa87;
+    };
+    for (const uint8_t algorithm : {uint8_t(4), uint8_t(5), uint8_t(6)}) {
+        const MlDsaParams params = params_of(algorithm);
         std::vector<uint8_t> pk, sk;
         MlDsaKeypair(params, pk, sk);
         const VmBytes message(32, 0x5c);
@@ -3369,14 +3374,16 @@ void MlDsaProfiles() {
                       VmStatus::Invalid &&
                   unused.Empty());
         }
-        // Key sizes: one short, one long, the other set's, a 32-byte key.
+        // Key sizes: one short, one long, the other sets', a 32-byte key.
         auto short_key = key;
         short_key.pop_back();
         auto long_key = key;
         long_key.push_back(0);
-        const VmBytes other_set(algorithm == 4 ? MLDSA65_PUBLIC_KEY_BYTES
-                                               : MLDSA44_PUBLIC_KEY_BYTES, 7);
-        for (const auto &bad_key : {short_key, long_key, other_set, VmBytes(32)})
+        std::vector<VmBytes> bad_keys{short_key, long_key, VmBytes(32)};
+        for (const uint8_t other : {uint8_t(4), uint8_t(5), uint8_t(6)})
+            if (other != algorithm)
+                bad_keys.emplace_back(MlDsaPublicKeyBytes(params_of(other)), 7);
+        for (const auto &bad_key : bad_keys)
             for (const auto &sig : {signature, VmBytes{}})
                 for (const char *script : {"bd", "c64e"}) {
                     const auto result = EvaluateVm(
@@ -3392,17 +3399,26 @@ void MlDsaProfiles() {
         CHECK(wide.status == VmStatus::Invalid &&
               wide.error == "CHECKDATASIG message width");
         // The signature is bound to its parameter set's selector.
-        const auto swapped = EvaluateVm(
-            Hex("bd"), {signature, message, key, Number(algorithm == 4 ? 5 : 4)},
-            launch);
-        CHECK(swapped.status == VmStatus::Invalid &&
-              swapped.error == "CHECKDATASIG ML-DSA key encoding");
+        for (const uint8_t other : {uint8_t(4), uint8_t(5), uint8_t(6)}) {
+            if (other == algorithm) continue;
+            const auto swapped = EvaluateVm(
+                Hex("bd"), {signature, message, key, Number(other)}, launch);
+            CHECK(swapped.status == VmStatus::Invalid &&
+                  swapped.error == "CHECKDATASIG ML-DSA key encoding");
+        }
     }
-    // Selectors beyond 5 are a script error, not a success.
-    const auto unknown = EvaluateVm(
-        Hex("bd"), {VmBytes{}, VmBytes(32), VmBytes(32), Number(6)}, launch);
-    CHECK(unknown.status == VmStatus::Invalid &&
-          unknown.error == "CHECKDATASIG algorithm");
+    // Selectors beyond 6 are a script error, not a success.
+    for (const char *script : {"bd", "c64e"}) {
+        const auto unknown = EvaluateVm(
+            Hex(script), {VmBytes{}, VmBytes(32), VmBytes(32), Number(7)},
+            launch);
+        CHECK(unknown.status == VmStatus::Invalid &&
+              unknown.error == "CHECKDATASIG algorithm");
+    }
+    // ML-DSA-87 sizes (FIPS 204 Table 2).
+    CHECK(MlDsaPublicKeyBytes(MlDsaParams::MlDsa87) == 2592 &&
+          MlDsaSignatureBytes(MlDsaParams::MlDsa87) == 4627 &&
+          MlDsaSecretKeyBytes(MlDsaParams::MlDsa87) == 4896);
 }
 // CHECKDATAMULTISIG (fd) and CHECKDATAMULTISIGVERIFY (fe): bitfield
 // sig_1..sig_m message key_1..key_n N(m) N(n) N(algorithm). CHECKMULTISIG's
@@ -3491,7 +3507,7 @@ void DataMultisig() {
               "CHECKDATAMULTISIG counts");
         fails(script, args(VmBytes{0x01}, {bip340}, message, {key3}, 1, 65, 0),
               "CHECKDATAMULTISIG counts");
-        fails(script, args(VmBytes{0x01}, {bip340}, message, {key3}, 1, 1, 6),
+        fails(script, args(VmBytes{0x01}, {bip340}, message, {key3}, 1, 1, 7),
               "CHECKDATAMULTISIG algorithm");
         fails(script, args(VmBytes{0x01}, {bip340}, VmBytes(31, 0x5c), {key3},
                            1, 1, 0),
@@ -3531,6 +3547,9 @@ void DataMultisig() {
     std::vector<uint8_t> pk65, sk65;
     MlDsaKeypair(MlDsaParams::MlDsa65, pk65, sk65);
     const VmBytes mldsa65 = MlDsaSign(MlDsaParams::MlDsa65, sk65, message, {});
+    std::vector<uint8_t> pk87, sk87;
+    MlDsaKeypair(MlDsaParams::MlDsa87, pk87, sk87);
+    const VmBytes mldsa87 = MlDsaSign(MlDsaParams::MlDsa87, sk87, message, {});
     const std::vector<Fixed> fixed{
         {0, bip340, message, key3},
         {1,
@@ -3546,8 +3565,9 @@ void DataMultisig() {
          Hex("025cbdf0646e5db4eaa398f365f2ea7a0e3d419b7e0330e39ce92bddedcac4f9bc")},
         {4, mldsa, message, VmBytes(pk44.begin(), pk44.end())},
         {5, mldsa65, message, VmBytes(pk65.begin(), pk65.end())},
+        {6, mldsa87, message, VmBytes(pk87.begin(), pk87.end())},
     };
-    const std::array<size_t, 6> key_bytes{32, 33, 32, 33, 1312, 1952};
+    const std::array<size_t, 7> key_bytes{32, 33, 32, 33, 1312, 1952, 2592};
     for (const auto &f : fixed) {
         CHECK(f.key.size() == key_bytes[f.algorithm]);
         const VmBytes junk(key_bytes[f.algorithm], 0x07);
@@ -3567,7 +3587,7 @@ void DataMultisig() {
         CHECK(run("fd9c", wrong).status == VmStatus::Success);
         fails("fe4e", wrong, "CHECKDATAMULTISIGVERIFY false");
         // The signature of another profile's size is false.
-        const VmBytes resized(f.algorithm == 4 ? 3309 : 2420, 1);
+        const VmBytes resized(f.algorithm == 4 ? 4627 : 2420, 1);
         CHECK(run("fd9c", args(VmBytes{0x02}, {resized}, f.message,
                                {junk, f.key, junk}, 1, 3, f.algorithm))
                   .status == VmStatus::Success);
@@ -3596,9 +3616,11 @@ void DataMultisig() {
     // pushed just before; 64 signatures when m is not; the dearest profile
     // when the algorithm is not.
     const VmCostProfile approved = ApprovedVmCostProfile(10'000'000);
-    const std::array<VmCostUnits, 6> plain{210, 720, 49'400, 210, 650, 1'150};
-    const std::array<VmCostUnits, 6> verify{210, 720, 41'000, 210, 650, 1'150};
-    for (uint8_t alg = 0; alg <= 5; ++alg)
+    const std::array<VmCostUnits, 7> plain{210, 720, 49'400, 210,
+                                           650, 1'150, 2'000};
+    const std::array<VmCostUnits, 7> verify{210, 720, 41'000, 210,
+                                            650, 1'150, 2'000};
+    for (uint8_t alg = 0; alg <= 6; ++alg)
         for (const uint8_t op : {uint8_t(0xfd), uint8_t(0xfe)}) {
             // <bitfield> args: sig_1 sig_2 message key key; script pushes
             // 2 2 <alg> op, then DROP ONE (a plain result) or nothing.

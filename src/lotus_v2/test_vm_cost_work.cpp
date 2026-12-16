@@ -665,16 +665,19 @@ int main(int argc, char **argv) {
     }
 
     if (want("batch") || want("mldsa")) {
-        // ML-DSA (profiles 4 and 5) is checked inline in both forms, so its
+        // ML-DSA (profiles 4 to 6) is checked inline in both forms, so its
         // VERIFY form is the plain one: timed as a one-signature script and
         // as a loop of eight, on valid signatures (the accepting path does
         // every step of verification).
         SetMlDsaRandomSource(MlDsaTimingRandom);
         const VmBytes message = Filled(32, 0x33);
-        for (const uint8_t algorithm : {uint8_t(4), uint8_t(5)}) {
-            const MlDsaParams params = algorithm == 4 ? MlDsaParams::MlDsa44
-                                                      : MlDsaParams::MlDsa65;
-            const char *name = algorithm == 4 ? "ML-DSA-44" : "ML-DSA-65";
+        for (const uint8_t algorithm : {uint8_t(4), uint8_t(5), uint8_t(6)}) {
+            const MlDsaParams params = algorithm == 4   ? MlDsaParams::MlDsa44
+                                       : algorithm == 5 ? MlDsaParams::MlDsa65
+                                                        : MlDsaParams::MlDsa87;
+            const char *name = algorithm == 4   ? "ML-DSA-44"
+                               : algorithm == 5 ? "ML-DSA-65"
+                                                : "ML-DSA-87";
             std::vector<uint8_t> pk, sk;
             MlDsaKeypair(params, pk, sk);
             const VmBytes key(pk.begin(), pk.end());
@@ -692,9 +695,10 @@ int main(int argc, char **argv) {
                     DataSigLoop(2, 4, signature, message, key, algorithm, op);
                 PriceRow(std::string(name) + form + ", eight per script",
                          PlainSeconds(loop, 8, 256, charged), charged, hash);
-                // A wrong signature of the right size does as much work.
+                // A wrong signature of the right size does as much work: a
+                // byte of z flipped, past the 32-, 48- or 64-byte challenge.
                 VmBytes wrong = signature;
-                wrong[algorithm == 4 ? 40 : 56] ^= 1;
+                wrong[algorithm == 4 ? 40 : algorithm == 5 ? 56 : 72] ^= 1;
                 if (op == 0xbd) {
                     hash = TimeHash();
                     const Script bad = DataSigLoop(1, 1, wrong, message, key,
@@ -710,7 +714,7 @@ int main(int argc, char **argv) {
         // CHECKDATAMULTISIG (fd) and CHECKDATAMULTISIGVERIFY (fe) over every
         // profile, at m = n = 1 and 16, and ML-DSA also at the largest m = n
         // whose keys and signatures fit the stack (17 of ML-DSA-44, 12 of
-        // ML-DSA-65). The operands are arguments, every signature valid (the
+        // ML-DSA-65, 9 of ML-DSA-87). The operands are arguments, every signature valid (the
         // accepting path does every step). Each row times the script
         // `<m> <n> <alg> op [DROP] ONE` over its arguments, as a node runs
         // it; the VERIFY form of profiles 0 to 3 is run into a collector of
@@ -733,7 +737,8 @@ int main(int argc, char **argv) {
             {2, "Ed25519", {}, {}, 49'400, 41'000},
             {3, "secp256k1 ECDSA", {}, {}, 210, 210},
             {4, "ML-DSA-44", {}, {}, 650, 650},
-            {5, "ML-DSA-65", {}, {}, 1'150, 1'150}};
+            {5, "ML-DSA-65", {}, {}, 1'150, 1'150},
+            {6, "ML-DSA-87", {}, {}, 2'000, 2'000}};
         profiles[0].ok = Secp256k1Sign(message, true, profiles[0].key,
                                        profiles[0].signature);
         profiles[1].ok =
@@ -742,9 +747,10 @@ int main(int argc, char **argv) {
             Ed25519Sign(message, profiles[2].key, profiles[2].signature);
         profiles[3].ok = Secp256k1Sign(message, false, profiles[3].key,
                                        profiles[3].signature);
-        for (const int a : {4, 5}) {
-            const MlDsaParams params =
-                a == 4 ? MlDsaParams::MlDsa44 : MlDsaParams::MlDsa65;
+        for (const int a : {4, 5, 6}) {
+            const MlDsaParams params = a == 4   ? MlDsaParams::MlDsa44
+                                       : a == 5 ? MlDsaParams::MlDsa65
+                                                : MlDsaParams::MlDsa87;
             std::vector<uint8_t> pk, sk;
             MlDsaKeypair(params, pk, sk);
             profiles[a].key.assign(pk.begin(), pk.end());
@@ -758,11 +764,13 @@ int main(int argc, char **argv) {
                 ++g_failures;
                 continue;
             }
-            // 16 ML-DSA-65 keys and signatures do not fit the stack.
+            // 16 ML-DSA-65 or ML-DSA-87 keys and signatures do not fit the
+            // stack.
             std::vector<size_t> sizes{1};
-            if (p.algorithm != 5) sizes.push_back(16);
+            if (p.algorithm < 5) sizes.push_back(16);
             if (p.algorithm == 4) sizes.push_back(17);
             if (p.algorithm == 5) sizes.push_back(12);
+            if (p.algorithm == 6) sizes.push_back(9);
             for (const size_t m : sizes)
                 for (const uint8_t op : {uint8_t(0xfd), uint8_t(0xfe)}) {
                     const bool deferred = op == 0xfe && p.algorithm <= 3;
