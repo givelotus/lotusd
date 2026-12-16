@@ -192,20 +192,30 @@ BOOST_AUTO_TEST_CASE(block_connection_time) {
     const size_t reps = EnvSize("LOTUS_READ_INPUTS_BENCH_REPS", 5);
     BenchSetup setup(ParArg());
     // Per block at most 2 spent coins and 4 read coins a transaction.
-    setup.MakeCoins((LOTUS_READ_INPUTS_BENCH_HAVE_READS ? 18 : 6) * n_txs *
-                        reps +
-                    16);
+    // The same coin set with and without reads, so both builds connect
+    // blocks against equal databases.
+    setup.MakeCoins(30 * n_txs * reps + 16);
+    // LOTUS_READ_INPUTS_BENCH_COLD=1: write the coins out and empty the
+    // coins cache, so that every spent or read coin is fetched from the
+    // coins database.
+    if (EnvSize("LOTUS_READ_INPUTS_BENCH_COLD", 0)) {
+        LOCK(cs_main);
+        setup.m_node.chainman->ActiveChainstate().ForceFlushStateToDisk();
+    }
     struct Kind {
         const char *name;
         size_t spends, outputs, reads;
         bool hot;
     };
+    // two-inputs is also the spend-and-recreate form of a read: the shared
+    // coin is spent and paid back to a second output.
     std::vector<Kind> kinds{{"plain", 1, 1, 0, false},
                             {"two-inputs", 2, 2, 0, false}};
 #if LOTUS_READ_INPUTS_BENCH_HAVE_READS
     kinds.push_back({"hot-read", 1, 1, 1, true});
     kinds.push_back({"reads-1", 1, 1, 1, false});
     kinds.push_back({"reads-4", 1, 1, 4, false});
+    kinds.push_back({"reads-16", 1, 1, 16, false});
 #endif
     const auto hot = setup.Take();
     const COutPoint hot_outpoint(hot.first->GetId(), hot.second);
@@ -239,9 +249,10 @@ BOOST_AUTO_TEST_CASE(block_connection_time) {
         auto t = times[k];
         std::sort(t.begin(), t.end());
         const double median = t[t.size() / 2];
-        std::printf("read-inputs-bench par=%zu txs=%zu kind=%s median_ms=%.2f "
-                    "min_ms=%.2f max_ms=%.2f us_per_tx=%.2f\n",
-                    EnvSize("LOTUS_READ_INPUTS_BENCH_PAR", 0), n_txs,
+        std::printf("read-inputs-bench par=%zu cold=%zu txs=%zu kind=%s "
+                    "median_ms=%.2f min_ms=%.2f max_ms=%.2f us_per_tx=%.2f\n",
+                    EnvSize("LOTUS_READ_INPUTS_BENCH_PAR", 0),
+                    EnvSize("LOTUS_READ_INPUTS_BENCH_COLD", 0), n_txs,
                     kinds[k].name, median, t.front(), t.back(),
                     1000.0 * median / double(n_txs));
     }

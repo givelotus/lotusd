@@ -88,6 +88,17 @@ SimulationResult EvaluateVmSimulated(const SimTransaction &draft,
                                      const SimOptions &options) {
     SimulationResult result;
     result.tx = draft.tx;
+    // ResolveCoins appends read coins after the ordinary input slots.
+    // Only ordinary inputs participate in signing and mint accounting.
+    ResolvedCoins inputs, reads;
+    const size_t count = draft.tx.inputs.size();
+    if (!draft.tx.reads.empty() &&
+        draft.resolved.size() == count + draft.tx.reads.size()) {
+        const auto split = draft.resolved.begin() + count;
+        inputs.assign(draft.resolved.begin(), split);
+        reads.assign(split, draft.resolved.end());
+    }
+    const auto &resolved = reads.empty() ? draft.resolved : inputs;
     Simulation hooks(result, options);
     auto &per_input = result.input_effects;
     per_input.assign(result.tx.inputs.size(), DeferredRecords{});
@@ -101,7 +112,7 @@ SimulationResult EvaluateVmSimulated(const SimTransaction &draft,
             invocation.witness = uint16_t(j);
             std::optional<PositiveDelta> delta;
             if (result.tx.inputs[i].flags == 3) {
-                delta = MintDelta(result.tx, draft.resolved,
+                delta = MintDelta(result.tx, resolved,
                                   result.tx.inputs[i].prev_txid);
                 if (!delta) {
                     delta = PositiveDelta{};
@@ -116,10 +127,11 @@ SimulationResult EvaluateVmSimulated(const SimTransaction &draft,
             const size_t requests_before = result.signing_requests.size();
             hooks.Begin(invocation.input, invocation.witness);
             VmExecutionContext context{result.tx,       draft.tx_profile,
-                                       draft.chain_id,  draft.resolved,
+                                       draft.chain_id,  resolved,
                                        i,               j,
                                        delta};
             DeferredRecords records;
+            context.reads = reads.empty() ? nullptr : &reads;
             context.effects = &records;
             const auto vm = detail::EvaluateVmSimulationInvocation(
                 witness.script, witness.arguments, draft.vm, context, hooks);
