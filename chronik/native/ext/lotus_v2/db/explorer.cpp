@@ -167,6 +167,11 @@ void ValidateInputMeta(const InputMeta &input, uint64_t wire_size) {
                     input.prev_txid != Bytes32{} &&
                     !input.has_coinbase_data && !input.resolved_creation;
             break;
+        case INPUT_READ:
+            valid = input.path_index == 0 && input.sequence == UINT32_MAX &&
+                    input.witness_count == 0 && !input.has_coinbase_data &&
+                    !input.resolved_creation;
+            break;
         default:
             break;
     }
