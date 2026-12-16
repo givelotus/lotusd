@@ -509,6 +509,7 @@ private:
     static uint256 GetInitialShareTarget(const Consensus::Params &params);
     static uint64_t ShareWeight(const uint256 &share_target,
                                 const uint256 &pow_limit);
+    friend struct PoolDifficultyTest;
     void UpdateVarDiffLocked(PoolWorker &worker, int64_t now_ms,
                              const Consensus::Params &params);
     double EstimateWorkerHashrateLocked(const PoolWorker &worker) const;
