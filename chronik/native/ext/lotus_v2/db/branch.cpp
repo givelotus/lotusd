@@ -224,7 +224,8 @@ NodeTx LoadChecked(const TxSource &source, const TxLocation &location,
                    uint64_t wire_checksum) {
     NodeTx tx;
     try {
-        tx = source.LoadTx(pos, location.txid, location.tx_index == 0);
+        tx = source.LoadTx(pos, location.txid,
+                           location.height == 0 || location.tx_index == 0);
     } catch (const V2Error &) {
         throw;
     } catch (const std::exception &e) {
@@ -1059,7 +1060,8 @@ ReadSnapshot::OutputCounted(const OutPoint &op, AssetReadBudget &budget) const {
 
 std::optional<OutputRecord> ReadSnapshot::Utxo(const OutPoint &op) const {
     auto record = GetOutput(op);
-    if (record && (record->spend || record->output.IsBurn())) {
+    if (record && (record->spend || record->output.IsBurn() ||
+                   record->creation.height == 0)) {
         return std::nullopt;
     }
     return record;
