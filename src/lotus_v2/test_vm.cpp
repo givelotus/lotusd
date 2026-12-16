@@ -96,15 +96,15 @@ void Ext2Framing() {
     CHECK(VmExt2(0x12) == 0xff12 && IsVmExt2(VmExt2(0)) && !IsVmExt2(0xff));
 }
 // The P03 registry (docs/lotus/tools/opcodes.json) leaves exactly these
-// 22 single-byte OP_SUCCESS_N; check_opcode_coverage.py checks the registry
+// 20 single-byte OP_SUCCESS_N; check_opcode_coverage.py checks the registry
 // itself against vm_test/opcode_coverage.json. 0x6d is COND_BREAK, not one
 // of them.
 const std::vector<uint8_t> REGISTRY_SUCCESS_BYTES{
     0x5e, 0x5f, 0x67, 0x68, 0x6e, 0x6f, 0x82, 0x83, 0x84, 0x85,
-    0x86, 0x87, 0xb5, 0xb6, 0xf7,
-    0xf8, 0xf9, 0xfa, 0xfb, 0xfc, 0xfd, 0xfe};
+    0x86, 0x87, 0xb5, 0xb6,
+    0xf9, 0xfa, 0xfb, 0xfc, 0xfd, 0xfe};
 void RegistryAllocation() {
-    CHECK(REGISTRY_SUCCESS_BYTES.size() == 22);
+    CHECK(REGISTRY_SUCCESS_BYTES.size() == 20);
     // Relay policy: the scan reports a reserved byte wherever an instruction
     // starts, skipped arms included, and never inside a push payload.
     for (uint8_t b : REGISTRY_SUCCESS_BYTES)
@@ -278,6 +278,152 @@ void ByteOpcodes() {
     VmBytes minimum(16, 0);
     minimum.back() = 0x80;
     check(0x94, {Hex("8101"), minimum}, {Hex("0000")});
+}
+void BlsOpcodes() {
+    const VmProfile full{10000, 65535, 8192, 1000, 1000, 65536, 64, 1000000};
+    const VmCostProfile approved = ApprovedVmCostProfile(1'000'000);
+    auto push = [](VmBytes &s, const VmBytes &data) {
+        if (data.size() <= 75) {
+            s.push_back(uint8_t(data.size()));
+        } else {
+            s.push_back(0x4c);
+            s.push_back(uint8_t(data.size()));
+        }
+        s.insert(s.end(), data.begin(), data.end());
+    };
+    auto scalar = [](uint8_t v) {
+        VmBytes s(32, 0);
+        s[0] = v;
+        return s;
+    };
+    const VmBytes g1 = Hex("97f1d3a73197d7942695638c4fa9ac0fc3688c4f9774b905a14e3a3f171bac586c55e83ff97a1aeffb3af00adb22c6bb");
+    const VmBytes g2 = Hex("93e02b6052719f607dacd3a088274f65596bd0d09920b61ab5da61bbdc7f5049334cf11213945d57e5ac7d055d042b7e024aa2b2f08f0a91260805272dc51051c6e47ad4fa403b02b4510b647ae3d1770bac0326a805bbefd48056c8c121bdb8");
+    VmBytes inf1(48, 0), inf2(96, 0);
+    inf1[0] = inf2[0] = 0xc0;
+    VmBytes g1_neg = g1;
+    g1_neg[0] ^= 0x20;
+    // MSM: 2*G + 3*G == 5*G, and G + (-G) is the point at infinity.
+    {
+        VmBytes s;
+        push(s, g1);
+        push(s, scalar(2));
+        push(s, g1);
+        push(s, scalar(3));
+        s.push_back(0x4f); // 2
+        s.push_back(0xf7);
+        push(s, g1);
+        push(s, scalar(5));
+        s.push_back(0x4e); // 1
+        s.push_back(0xf7);
+        s.push_back(0x91); // EQUAL
+        const auto r = EvaluateVmCharged(s, {}, full, approved);
+        CHECK(r.invocation.status == VmStatus::Success);
+        CHECK(r.invocation.final_stack == std::vector<VmBytes>{Number(1)});
+    }
+    {
+        VmBytes s;
+        push(s, g1);
+        push(s, scalar(1));
+        push(s, g1_neg);
+        push(s, scalar(1));
+        s.push_back(0x4f);
+        s.push_back(0xf7);
+        push(s, inf1);
+        s.push_back(0x91);
+        CHECK(EvaluateVm(s, {}, full).final_stack == std::vector<VmBytes>{Number(1)});
+    }
+    // XOR with one byte 0x20 negates a point: the shorter operand is padded
+    // at its end, so only the first byte (the sign flag) changes.
+    {
+        VmBytes s;
+        push(s, g1);
+        push(s, Hex("20"));
+        s.push_back(0x90); // XOR
+        push(s, g1_neg);
+        s.push_back(0x91);
+        CHECK(EvaluateVm(s, {}, full).final_stack == std::vector<VmBytes>{Number(1)});
+    }
+    // Malformed operands are script errors: a count out of range, a point
+    // outside the subgroup, a scalar not below r, a 31-byte scalar, a G2
+    // point in a G1 slot, too few items.
+    auto invalid = [&](const std::vector<VmBytes> &args, uint8_t op) {
+        VmBytes s{op, 0x79, 0x4e};
+        const auto r = EvaluateVm(s, args, full);
+        CHECK(r.status == VmStatus::Invalid);
+    };
+    VmBytes r_le = Hex("01000000fffffffffe5bfeff02a4bd5305d8a10908d83933487d9d2953a7ed73");
+    const VmBytes not_in_g1 = Hex("800000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000004");
+    invalid({g1, scalar(1), Number(0)}, 0xf7);
+    invalid({g1, scalar(1), Number(65)}, 0xf7);
+    invalid({not_in_g1, scalar(1), Number(1)}, 0xf7);
+    invalid({not_in_g1, g2, Number(1)}, 0xf8);
+    invalid({g1, r_le, Number(1)}, 0xf7);
+    invalid({g1, VmBytes(31, 0), Number(1)}, 0xf7);
+    invalid({g2, scalar(1), Number(1)}, 0xf7);
+    invalid({scalar(1), Number(1)}, 0xf7);
+    invalid({g1, g2, Number(17)}, 0xf8);
+    invalid({g2, g1, Number(1)}, 0xf8);
+    invalid({g1, g2, g1, Number(2)}, 0xf8);
+    // Pairing: e(G, G2) != 1; e(G, G2) e(-G, G2) == 1; infinity anywhere
+    // contributes 1.
+    auto pairing = [&](const std::vector<VmBytes> &args, uint8_t k,
+                       bool expected) {
+        VmBytes s;
+        s.push_back(uint8_t(0x4d + k));
+        s.push_back(0xf8);
+        if (!expected) s.push_back(0x9c); // NOT
+        const auto r = EvaluateVm(s, args, full);
+        if (r.status != VmStatus::Success)
+            throw std::runtime_error("pairing: " + r.error);
+        return true;
+    };
+    CHECK(pairing({g1, g2}, 1, false));
+    CHECK(pairing({g1, g2, g1_neg, g2}, 2, true));
+    CHECK(pairing({inf1, g2}, 1, true));
+    CHECK(pairing({g1, inf2}, 1, true));
+    CHECK(pairing({g1, g2, inf1, inf2, g1_neg, g2}, 3, true));
+    // A Groth16 proof (tools/lotus-compiler/examples/gallery/bls12-381 in
+    // the lotus repository) checked in one invocation:
+    // e(-A, B) e(alpha, beta) e(IC0 + y IC1, gamma) e(C, delta) == 1.
+    auto groth16 = [&](const VmBytes &y, bool literal_counts,
+                       bool expect_false = false) {
+        VmBytes s;
+        push(s, Hex("82f35132b4a41da11e4975ea643063003cb07c689fb04292cba3583bbd227d74219b96feabd8eb31055e8093d7865232"));
+        push(s, Hex("b72c32b39e20ccc72aa5c8f3ce44abfead99aa82a827ef88fa97bc3cdf438c4b02f1f484c30da93140d8fe8ffa58458c0ae8cf808100aa4079a8d4693f0054bd848b70376c37915490521ff6350a2d25d5c3272eb7daceff6c06c7212f2d235e"));
+        push(s, Hex("8d2c64bb76321675338a965400c7c83fdc685d388262ad96cec29712516a2face9a12aed4e27f0e5c94888d0b7c41949"));
+        push(s, Hex("8507cdcb54a73a298637a4e446ba57961bab687b57710b472ee8f63be749033b8a9f9eaea241c5bbaf31f998a95a978e0a64d90a38b17ad9197a6eee8bcc0bfc316a8dbd7f462b057aa738093c219d503be3361656e1156ddfa1302366130610"));
+        push(s, Hex("b92e986d28397f3102fa98caba38203fcb1d75e9ddbe0b600580df8f16f044ef90ec32d4be05342bd6df6e1285e0ee01"));
+        push(s, scalar(1));
+        push(s, Hex("a0fc2659574ce6b1f03121f20d96583d5354096457b40f46a7a22c6bb23c76f50a5aa402cc749d6cb3e0f92501659147"));
+        push(s, y);
+        s.push_back(0x4f);
+        if (!literal_counts) s.push_back(0x60); // NOP: the count is not a literal
+        s.push_back(0xf7);
+        push(s, Hex("8574ae566b31788568c5a752428186bb4bdd1b308822f610b1b667c675f808e6e6fde9604cc659f2d028015a7f6648de131919803ca810f8012bf29ee63a632065f79a2a1cc1c1e322d869d9696f06cfd275d6d59ce2641f8b9ef6143e23b935"));
+        push(s, Hex("b8a86a5f9b322f8848f217faebce7539f2e0aca3e86ae7fbf92a0ef77c150e38e5afe11c9a7348dd05f9e14397f4ca69"));
+        push(s, Hex("a809cba9a7b17ee813702c124ab1848483028662a88e9cda17010a3ba899a07fcd755cad48c55e1eb1f0322b14776b660d4270bbe5e631ee12996711951263b113fd348719b8e9b102a08779c2c5a0967f8642ef81dcf7097a6fbc4e3eaeeb54"));
+        s.push_back(0x51); // 4
+        if (!literal_counts) s.push_back(0x60);
+        s.push_back(0xf8);
+        if (expect_false) s.push_back(0x9c);
+        return EvaluateVmCharged(s, {}, full, approved);
+    };
+    const VmBytes y = Hex("2300000000000000000000000000000000000000000000000000000000000000");
+    const auto ok = groth16(y, true);
+    CHECK(ok.invocation.status == VmStatus::Success);
+    CHECK(ok.invocation.final_stack == std::vector<VmBytes>{Number(1)});
+    VmBytes wrong_y = y;
+    wrong_y[0] ^= 1;
+    const auto bad = groth16(wrong_y, true, true); // pushes false; NOT
+    CHECK(bad.invocation.status == VmStatus::Success);
+    // The charge: the count literals fix the BLS prices; without them each
+    // opcode pays for its most terms or pairs.
+    const auto unpriced = groth16(y, false);
+    CHECK(unpriced.invocation.status == VmStatus::Success);
+    CHECK(unpriced.accounting_cost >= ok.accounting_cost +
+                                          (64 - 2) * 1'300 + (16 - 4) * 2'500);
+    CHECK(ok.accounting_cost < 20'000);
+    CHECK(ok.invocation.executed_cost <= ok.accounting_cost);
 }
 void SliceSpliceAndSmtRoot() {
     auto check_eq = [&](uint8_t op, const std::vector<VmBytes> &args,
@@ -3494,6 +3640,7 @@ int main() {
     ByteOpcodes();
     SliceSpliceAndSmtRoot();
     PopcountAndKeccak();
+    BlsOpcodes();
     NumericOpcodes();
     BigIntAndZeroPadding();
     MerkleProofBounds();

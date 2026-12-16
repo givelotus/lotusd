@@ -221,6 +221,10 @@ def approved_opcode_costs():
             0xC0: (3, 0, 0, 0),
             0xC1: (3, 0, 0, 0),
             0xC7: (515, 0, 0, 0),  # SMT_ROOT (3 + 2 * 256)
+            # The BLS opcodes are priced by their counts; the entries hold
+            # the charge per term or pair.
+            0xF7: (1300, 0, 0, 0),  # BLS_G1_MSM
+            0xF8: (2500, 0, 0, 0),  # BLS_PAIRING_CHECK
         }
     )
     return costs

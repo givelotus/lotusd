@@ -34,6 +34,7 @@
 #include <openssl/ecdsa.h>
 #include <openssl/evp.h>
 
+#include <blst.h>
 #include <secp256k1.h>
 #include <secp256k1_extrakeys.h>
 
@@ -562,6 +563,57 @@ Script SpendLoop(size_t outer, size_t inner, const VmBytes &key, uint8_t op,
     s.Op(0x79).Op(0x6a).Op(0x79).Op(0x6a).Op(0x79).Op(0x4e);
     return s;
 }
+// BLS12-381 test points: multiples of the generators by fixed odd scalars
+// close to r, all distinct, compressed.
+std::vector<uint8_t> BlsScalar(uint64_t seed) {
+    // r - 1 - 2 * seed, little-endian: 255-bit scalars with dense bits.
+    std::vector<uint8_t> s = ParseHex(
+        "00000000fffffffffe5bfeff02a4bd5305d8a10908d83933487d9d2953a7ed73");
+    uint64_t borrow = 2 * seed;
+    for (size_t i = 0; i < s.size() && borrow; ++i) {
+        const uint64_t v = s[i];
+        s[i] = uint8_t(v - (borrow & 0xff));
+        borrow = (borrow >> 8) + (v < (borrow & 0xff) ? 1 : 0);
+    }
+    return s;
+}
+VmBytes BlsG1(uint64_t seed) {
+    const auto k = BlsScalar(seed + 1000);
+    blst_p1 p;
+    blst_p1_mult(&p, blst_p1_generator(), k.data(), 255);
+    VmBytes out(48);
+    blst_p1_compress(out.data(), &p);
+    return out;
+}
+VmBytes BlsG2(uint64_t seed) {
+    const auto k = BlsScalar(seed + 2000);
+    blst_p2 p;
+    blst_p2_mult(&p, blst_p2_generator(), k.data(), 255);
+    VmBytes out(96);
+    blst_p2_compress(out.data(), &p);
+    return out;
+}
+// Seconds per BLS instruction and its charge, over `runs` runs of a script
+// that executes it `per_script` times.
+double BlsSeconds(const Script &script, size_t per_script, size_t runs,
+                  double &charged) {
+    const VmCostProfile cost = ApprovedVmCostProfile(NODE_INVOCATION_CAP);
+    double best = 1e9;
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        const auto start = Clock::now();
+        VmChargedResult result;
+        for (size_t r = 0; r < runs; ++r) {
+            result = EvaluateVmCharged(script.bytes, {}, NODE_PROFILE, cost);
+            if (result.invocation.status != VmStatus::Success) {
+                std::printf("NOT RUN: %s\n", result.invocation.error.c_str());
+                return -1;
+            }
+        }
+        best = std::min(best, Seconds(start, Clock::now()));
+        charged = double(result.accounting_cost) / double(per_script);
+    }
+    return best / double(runs * per_script);
+}
 void PriceRow(const std::string &name, double seconds, double charged,
               double hash) {
     if (seconds < 0) {
@@ -1061,6 +1113,79 @@ int main(int argc, char **argv) {
                                         charged),
                          charged, hash);
             }
+        }
+    }
+
+    if (want("bls")) {
+        // BLS_G1_MSM and BLS_PAIRING_CHECK with k terms or pairs: distinct
+        // points, every one decoded and subgroup-checked, 255-bit scalars
+        // with dense bits. The price fits base + per-term * k over these
+        // rows; a single scalar multiplication (k = 1) is the dearest per
+        // term, since the bucket method shares work between terms.
+        for (const size_t k : {1, 2, 3, 4, 8, 16, 32, 64}) {
+            Script one;
+            for (size_t j = 0; j < k; ++j)
+                one.Push(BlsG1(j)).Push(BlsScalar(j));
+            one.Num(__int128_t(k)).Op(0xf7).Op(0x79);
+            const size_t per = std::max<size_t>(1, 9000 / one.bytes.size());
+            Script s;
+            for (size_t j = 0; j < std::min<size_t>(per, 8); ++j) s.Append(one);
+            s.Op(0x4e);
+            double charged = 0;
+            const double hash = TimeHash();
+            PriceRow("BLS_G1_MSM, " + std::to_string(k) + " terms",
+                     BlsSeconds(s, std::min<size_t>(per, 8), k > 16 ? 8 : 32,
+                                charged),
+                     charged, hash);
+        }
+        // Inputs that make the bucket method do its slow cases: one point
+        // repeated (bucket doublings), a point and its negation (bucket
+        // cancellations), one scalar repeated (every term in the same
+        // buckets).
+        const VmBytes p0 = BlsG1(0);
+        VmBytes p0neg = p0;
+        p0neg[0] ^= 0x20;
+        for (const size_t k : {2, 4, 16, 64}) {
+            for (int shape = 0; shape < 4; ++shape) {
+                Script one;
+                for (size_t j = 0; j < k; ++j) {
+                    const VmBytes &point =
+                        shape == 0 ? p0
+                        : shape == 1 ? (j % 2 ? p0neg : p0)
+                                     : BlsG1(j);
+                    one.Push(point).Push(BlsScalar(shape >= 2 ? 0 : j));
+                }
+                if (shape == 3) { // equal points and equal scalars
+                    one = Script();
+                    for (size_t j = 0; j < k; ++j)
+                        one.Push(p0).Push(BlsScalar(0));
+                }
+                one.Num(__int128_t(k)).Op(0xf7).Op(0x79).Op(0x4e);
+                double charged = 0;
+                const double hash = TimeHash();
+                static const char *names[] = {"one repeated point",
+                                              "a point and its negation",
+                                              "one repeated scalar",
+                                              "one repeated term"};
+                PriceRow("BLS_G1_MSM, " + std::to_string(k) + " terms, " +
+                             names[shape],
+                         BlsSeconds(one, 1, k > 16 ? 8 : 32, charged),
+                         charged, hash);
+            }
+        }
+        for (const size_t k : {1, 2, 3, 4, 8, 16}) {
+            Script one;
+            for (size_t j = 0; j < k; ++j) one.Push(BlsG1(j)).Push(BlsG2(j));
+            one.Num(__int128_t(k)).Op(0xf8).Op(0x79);
+            const size_t per = std::max<size_t>(1, 9000 / one.bytes.size());
+            Script s;
+            for (size_t j = 0; j < std::min<size_t>(per, 4); ++j) s.Append(one);
+            s.Op(0x4e);
+            double charged = 0;
+            const double hash = TimeHash();
+            PriceRow("BLS_PAIRING_CHECK, " + std::to_string(k) + " pairs",
+                     BlsSeconds(s, std::min<size_t>(per, 4), 8, charged),
+                     charged, hash);
         }
     }
 
