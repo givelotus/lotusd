@@ -116,6 +116,15 @@ constexpr VmCostUnits APPROVED_BLS_MSM_BASE = 300;
 constexpr VmCostUnits APPROVED_BLS_MSM_TERM = 1'300;
 constexpr VmCostUnits APPROVED_BLS_PAIRING_BASE = 3'500;
 constexpr VmCostUnits APPROVED_BLS_PAIRING_PAIR = 2'500;
+// ML-DSA (profiles 4 and 5) is not batched: both forms check inline and
+// cost the same. test_vm_cost_work mldsa, valid and failing signatures of
+// the right size, one and eight per script, three runs (load average
+// 14 to 20, the ratio taken against the hash timed beside each row):
+// ML-DSA-44 475 to 630, ML-DSA-65 694 to 1,127.
+constexpr VmCostUnits APPROVED_SIG_MLDSA44 = 650;
+constexpr VmCostUnits APPROVED_SIG_MLDSA44_VERIFY = APPROVED_SIG_MLDSA44;
+constexpr VmCostUnits APPROVED_SIG_MLDSA65 = 1'150;
+constexpr VmCostUnits APPROVED_SIG_MLDSA65_VERIFY = APPROVED_SIG_MLDSA65;
 constexpr VmCostUnits APPROVED_MERKLE_BASE = 3;
 constexpr std::array<VmCostUnits, 4> APPROVED_MERKLE_STEP{2, 2, 2, 4};
 constexpr VmCostUnits APPROVED_WOTS_PK_BASE = 4;
@@ -123,14 +132,15 @@ constexpr size_t WOTS_PK_FALLBACK_STEPS = 34 * 255 + 18;
 // CHECKDATASIG (verify = false) or CHECKDATASIGVERIFY (verify = true).
 VmCostUnits ApprovedCheckDataSigCost(const std::optional<Int> &selector,
                                      bool verify) {
-    constexpr std::array<VmCostUnits, 4> plain{
+    constexpr std::array<VmCostUnits, 6> plain{
         APPROVED_SIG_BIP340, APPROVED_SIG_P256, APPROVED_SIG_ED25519,
-        APPROVED_SIG_ECDSA_K1};
-    constexpr std::array<VmCostUnits, 4> verifying{
+        APPROVED_SIG_ECDSA_K1, APPROVED_SIG_MLDSA44, APPROVED_SIG_MLDSA65};
+    constexpr std::array<VmCostUnits, 6> verifying{
         APPROVED_SIG_BIP340_VERIFY, APPROVED_SIG_P256_VERIFY,
-        APPROVED_SIG_ED25519_VERIFY, APPROVED_SIG_ECDSA_K1_VERIFY};
+        APPROVED_SIG_ED25519_VERIFY, APPROVED_SIG_ECDSA_K1_VERIFY,
+        APPROVED_SIG_MLDSA44_VERIFY, APPROVED_SIG_MLDSA65_VERIFY};
     const auto &table = verify ? verifying : plain;
-    if (selector && *selector >= 0 && *selector <= 3)
+    if (selector && *selector >= 0 && *selector <= 5)
         return table[size_t(*selector)];
     // A nonconstant selector pays the most expensive profile.
     return *std::max_element(table.begin(), table.end());
