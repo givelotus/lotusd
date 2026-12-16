@@ -492,6 +492,14 @@ class SplitMarkerTest(BitcoinTestFramework):
 
         self.log.info("After the gate, the marker transaction is accepted, "
                       "mined, and never becomes a coin")
+        # The chain-anchor rule (ADR 004, rule 2) activates at this gate too,
+        # so re-sign: post-gate signatures commit the chain anchor and the
+        # pre-gate signature no longer verifies. txid is
+        # signature-independent, so this is the same transaction.
+        marker_hex = self.build_and_sign(funding, [
+            CTxOut(recipient_amount, addr_script),
+            CTxOut(MARKER_VALUE, MARKER_SCRIPT),
+        ], wif)
         # The marker output carries -2 satoshis. It is excluded from the
         # value sums and is never a coin, so the UTXO-set total moves by the
         # coinbase outputs minus exactly the transaction fee (recipient value

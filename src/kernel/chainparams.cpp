@@ -133,6 +133,10 @@ public:
         consensus.secondKingsActivationTime = 1797886200;
         // 2027-06-21T14:10:00.000Z protocol upgrade
         consensus.firstChroniclesActivationTime = 1813587000;
+        // The chain anchor (ADR 004, rule 2) is this chain's block at
+        // 1,428,771, the split block. The hash is read from the block index
+        // at startup, never compiled in.
+        consensus.chainAnchorHeight = 1428771;
 
         /**
          * The message start string is designed to be unlikely to occur in
@@ -309,6 +313,10 @@ public:
         consensus.firstChroniclesActivationTime =
             mainnetConsensus.firstChroniclesActivationTime -
             testnetActivationOffset;
+        // Height 1,428,771 does not exist on testnet, so the chain anchor
+        // (ADR 004, rule 2) is testnet's genesis block. The hash is read
+        // from the block index, never compiled in.
+        consensus.chainAnchorHeight = 0;
 
         // "ltdk" with MSB set
         diskMagic[0] = 0xec;
@@ -449,6 +457,10 @@ public:
         // 2027-06-21T14:10:00.000Z protocol upgrade
         consensus.firstChroniclesActivationTime =
             mainnetConsensus.firstChroniclesActivationTime;
+        // Height 1,428,771 does not exist on regtest, so the chain anchor
+        // (ADR 004, rule 2) is regtest's genesis block. The hash is read
+        // from the block index, never compiled in.
+        consensus.chainAnchorHeight = 0;
 
         // "lrdk" with MSB set
         diskMagic[0] = 0xec;

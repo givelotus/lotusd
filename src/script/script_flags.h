@@ -52,6 +52,15 @@ enum {
     //
     SCRIPT_ENABLE_REPLAY_PROTECTION = (1U << 17),
 
+    // Do we apply the ADR 004 rules 2 and 3 to every signature: refuse
+    // SIGHASH_NONE and SIGHASH_SINGLE at the sighash dispatch, and append the
+    // 32-byte chain anchor (the validating chain's block at the anchor height)
+    // to every signature preimage. Rides the 2nd Kings activation, not the
+    // replay-protection flag (the replay-protection flag follows its own
+    // -replayprotectionactivationtime override).
+    //
+    SCRIPT_ENABLE_CHAIN_ANCHOR = (1U << 18),
+
     // Require the number of sigchecks in an input to satisfy a specific
     // bound, defined by scriptSig length.
     // Note: The Segwit Recovery feature is a (currently moot) exception to

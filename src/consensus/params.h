@@ -87,6 +87,13 @@ struct Params {
     /** Unix time used for MTP activation of 2027-06-21T14:10:00.000Z protocol
      * upgrade */
     int firstChroniclesActivationTime;
+
+    /** Height of the block whose hash anchors every signature while the
+     * chain-anchor rules (ADR 004, rule 2) are active. Mainnet anchors the
+     * split block at 1,428,771; testnet and regtest fall back to the genesis
+     * block (height 0), since that height does not exist there. The anchor
+     * hash is always read from this chain's block index, never compiled in. */
+    int chainAnchorHeight;
     /** Block height at which BIP16 becomes active */
     int BIP16Height;
     /** Block height and hash at which BIP34 becomes active */

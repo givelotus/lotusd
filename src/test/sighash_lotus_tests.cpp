@@ -251,7 +251,7 @@ void GetPreimageHexRecursive(std::string &sighash_preimage_hex,
 }
 
 BOOST_AUTO_TEST_CASE(lotus_sighash_from_data) {
-    UniValue tests = read_json(json_tests::sighash_lotus);
+    UniValue tests = read_json(std::string(json_tests::sighash_lotus, json_tests::sighash_lotus + sizeof(json_tests::sighash_lotus)));
 
     for (size_t idx = 0; idx < tests.size(); idx++) {
         CTransactionRef tx;

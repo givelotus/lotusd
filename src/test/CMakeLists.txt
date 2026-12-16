@@ -38,6 +38,7 @@ gen_json_header(JSON_HEADERS
 	data/script_tests.json
 	data/sighash.json
 	data/sighash_lotus.json
+	data/split-marker-chain-anchor-vectors.json
 	data/tx_invalid.json
 	data/tx_valid.json
 )
@@ -179,6 +180,7 @@ add_boost_unit_tests_to_suite(bitcoin test_lotus
 		blockstorage_tests.cpp
 		bloom_tests.cpp
 		bswap_tests.cpp
+		chain_anchor_tests.cpp
 		cashaddr_tests.cpp
 		cashaddrenc_tests.cpp
 		xaddress_tests.cpp

@@ -582,6 +582,7 @@ target_link_libraries(common bitcoinconsensus util secp256k1 script)
 
 # script library
 add_library(script
+	consensus/chain_anchor.cpp
 	script/bitfield.cpp
 	script/descriptor.cpp
 	script/interpreter.cpp

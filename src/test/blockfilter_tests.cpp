@@ -141,7 +141,10 @@ BOOST_AUTO_TEST_CASE(blockfilters_json_test) {
     "blockfilters_json_test temporarily disabled; update with real data once available")
     return;
     UniValue json;
-    if (!json.read(json_tests::blockfilters) || !json.isArray()) {
+    if (!json.read(std::string(json_tests::blockfilters,
+                      json_tests::blockfilters +
+                          sizeof(json_tests::blockfilters))) ||
+        !json.isArray()) {
         BOOST_ERROR("Parse error.");
         return;
     }
