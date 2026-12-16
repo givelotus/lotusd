@@ -34,6 +34,13 @@ TxAdmissionItem Item(NodeId peer, uint32_t n) {
 
 BOOST_FIXTURE_TEST_SUITE(txadmission_queue_tests, BasicTestingSetup)
 
+BOOST_AUTO_TEST_CASE(transaction_batch_requires_completed_handshake) {
+    BOOST_CHECK(!node::CanBatchTransactions(false, true, false));
+    BOOST_CHECK(node::CanBatchTransactions(true, true, false));
+    BOOST_CHECK(!node::CanBatchTransactions(true, false, false));
+    BOOST_CHECK(!node::CanBatchTransactions(true, true, true));
+}
+
 BOOST_AUTO_TEST_CASE(retained_compact_bodies_share_a_lifetime_safe_byte_budget) {
     node::TxAdmissionRetainedBudget budget{64};
     auto a = budget.TryReserve(40);
