@@ -330,6 +330,7 @@ class FilterTest(BitcoinTestFramework):
         version_without_fRelay.strSubVer = P2P_SUBVERSION
         version_without_fRelay.nServices = P2P_SERVICES
         version_without_fRelay.relay = 0
+        version_without_fRelay.genesis_hash = filter_peer_without_nrelay.genesis_hash
         filter_peer_without_nrelay.send_without_ping(version_without_fRelay)
         filter_peer_without_nrelay.wait_for_verack()
         assert not self.nodes[0].getpeerinfo()[0]["relaytxes"]

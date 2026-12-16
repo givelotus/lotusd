@@ -128,6 +128,7 @@ class TestNode:
         self.stdout_dir = os.path.join(self.datadir, "stdout")
         self.stderr_dir = os.path.join(self.datadir, "stderr")
         self.chain = chain
+        self._genesis_hash = None
         # A previous release or stock node has no -debuglogjsonfile.
         self.writes_json_log = True
         self.debug_log_json_path = self.chain_path / "debug-framework.jsonl"
@@ -1052,6 +1053,12 @@ class TestNode:
         ctx = FromHex(CTransaction(), self.getrawtransaction(txid))
         return self.calculate_fee(ctx)
 
+    def get_genesis_hash(self) -> int:
+        """Return this node's chain genesis block hash as an int, cached per node."""
+        if self._genesis_hash is None:
+            self._genesis_hash = int(self.getblockhash(0), 16)
+        return self._genesis_hash
+
     def add_p2p_connection(
         self, p2p_conn, *, wait_for_verack=True, wait_for_connection=True, **kwargs
     ):
@@ -1063,6 +1070,8 @@ class TestNode:
             kwargs["dstport"] = p2p_port(self.index)
         if "dstaddr" not in kwargs:
             kwargs["dstaddr"] = "127.0.0.1"
+        if "genesis_hash" not in kwargs and self.rpc_connected:
+            kwargs["genesis_hash"] = self.get_genesis_hash()
 
         p2p_conn.peer_connect(
             **kwargs, net=self.chain, timeout_factor=self.timeout_factor
@@ -1113,6 +1122,9 @@ class TestNode:
         def addconnection_callback(address, port):
             self.log.debug(f"Connecting to {address}:{port} {connection_type}")
             self.addconnection(f"{address}:{port}", connection_type)
+
+        if "genesis_hash" not in kwargs and self.rpc_connected:
+            kwargs["genesis_hash"] = self.get_genesis_hash()
 
         p2p_conn.peer_accept_connection(
             connect_cb=addconnection_callback,

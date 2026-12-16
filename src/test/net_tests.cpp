@@ -1636,9 +1636,11 @@ BOOST_AUTO_TEST_CASE(initial_advertise_from_version_message) {
     std::atomic<bool> interrupt_dummy{false};
     NodeClock::time_point time_received_dummy{NodeClock::epoch};
 
-    const auto msg_version =
-        NetMsg::Make(NetMsgType::VERSION, PROTOCOL_VERSION, services, time,
-                     services, WithParams(CAddress::V1_NETWORK, peer_us));
+    const auto msg_version = NetMsg::Make(
+        NetMsgType::VERSION, PROTOCOL_VERSION, services, time, services,
+        WithParams(CAddress::V1_NETWORK, peer_us), services,
+        WithParams(CNetAddr::V1, CService{}), uint64_t{1}, std::string{},
+        int32_t{0}, true, uint64_t{1}, Params().GenesisBlock().GetHash());
     DataStream msg_version_stream{msg_version.data};
 
     m_node.peerman->ProcessMessage(config, peer, NetMsgType::VERSION,
@@ -1693,6 +1695,170 @@ BOOST_AUTO_TEST_CASE(initial_advertise_from_version_message) {
     // "timedata_tests/addtimedata". Thus reset that state as it was before our
     // test was run.
     TestOnlyResetTimeData();
+}
+
+BOOST_AUTO_TEST_CASE(version_genesis_handshake) {
+    LOCK(NetEventsInterface::g_msgproc_mutex);
+    const Config &config = m_node.chainman->GetConfig();
+    const BlockHash expected_genesis{
+        config.GetChainParams().GenesisBlock().GetHash()};
+    const uint64_t services{NODE_NETWORK};
+    const int64_t now{config.GetChainParams().GenesisBlock().GetBlockTime()};
+    std::atomic<bool> interrupt_dummy{false};
+    NodeClock::time_point time_received_dummy{NodeClock::epoch};
+
+    auto make_peer = [](NodeId id, ConnectionType conn_type) {
+        in_addr peer_in_addr;
+        peer_in_addr.s_addr = htonl(0x01020304 + uint32_t(id));
+        return CNode{
+            id,
+            /*sock=*/nullptr,
+            /*addrIn=*/CAddress{CService{peer_in_addr, 8333}, NODE_NETWORK},
+            /*nKeyedNetGroupIn=*/0,
+            /*nLocalHostNonceIn=*/uint64_t(100 + id),
+            /*nLocalExtraEntropyIn=*/uint64_t(200 + id),
+            /*addrBindIn=*/CAddress{},
+            /*addrNameIn=*/std::string{},
+            /*conn_type_in=*/conn_type,
+            /*inbound_onion=*/false};
+    };
+
+    auto make_version = [&](int32_t version,
+                            std::optional<BlockHash> genesis_opt,
+                            size_t truncate_genesis_bytes = 0) {
+        if (!genesis_opt) {
+            return NetMsg::Make(NetMsgType::VERSION, version, services, now,
+                                services, WithParams(CNetAddr::V1, CService{}),
+                                services, WithParams(CNetAddr::V1, CService{}),
+                                uint64_t{42}, std::string{"/test/"}, int32_t{0},
+                                true, uint64_t{7});
+        }
+        auto msg = NetMsg::Make(NetMsgType::VERSION, version, services, now,
+                                services, WithParams(CNetAddr::V1, CService{}),
+                                services, WithParams(CNetAddr::V1, CService{}),
+                                uint64_t{42}, std::string{"/test/"}, int32_t{0},
+                                true, uint64_t{7}, *genesis_opt);
+        if (truncate_genesis_bytes > 0) {
+            msg.data.resize(msg.data.size() - truncate_genesis_bytes);
+        }
+        return msg;
+    };
+
+    m_node.connman->SetCaptureMessages(true);
+    const auto CaptureMessageOrig = CaptureMessage;
+    std::vector<std::pair<std::string, std::vector<uint8_t>>> sent_msgs;
+    CaptureMessage = [&sent_msgs](const CAddress &, const std::string &msg_type,
+                                  Span<const uint8_t> data, bool is_incoming) {
+        if (!is_incoming) {
+            sent_msgs.emplace_back(
+                msg_type, std::vector<uint8_t>(data.begin(), data.end()));
+        }
+    };
+
+    // 1. Matching genesis hash completes VERSION and queues VERSION + VERACK,
+    //    and our VERSION carries the local chain's genesis block hash.
+    {
+        sent_msgs.clear();
+        CNode peer = make_peer(1, ConnectionType::INBOUND);
+        m_node.peerman->InitializeNode(config, peer, NODE_NETWORK);
+        auto msg = make_version(PROTOCOL_VERSION, expected_genesis);
+        DataStream stream{msg.data};
+        m_node.peerman->ProcessMessage(config, peer, NetMsgType::VERSION,
+                                       stream, time_received_dummy,
+                                       interrupt_dummy);
+        BOOST_CHECK(!peer.fDisconnect);
+        BOOST_CHECK_EQUAL(peer.nVersion, PROTOCOL_VERSION);
+        bool saw_version{false};
+        bool saw_verack{false};
+        for (const auto &[type, payload] : sent_msgs) {
+            if (type == NetMsgType::VERSION) {
+                saw_version = true;
+                BOOST_REQUIRE_GE(payload.size(), BlockHash::size());
+                DataStream out_stream{Span<const uint8_t>{
+                    payload.data() + payload.size() - BlockHash::size(),
+                    BlockHash::size()}};
+                BlockHash sent_genesis;
+                out_stream >> sent_genesis;
+                BOOST_CHECK(sent_genesis == expected_genesis);
+            } else if (type == NetMsgType::VERACK) {
+                saw_verack = true;
+            }
+        }
+        BOOST_CHECK(saw_version);
+        BOOST_CHECK(saw_verack);
+        m_node.peerman->FinalizeNode(config, peer);
+    }
+
+    // 2. Mismatched genesis hash disconnects before sending VERSION or VERACK.
+    {
+        sent_msgs.clear();
+        BlockHash wrong_genesis{expected_genesis};
+        wrong_genesis.begin()[0] ^= 0xff;
+        CNode peer = make_peer(2, ConnectionType::INBOUND);
+        m_node.peerman->InitializeNode(config, peer, NODE_NETWORK);
+        auto msg = make_version(PROTOCOL_VERSION, wrong_genesis);
+        DataStream stream{msg.data};
+        m_node.peerman->ProcessMessage(config, peer, NetMsgType::VERSION,
+                                       stream, time_received_dummy,
+                                       interrupt_dummy);
+        BOOST_CHECK(peer.fDisconnect);
+        BOOST_CHECK_EQUAL(peer.nVersion, 0);
+        BOOST_CHECK(sent_msgs.empty());
+        m_node.peerman->FinalizeNode(config, peer);
+    }
+
+    // 3. Missing trailing 32-byte genesis hash disconnects before VERACK.
+    {
+        sent_msgs.clear();
+        CNode peer = make_peer(3, ConnectionType::INBOUND);
+        m_node.peerman->InitializeNode(config, peer, NODE_NETWORK);
+        auto msg = make_version(PROTOCOL_VERSION, std::nullopt);
+        DataStream stream{msg.data};
+        m_node.peerman->ProcessMessage(config, peer, NetMsgType::VERSION,
+                                       stream, time_received_dummy,
+                                       interrupt_dummy);
+        BOOST_CHECK(peer.fDisconnect);
+        BOOST_CHECK_EQUAL(peer.nVersion, 0);
+        BOOST_CHECK(sent_msgs.empty());
+        m_node.peerman->FinalizeNode(config, peer);
+    }
+
+    // 4. Partially truncated genesis hash (16 bytes) disconnects before VERACK.
+    {
+        sent_msgs.clear();
+        CNode peer = make_peer(4, ConnectionType::INBOUND);
+        m_node.peerman->InitializeNode(config, peer, NODE_NETWORK);
+        auto msg = make_version(PROTOCOL_VERSION, expected_genesis,
+                                /*truncate_genesis_bytes=*/16);
+        DataStream stream{msg.data};
+        m_node.peerman->ProcessMessage(config, peer, NetMsgType::VERSION,
+                                       stream, time_received_dummy,
+                                       interrupt_dummy);
+        BOOST_CHECK(peer.fDisconnect);
+        BOOST_CHECK_EQUAL(peer.nVersion, 0);
+        BOOST_CHECK(sent_msgs.empty());
+        m_node.peerman->FinalizeNode(config, peer);
+    }
+
+    // 5. Old protocol version (70017), even with matching genesis hash,
+    //    disconnects before VERACK.
+    {
+        sent_msgs.clear();
+        CNode peer = make_peer(5, ConnectionType::INBOUND);
+        m_node.peerman->InitializeNode(config, peer, NODE_NETWORK);
+        auto msg = make_version(MIN_PEER_PROTO_VERSION - 1, expected_genesis);
+        DataStream stream{msg.data};
+        m_node.peerman->ProcessMessage(config, peer, NetMsgType::VERSION,
+                                       stream, time_received_dummy,
+                                       interrupt_dummy);
+        BOOST_CHECK(peer.fDisconnect);
+        BOOST_CHECK_EQUAL(peer.nVersion, 0);
+        BOOST_CHECK(sent_msgs.empty());
+        m_node.peerman->FinalizeNode(config, peer);
+    }
+
+    CaptureMessage = CaptureMessageOrig;
+    m_node.connman->SetCaptureMessages(false);
 }
 
 BOOST_AUTO_TEST_CASE(already_connected_to_address) {
