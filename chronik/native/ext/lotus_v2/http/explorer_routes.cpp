@@ -693,7 +693,7 @@ proto::LotusOutputRecord MakeOutputRecord(const OutputRecord &r) {
         FillLocation(r.spend->transaction, sp->mutable_transaction());
         sp->set_input_index(r.spend->input_index);
         sp->set_expired(r.spend->expired);
-    } else if (!r.output.IsBurn()) {
+    } else if (!r.output.IsBurn() && r.creation.height > 0) {
         // An unspent coin: hold the place of its expiry height, at the
         // field's largest encoding, so the size limits applied while the
         // database is locked allow for it. AttachCoinExpiry fills it in
@@ -1889,7 +1889,8 @@ Dispatch(std::string_view path, Params params, const HttpRequest &req,
                 throw Unavailable();
             }
             if (view == "unspent" &&
-                (out->output.IsBurn() || out->spend.has_value())) {
+                (out->output.IsBurn() || out->spend.has_value() ||
+                 out->creation.height == 0)) {
                 ++page.examined;
                 page.last = key;
                 after = key;
