@@ -423,7 +423,7 @@ void BlsOpcodes() {
     const auto unpriced = groth16(y, false);
     CHECK(unpriced.invocation.status == VmStatus::Success);
     CHECK(unpriced.accounting_cost >= ok.accounting_cost +
-                                          (64 - 2) * 1'300 + (16 - 4) * 2'500);
+                                          (64 - 2) * 1'300 + (16 - 4) * 2'600);
     CHECK(ok.accounting_cost < 20'000);
     CHECK(ok.invocation.executed_cost <= ok.accounting_cost);
 }
@@ -766,7 +766,7 @@ void ModularArithmetic() {
     CHECK(charge(literal, {}) + 50 < charge(computed, {}));
     // MODEXP of base 3, m one limb, exponent 17 bits: base 3 + ceil(3 x
     // (operands + surcharge) / 1024) + 1.
-    const size_t surcharge = (1 * 1 + 16 * 1 + 80 * 1 + 17 * (96 + 6)) * 16;
+    const size_t surcharge = (1 * 1 + 16 * 1 + 80 * 1 + 17 * (96 + 8)) * 16;
     const size_t expect = 3 + (3 * (48 + surcharge) + 16 + 1023) / 1024;
     // Structural bytes, three pushes at 2, the opcode, DROP and ONE at 2.
     CHECK(charge(literal, {}) == literal.size() + 3 * 2 + expect + 2 + 2);
@@ -805,6 +805,25 @@ void PopcountAndKeccak() {
         }
         popcount_is(mixed, bits);
     }
+    // Verify SWAR POPCOUNT bit-count parity across every length 0..64 and 8,192.
+    for (size_t len = 0; len <= 64; ++len) {
+        VmBytes buf(len);
+        int64_t expected = 0;
+        for (size_t i = 0; i < len; ++i) {
+            buf[i] = uint8_t((i * 73 + len * 19 + 0x5a) & 0xff);
+            expected += std::popcount(buf[i]);
+        }
+        popcount_is(buf, expected);
+    }
+    {
+        VmBytes full_mixed(8192);
+        int64_t bits = 0;
+        for (size_t i = 0; i < full_mixed.size(); ++i) {
+            full_mixed[i] = uint8_t((i * 131 + 29) & 0xff);
+            bits += std::popcount(full_mixed[i]);
+        }
+        popcount_is(full_mixed, bits);
+    }
     // The result is always a 16-byte N.
     CHECK(run(Hex("97 8c 10 10000000000000000000000000000000 92 79 4e"),
               {Hex("ff")}).status == VmStatus::Success);
@@ -841,7 +860,7 @@ void PopcountAndKeccak() {
     // opcode's own charge plus its result's DROP over the replaced DROP.
     const auto popcount_cost = charge(Hex("97794e"), {VmBytes(8192, 0xff)});
     const auto keccak_cost = charge(Hex("b7794e"), {VmBytes(8192, 0xff)});
-    CHECK(popcount_cost == 3 + (1 + (8192 + 16 + 1023) / 1024) + 2 + 2);
+    CHECK(popcount_cost == 3 + (1 + (6 * 8192 + 1023) / 1024) + 2 + 2);
     CHECK(keccak_cost == 3 + (3 + (16 * 8192 + 1023) / 1024) + 2 + 2);
 }
 void NumericOpcodes() {
@@ -3616,10 +3635,10 @@ void DataMultisig() {
     // pushed just before; 64 signatures when m is not; the dearest profile
     // when the algorithm is not.
     const VmCostProfile approved = ApprovedVmCostProfile(10'000'000);
-    const std::array<VmCostUnits, 7> plain{210, 720, 49'400, 210,
-                                           650, 1'150, 2'000};
-    const std::array<VmCostUnits, 7> verify{210, 720, 41'000, 210,
-                                            650, 1'150, 2'000};
+    const std::array<VmCostUnits, 7> plain{320, 870, 49'400, 330,
+                                           730, 1'150, 2'000};
+    const std::array<VmCostUnits, 7> verify{320, 870, 41'000, 330,
+                                            730, 1'150, 2'000};
     for (uint8_t alg = 0; alg <= 6; ++alg)
         for (const uint8_t op : {uint8_t(0xfd), uint8_t(0xfe)}) {
             // <bitfield> args: sig_1 sig_2 message key key; script pushes
@@ -3640,7 +3659,7 @@ void DataMultisig() {
         {VmBytes{0x05}, VmBytes{}, VmBytes{}, message, VmBytes(33, 7),
          VmBytes(33, 7), VmBytes(33, 7)},
         launch, approved);
-    CHECK(computed.accounting_cost == 5 + 2 + 3 + 2 + 2 + 64 * 720);
+    CHECK(computed.accounting_cost == 5 + 2 + 3 + 2 + 2 + 64 * 870);
     // The algorithm computed: 64 of the dearest, over the node's cap.
     const auto dearest = EvaluateVmCharged(
         Hex("4f 50 00 98 fd"),
@@ -4814,6 +4833,105 @@ void ReadInputVector() {
     }
 }
 
+void RollDepthAndPersistentSizePass() {
+    const VmProfile launch{10000, 65535, 8192, 1000, 1000, 65536, 64, 1000000};
+    const VmCostProfile approved = ApprovedVmCostProfile(10'000'000);
+    auto push_num = [](VmBytes &s, int64_t v) {
+        s.push_back(16);
+        uint64_t u = uint64_t(v);
+        for (int i = 0; i < 8; ++i) s.push_back(uint8_t(u >> (8 * i)));
+        for (int i = 0; i < 8; ++i) s.push_back(v < 0 ? 0xff : 0x00);
+    };
+    // Literal ROLL depth surcharge: depth / 32 under approved pricing.
+    // Depths 0..31 pay 0; depth 32 pays 1; depth 980 pays 30.
+    for (const int64_t depth : {int64_t(0), int64_t(31), int64_t(32),
+                                int64_t(63), int64_t(64), int64_t(980)}) {
+        const size_t items = size_t(depth) + 1;
+        std::vector<VmBytes> args(items, Number(1));
+        VmBytes lit;
+        push_num(lit, depth);
+        lit.push_back(0x7e); // ROLL
+        // Clean stack down to top item (which is Number(1)).
+        for (size_t k = 1; k < items; ++k) lit.push_back(0x7b); // NIP
+        const auto r = EvaluateVmCharged(lit, args, launch, approved);
+        CHECK(r.charged && r.invocation.status == VmStatus::Success);
+        // Static and metered costs must agree identically on straight-line literal ROLL.
+        CHECK(r.accounting_cost == r.invocation.executed_cost);
+        // Compare against depth = 0 on the same stack depth: exact delta is depth / 32.
+        VmBytes zero_roll;
+        push_num(zero_roll, 0);
+        zero_roll.push_back(0x7e);
+        for (size_t k = 1; k < items; ++k) zero_roll.push_back(0x7b);
+        const auto rz = EvaluateVmCharged(zero_roll, args, launch, approved);
+        CHECK(rz.charged && rz.invocation.status == VmStatus::Success);
+        CHECK(r.accounting_cost == rz.accounting_cost + VmCostUnits(depth / 32));
+    }
+    // Computed (non-literal) ROLL in known state pays (main.size() - 1) / 32,
+    // which bounds any runtime index in [0, main.size() - 1].
+    {
+        const size_t items = 100;
+        std::vector<VmBytes> args(items, Number(1));
+        VmBytes s;
+        push_num(s, 10);
+        s.push_back(0x60); // NOP breaks literal recognition
+        s.push_back(0x7e); // computed ROLL: depth bound = 99 -> 99/32 = 3 cu
+        for (size_t k = 1; k < items; ++k) s.push_back(0x7b);
+        const auto r = EvaluateVmCharged(s, args, launch, approved);
+        CHECK(r.charged && r.invocation.status == VmStatus::Success);
+        CHECK(r.invocation.executed_cost <= r.accounting_cost);
+        // Runtime index 10 pays 0 extra; static pays 3 extra (and no result byte).
+        CHECK(r.accounting_cost >= r.invocation.executed_cost + 2);
+    }
+    // Unknown-state ROLL pays Worst(0x7e) including max_stack_items / 32.
+    {
+        // Underflow on empty stack enters UnknownSizes; compare against PICK.
+        const auto roll_unk = EvaluateVmCharged(Hex("7e"), {}, launch, approved);
+        const auto pick_unk = EvaluateVmCharged(Hex("7d"), {}, launch, approved);
+        CHECK(roll_unk.charged && pick_unk.charged);
+        CHECK(roll_unk.accounting_cost ==
+              pick_unk.accounting_cost + VmCostUnits(launch.max_stack_items / 32));
+    }
+    // Persistent SizeStack boundary tests crossing 31/32/33/64/1024/1025 items
+    // with IF/ELSE, SWAP, computed PICK/ROLL, COND_BREAK, and loop widening.
+    for (const size_t n : {size_t(31), size_t(32), size_t(33), size_t(64),
+                           size_t(1024), size_t(1025)}) {
+        // Push n items, do IF 0 DROP ENDIF, IF SWAP ENDIF, computed PICK, computed ROLL.
+        VmBytes s(n, 0x00);
+        // Non-empty IF body + ELSE with different sizes on top item.
+        s.push_back(0x00);
+        s.push_back(0x61); // IF
+        s.push_back(0x00);
+        s.push_back(0x79); // DROP
+        s.push_back(0x63); // ELSE
+        s.push_back(0x80); // SWAP
+        s.push_back(0x64); // ENDIF
+        // Computed PICK then DROP.
+        s.push_back(0x00);
+        s.push_back(0x60);
+        s.push_back(0x7d);
+        s.push_back(0x79);
+        // Computed ROLL.
+        s.push_back(0x00);
+        s.push_back(0x60);
+        s.push_back(0x7e);
+        // 1-iteration loop with COND_BREAK and widening CAT on top item.
+        s.push_back(0x4e); // 1
+        s.push_back(0x69); // ENUMERATE
+        s.push_back(0x79); // DROP index
+        s.push_back(0x00);
+        s.push_back(0x4e);
+        s.push_back(0x6d); // COND_BREAK
+        s.push_back(0x7a); // DUP
+        s.push_back(0x88); // CAT (widens top item!)
+        s.push_back(0x6a); // END
+        const auto r = EvaluateVmCharged(s, {}, launch, approved);
+        CHECK(r.charged);
+        if (n <= 990) {
+            CHECK(r.invocation.executed_cost <= r.accounting_cost);
+        }
+    }
+}
+
 int main() {
     FramingAndSuccess();
     Ext2Framing();
@@ -4854,6 +4972,7 @@ int main() {
     DeferredDataSignaturesEveryProfile();
     MlDsaProfiles();
     DataMultisig();
+    RollDepthAndPersistentSizePass();
 #ifdef LOTUS_V2_VM_TEST_INSTRUMENTATION
     TypedCryptoFailures();
     SizeBoundsHoldAtEveryStep();
