@@ -1,0 +1,25 @@
+ML-DSA (FIPS 204) reference implementation of the CRYSTALS-Dilithium team,
+pinned to
+https://github.com/pq-crystals/dilithium/tree/d35ba3fe5449bee3e6d43e1f296c3ca818bd36be
+(master of 2026-06-03; the last tag, v3.1, is the round-3 Dilithium, not
+FIPS 204).
+
+Copied unchanged: LICENSE, README.md, AUTHORS.md and every ref/*.c and
+ref/*.h file. Licensed under Apache-2.0, one of upstream's choices (CC0,
+Apache-2.0 or GPL-2.0).
+
+This commit implements the final standard: crypto_sign_verify takes a
+context string and checks ML-DSA.Verify (FIPS 204 Algorithm 3) over
+M' = 0x00 || len(ctx) || ctx || M, the hint unpacking rejects every
+non-canonical encoding (HintBitUnpack, Algorithm 21), and the z bound is
+||z||inf < gamma1 - beta. It passes the NIST ACVP ML-DSA-sigVer-FIPS204
+vectors (src/lotus_v2/test_mldsa.cpp).
+
+Built twice, with DILITHIUM_MODE=2 (ML-DSA-44) and DILITHIUM_MODE=3
+(ML-DSA-65); the mode puts every symbol in its own namespace. Only the
+files the verifier needs are built: ntt.c packing.c poly.c polyvec.c
+reduce.c rounding.c sign.c symmetric-shake.c per mode, and fips202.c once.
+ML-DSA-87 (mode 5) is not built. randombytes.c is not built; the node
+supplies randombytes() in src/lotus_v2/mldsa.cpp: it aborts unless a test
+installs a source, and verification never draws randomness. The AVX2 code
+is not copied.
