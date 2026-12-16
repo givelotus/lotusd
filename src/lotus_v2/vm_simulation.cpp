@@ -36,6 +36,15 @@ namespace {
             result_.signing_requests.push_back(
                 {input_, witness_, data, mode, key, message});
         }
+        void ShrincsSigningRequest(uint8_t mode, const VmBytes &key,
+                                   const VmBytes &message,
+                                   const VmBytes &context) override {
+            SimSigningRequest request{input_, witness_, false, mode, key, {}};
+            request.shrincs = true;
+            request.shrincs_message = message;
+            request.shrincs_context = context;
+            result_.signing_requests.push_back(std::move(request));
+        }
         size_t AppendDraft(Output output, VmBytes template_bytes,
                            std::vector<VmBytes> popped, uint64_t claim,
                            std::vector<uint8_t> placeholders) override {
