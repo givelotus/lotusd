@@ -6,6 +6,7 @@
 #include <config.h>
 #include <consensus/validation.h>
 #include <lotus_v2/mempool_overlay.h>
+#include <node/blockstorage.h>
 #include <random.h>
 #include <rpc/blockchain.h>
 #include <sync.h>
@@ -21,6 +22,35 @@
 #include <boost/test/unit_test.hpp>
 
 BOOST_FIXTURE_TEST_SUITE(validation_chainstate_tests, ChainTestingSetup)
+
+BOOST_AUTO_TEST_CASE(mainnet_genesis_reindex) {
+    auto &manager = *m_node.chainman;
+    auto &chain = WITH_LOCK(cs_main, return manager.InitializeChainstate(m_node.mempool.get()));
+    chain.InitCoinsDB(1 << 23, true, false);
+    WITH_LOCK(cs_main, chain.InitCoinsCache(1 << 23));
+
+    const auto &genesis = manager.GetParams().GenesisBlock();
+    BOOST_REQUIRE_EQUAL(genesis.vtx.size(), 2U);
+    BOOST_REQUIRE_EQUAL(genesis.vtx[1]->nVersion, 1);
+    BOOST_REQUIRE(!manager.GetConsensus().allowLegacyTransactions);
+    BlockValidationState state;
+    BOOST_REQUIRE_MESSAGE(CheckBlock(genesis, state, manager.GetConsensus(),
+                                     BlockValidationOptions(manager.GetConfig())),
+                          state.ToString());
+
+    // Import from disk with an empty index so AcceptBlock must perform
+    // contextual transaction checks, just as it does during reindex.
+    auto &store = manager.m_blockman;
+    auto pos = store.WriteBlock(genesis, 0);
+    BOOST_REQUIRE(!pos.IsNull());
+    pos.nPos = 0;
+    auto file = store.OpenBlockFile(pos, true);
+    std::multimap<BlockHash, FlatFilePos> pending;
+    manager.LoadExternalBlockFile(file, &pos, &pending);
+    LOCK(cs_main);
+    BOOST_REQUIRE(manager.ActiveTip());
+    BOOST_CHECK(manager.ActiveTip()->GetBlockHash() == genesis.GetHash());
+}
 
 //! Test resizing coins-related Chainstate caches during runtime.
 //!
