@@ -482,7 +482,7 @@ BOOST_FIXTURE_TEST_CASE(batch_admission_finds_the_bad_signature_and_keeps_the_re
         std::vector<CTxOut>(count, CTxOut::FromV2Output(output)));
     std::vector<CTransactionRef> txs;
     for (size_t i = 0; i < count; ++i) {
-        auto spend = NativeBenchmarkSpend(*funding, i, {90000 * SATOSHI});
+        auto spend = NativeBenchmarkSpend(*funding, i, {85000 * SATOSHI});
         if (i == 4) {
             spend.vin[0].vWitnesses[0].arguments[0][10] ^= 1;
         }
@@ -528,7 +528,7 @@ BOOST_FIXTURE_TEST_CASE(native_signature_fast_path_matches_the_vm,
             output.paths = {{0}};
             const auto funding = MineV2Coinbase({CTxOut::FromV2Output(output)});
             auto spend = NativeBenchmarkSpend(
-                *funding, 0, {funding->vout[0].nValue - 10000 * SATOSHI}, mode);
+                *funding, 0, {funding->vout[0].nValue - 15000 * SATOSHI}, mode);
             auto &signature = spend.vin[0].vWitnesses[0].arguments[0];
             switch (tamper) {
                 case Tamper::NONE:
@@ -599,7 +599,7 @@ BOOST_FIXTURE_TEST_CASE(v2_native_crypto_warmup_keeps_authoritative_context,
     output.paths = {{0}};
     const auto funding = MineV2Coinbase({CTxOut::FromV2Output(output)});
     auto mutable_tx = NativeBenchmarkSpend(
-        *funding, 0, {funding->vout[0].nValue - 10000 * SATOSHI});
+        *funding, 0, {funding->vout[0].nValue - 15000 * SATOSHI});
     const auto tx = MakeTransactionRef(mutable_tx);
     const auto chain = m_node.chainman->GetParams().V2ChainId();
     auto &cache = m_node.chainman->m_validation_cache.m_signature_cache;
@@ -725,7 +725,7 @@ BOOST_FIXTURE_TEST_CASE(v2_staged_native_signatures_warm_before_authoritative_co
     std::vector<CTransactionRef> txs;
     for (uint32_t i = 0; i < 3; ++i) {
         auto tx = NativeBenchmarkSpend(*funding, i,
-            {funding->vout[i].nValue - 10000 * SATOSHI});
+            {funding->vout[i].nValue - 15000 * SATOSHI});
         if (i == 1) tx.vin[0].vWitnesses[0].arguments[0][10] ^= 1;
         txs.push_back(MakeTransactionRef(std::move(tx)));
     }
@@ -805,7 +805,7 @@ BOOST_FIXTURE_TEST_CASE(raw_batch_preparation_is_bound_to_tip_and_coins,
         MineV2Coinbase(std::vector<CTxOut>(10, CTxOut::FromV2Output(output)));
     auto spend = [&](uint32_t index) {
         return MakeTransactionRef(NativeBenchmarkSpend(
-            *funding, index, {funding->vout[index].nValue - 10000 * SATOSHI}, 0,
+            *funding, index, {funding->vout[index].nValue - 15000 * SATOSHI}, 0,
             program));
     };
     struct Outcome {
@@ -925,7 +925,7 @@ BOOST_FIXTURE_TEST_CASE(v2_staged_native_success_reuse_and_authoritative_fallbac
     };
     auto spend = [&](uint32_t index) {
         return MakeTransactionRef(NativeBenchmarkSpend(*funding, index,
-            {funding->vout[index].nValue - 10000 * SATOSHI}, 0, program));
+            {funding->vout[index].nValue - 15000 * SATOSHI}, 0, program));
     };
     auto admit = [&](std::vector<CTransactionRef> &txs,
                      const std::function<void()> &between,
@@ -1101,7 +1101,7 @@ BOOST_FIXTURE_TEST_CASE(v2_staged_native_deferred_results_are_not_reused,
     // Record-free is not enough: valid signatures plus an unauthorized state
     // output fail the transaction's final rule, so no success may escape B.
     auto forbidden = NativeBenchmarkSpend(*funding, 1,
-        {funding->vout[1].nValue - 10000 * SATOSHI});
+        {funding->vout[1].nValue - 15000 * SATOSHI});
     auto state_output = forbidden.vout[0].ToV2Output();
     state_output.flags |= OUTPUT_FLAG_HAS_STATE;
     state_output.state_root[0] = 1;
@@ -1170,7 +1170,7 @@ BOOST_FIXTURE_TEST_CASE(v2_snapshot_crypto_warmup_is_advisory,
         BOOST_CHECK(result.spent_outputs.empty());
     };
     auto tx = MakeTransactionRef(NativeBenchmarkSpend(
-        *funding, 0, {funding->vout[0].nValue - 10000 * SATOSHI}));
+        *funding, 0, {funding->vout[0].nValue - 15000 * SATOSHI}));
     const auto entry = entry_for(*tx, funding->vout[0]);
     BOOST_REQUIRE(!cache.Get(entry, false));
     // A fully published context can finish preparation while a different
@@ -1200,7 +1200,7 @@ BOOST_FIXTURE_TEST_CASE(v2_snapshot_crypto_warmup_is_advisory,
     SmtInsert(changed->tip_utxo_root, changed_coin);
     publisher.Publish(changed);
     auto tx2 = MakeTransactionRef(NativeBenchmarkSpend(
-        *funding, 0, {funding->vout[0].nValue - 10001 * SATOSHI}));
+        *funding, 0, {funding->vout[0].nValue - 15001 * SATOSHI}));
     const auto entry2 = entry_for(*tx2, funding->vout[0]);
     warm(tx2);
     BOOST_CHECK(!cache.Get(entry2, false));
@@ -1222,7 +1222,7 @@ BOOST_FIXTURE_TEST_CASE(v2_snapshot_crypto_warmup_is_advisory,
         if (scenario == 3) incomplete->tip_utxo_root.reset();
         publisher.Publish(incomplete);
         auto fallback_tx = MakeTransactionRef(NativeBenchmarkSpend(*funding, 0,
-            {funding->vout[0].nValue - (10002 + scenario) * SATOSHI}));
+            {funding->vout[0].nValue - (15002 + scenario) * SATOSHI}));
         const auto fallback_entry = entry_for(*fallback_tx, funding->vout[0]);
         BOOST_REQUIRE(!cache.Get(fallback_entry, false));
         warm(fallback_tx);
@@ -1231,7 +1231,7 @@ BOOST_FIXTURE_TEST_CASE(v2_snapshot_crypto_warmup_is_advisory,
     BOOST_CHECK_EQUAL(m_node.mempool->size(), 0U);
     publisher.Publish(original);
     auto invalid = NativeBenchmarkSpend(*funding, 0,
-        {funding->vout[0].nValue - 10010 * SATOSHI});
+        {funding->vout[0].nValue - 15010 * SATOSHI});
     invalid.vin[0].vWitnesses[0].arguments[0][10] ^= 1;
     auto invalid_tx = MakeTransactionRef(std::move(invalid));
     warm(invalid_tx);
@@ -1248,7 +1248,7 @@ BOOST_FIXTURE_TEST_CASE(v2_snapshot_crypto_warmup_is_advisory,
     const auto with_parent = publisher.Load();
     BOOST_REQUIRE(with_parent->entry_tree->get(Uint256RadixKey(tx->GetId())));
     auto child = MakeTransactionRef(NativeBenchmarkSpend(*tx, 0,
-        {tx->vout[0].nValue - 10000 * SATOSHI}));
+        {tx->vout[0].nValue - 15000 * SATOSHI}));
     const auto child_entry = entry_for(*child, tx->vout[0]);
     warm(child);
     BOOST_CHECK(cache.Get(child_entry, false));
@@ -1256,7 +1256,7 @@ BOOST_FIXTURE_TEST_CASE(v2_snapshot_crypto_warmup_is_advisory,
     // absent leaves fall back and resolve the actual unconfirmed parent.
     publisher.Publish(original);
     auto child2 = MakeTransactionRef(NativeBenchmarkSpend(*tx, 0,
-        {tx->vout[0].nValue - 10001 * SATOSHI}));
+        {tx->vout[0].nValue - 15001 * SATOSHI}));
     const auto child2_entry = entry_for(*child2, tx->vout[0]);
     warm(child2);
     BOOST_CHECK(cache.Get(child2_entry, false));
@@ -1280,7 +1280,7 @@ BOOST_FIXTURE_TEST_CASE(v2_async_admission_prepares_without_cs_main,
     WITH_LOCK(cs_main, ::node::PublishChainTipSnapshot(
         *m_node.chainman, m_node.mempool.get()));
     const auto spend = MakeTransactionRef(NativeBenchmarkSpend(
-        *funding, 0, {funding->vout[0].nValue - 10000 * SATOSHI}));
+        *funding, 0, {funding->vout[0].nValue - 15000 * SATOSHI}));
     BOOST_REQUIRE(m_node.args);
     BOOST_REQUIRE(m_node.args->GetBoolArg("-parallelmempool", ::node::DEFAULT_PARALLEL_MEMPOOL));
     m_node.rpc_admission = std::make_unique<::node::RpcAdmissionDispatcher>();
@@ -1675,7 +1675,7 @@ BOOST_FIXTURE_TEST_CASE(v2_kernel_throughput_benchmark, TestChain100Setup) {
     for (size_t i = 0; i < kValTxCount; ++i) {
         auto tx = NativeBenchmarkSpend(*fanout_txs[i / kOutsPerFanout],
                                        uint32_t(i % kOutsPerFanout),
-                                       {per_out - 10000 * SATOSHI});
+                                       {per_out - 15000 * SATOSHI});
         signed_txs.push_back(MakeTransactionRef(tx));
         signed_mtxs.push_back(std::move(tx));
     }
@@ -2070,7 +2070,7 @@ BOOST_FIXTURE_TEST_CASE(v2_parallel_utxo_dependency_validation,
         uint32_t index = uint32_t(c);
         Amount value = per_chain;
         for (size_t d = 0; d < kChainDepth; ++d) {
-            value -= 10000 * SATOSHI;
+            value -= 15000 * SATOSHI;
             auto tx = NativeBenchmarkSpend(*previous, index, {value});
             previous = MakeTransactionRef(tx);
             index = 0;
@@ -2200,7 +2200,7 @@ BOOST_FIXTURE_TEST_CASE(v2_native_v7_chained_schnorr_batch_and_block,
             txin.vWitnesses = {wit};
             mtx.vin.push_back(std::move(txin));
 
-            const Amount next_val = prev_val - 10000 * SATOSHI;
+            const Amount next_val = prev_val - 15000 * SATOSHI;
             CTxOut next_txout = make_v2_txout(next_val);
             mtx.vout.push_back(next_txout);
 

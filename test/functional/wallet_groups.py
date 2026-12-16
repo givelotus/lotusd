@@ -21,14 +21,15 @@ class WalletGroupTest(BitcoinTestFramework):
         # Node 3 and node 4 prefer the cheaper of "spend only the coins
         # needed" and "spend the whole address group" unless the group costs
         # more than -maxapsfee extra. The threshold case below (10 coins on
-        # one address, 5 needed) has both candidates at the fee floor, so the
-        # group of 10 pays 9,327 atoms (93.27 display units) more than the 5
-        # needed coins (see tx6). Node 3 allows one atom less than that
-        # difference and so spends 5 coins; node 4 allows exactly that
-        # difference and so spends the whole group. Node 3's limit must also
-        # cover the 74.60 display units the 2-coin case (tx4) costs extra.
-        ["-maxapsfee=93.26"],
-        ["-maxapsfee=93.27"],
+        # one address, 1 needed) has the 1-coin send at 11,396 atoms and the
+        # 10-coin group at the fee floor of 23,302 atoms, so the group pays
+        # 11,906 atoms (119.06 display units) more than the 1 needed coin
+        # (see tx6). Node 3 allows one atom less than that difference and so
+        # spends 1 coin; node 4 allows exactly that difference and so spends
+        # the whole group. Node 3's limit also covers the 90.88 display units
+        # the 2-coin case (tx4) costs extra.
+        ["-maxapsfee=119.05"],
+        ["-maxapsfee=119.06"],
     ]
 
     rpc_timeout = 480
@@ -63,7 +64,7 @@ class WalletGroupTest(BitcoinTestFramework):
         # one output should be 0.2, the other should be ~0.3
         v = sorted([vout["value"] for vout in tx1["vout"]])
         assert_approx(v[0], vexp=200_000, vspan=100)
-        assert_approx(v[1], vexp=300_000, vspan=100)
+        assert_approx(v[1], vexp=300_000, vspan=150)  # 1-input fee: 113.96
 
         txid2 = self.nodes[2].sendtoaddress(self.nodes[0].getnewaddress(), 200000)
         tx2 = self.nodes[2].getrawtransaction(txid2, True)
@@ -73,7 +74,7 @@ class WalletGroupTest(BitcoinTestFramework):
         # one output should be 0.2, the other should be ~1.3
         v = sorted([vout["value"] for vout in tx2["vout"]])
         assert_approx(v[0], vexp=200_000, vspan=100)
-        assert_approx(v[1], vexp=1_300_000, vspan=200)  # 2-input fee: 172.28
+        assert_approx(v[1], vexp=1_300_000, vspan=250)  # 2-input fee: 204.84
 
         # Test 'avoid partial if warranted, even if disabled'
         self.sync_all()
@@ -86,10 +87,10 @@ class WalletGroupTest(BitcoinTestFramework):
         # - C0 1.0      - E1 0.5
         # - C1 0.5      - F  ~1.3
         # - D ~0.3
-        assert_approx(self.nodes[1].getbalance(), vexp=4_300_000, vspan=100)
+        assert_approx(self.nodes[1].getbalance(), vexp=4_300_000, vspan=150)
         assert_approx(
-            self.nodes[2].getbalance(), vexp=4_300_000, vspan=200
-        )  # 2-input fee: 172.28
+            self.nodes[2].getbalance(), vexp=4_300_000, vspan=250
+        )  # 2-input fee: 204.84
         # Sending 1.4 btc should pick one 1.0 + one more. For node #1,
         # this could be (A / B0 / C0) + (B1 / C1 / D). We ensure that it is
         # B0 + B1 or C0 + C1, because this avoids partial spends while not being
@@ -102,7 +103,7 @@ class WalletGroupTest(BitcoinTestFramework):
         # the accumulated value should be 1.5, so the outputs should be
         # ~0.1 and 1.4 and should come from the same destination
         values = sorted([vout["value"] for vout in tx3["vout"]])
-        assert_approx(values[0], vexp=100_000, vspan=200)  # 2-input fee: 172.28
+        assert_approx(values[0], vexp=100_000, vspan=250)  # 2-input fee: 204.84
         assert_approx(values[1], vexp=1_400_000, vspan=100)
 
         input_txids = [vin["txid"] for vin in tx3["vin"]]
@@ -114,18 +115,18 @@ class WalletGroupTest(BitcoinTestFramework):
         # Node 2 enforces avoidpartialspends so needs no checking here
 
         # Test wallet option maxapsfee with Node 3. Two 1.0 coins on one
-        # address and a send of 0.1: spending one coin pays 9,768 atoms
-        # (97.68 display units); spending both pays 17,228. Two coins cost
+        # address and a send of 0.1: spending one coin pays 11,396 atoms
+        # (113.96 display units); spending both pays 20,484. Two coins cost
         # more than one: with at most as many inputs as outputs there is no
         # coin discount, so the fee is the cost times the relay rate. The
-        # group costs 7,460 atoms (74.60) more and node 3's -maxapsfee
+        # group costs 9,088 atoms (90.88) more and node 3's -maxapsfee
         # allows it.
         addr_aps = self.nodes[3].getnewaddress()
         self.nodes[0].sendtoaddress(addr_aps, 1000000)
         self.nodes[0].sendtoaddress(addr_aps, 1000000)
         self.generate(self.nodes[0], 1)
         with self.nodes[3].assert_debug_log(
-            ["Fee non-grouped = 9768, grouped = 17228, using grouped"]
+            ["Fee non-grouped = 11396, grouped = 20484, using grouped"]
         ):
             txid4 = self.nodes[3].sendtoaddress(self.nodes[0].getnewaddress(), 100_000)
         tx4 = self.nodes[3].getrawtransaction(txid4, True)
@@ -138,13 +139,13 @@ class WalletGroupTest(BitcoinTestFramework):
         # max(floor, cost * 14.8 - 10,000 * coins removed net) atoms, where
         # the floor is a quarter of the relay rate (3.7 per cost unit) and
         # each coin removed net (inputs minus outputs) discounts 10,000 atoms.
-        # Spending 3 of 5 coins pays 14,687; spending all 5 pays the floor,
-        # 9,904. So the wallet takes the group whatever -maxapsfee says.
+        # Spending 3 of 5 coins pays 19,571; spending all 5 pays 17,745.
+        # So the wallet takes the group whatever -maxapsfee says.
         addr_aps2 = self.nodes[3].getnewaddress()
         [self.nodes[0].sendtoaddress(addr_aps2, 1_000_000) for _ in range(5)]
         self.generate(self.nodes[0], 1)
         with self.nodes[3].assert_debug_log(
-            ["Fee non-grouped = 14687, grouped = 9904, using grouped"]
+            ["Fee non-grouped = 19571, grouped = 17745, using grouped"]
         ):
             txid5 = self.nodes[3].sendtoaddress(
                 self.nodes[0].getnewaddress(), 2_950_000
@@ -154,34 +155,35 @@ class WalletGroupTest(BitcoinTestFramework):
         assert_equal(5, len(tx5["vin"]))
         assert_equal(2, len(tx5["vout"]))
 
-        # With 10 coins on an address and a send that needs 5 of them, both
-        # candidates pay the floor, which grows by about 1,865 atoms per
-        # input: 5 coins pay 9,904 atoms, all 10 pay 19,231 atoms. Node 3
-        # allows 1 atom less than the difference and picks non-grouped.
+        # With 10 coins of 5,000,000 on an address and a send of 4,500,000
+        # (more than node 3's earlier change coins combined, so only 1 of the
+        # 10 coins is needed), 1 coin pays 11,396 atoms while all 10 hit the
+        # fee floor at 23,302 atoms (11,906 atoms extra). Node 3 allows 1 atom
+        # less than the difference and picks non-grouped.
         addr_aps3 = self.nodes[3].getnewaddress()
-        [self.nodes[0].sendtoaddress(addr_aps3, 1_000_000) for _ in range(10)]
+        [self.nodes[0].sendtoaddress(addr_aps3, 5_000_000) for _ in range(10)]
         self.generate(self.nodes[0], 1)
         with self.nodes[3].assert_debug_log(
-            ["Fee non-grouped = 9904, grouped = 19231, using non-grouped"]
+            ["Fee non-grouped = 11396, grouped = 23302, using non-grouped"]
         ):
             txid6 = self.nodes[3].sendtoaddress(
-                self.nodes[0].getnewaddress(), 4_950_000
+                self.nodes[0].getnewaddress(), 4_500_000
             )
         tx6 = self.nodes[3].getrawtransaction(txid6, True)
-        # tx6 should have 5 inputs and 2 outputs
-        assert_equal(5, len(tx6["vin"]))
+        # tx6 should have 1 input and 2 outputs
+        assert_equal(1, len(tx6["vin"]))
         assert_equal(2, len(tx6["vout"]))
 
         # Node 4 allows exactly the difference and crosses the threshold
         # from non-grouped to grouped.
         addr_aps4 = self.nodes[4].getnewaddress()
-        [self.nodes[0].sendtoaddress(addr_aps4, 1_000_000) for _ in range(10)]
+        [self.nodes[0].sendtoaddress(addr_aps4, 5_000_000) for _ in range(10)]
         self.generate(self.nodes[0], 1)
         with self.nodes[4].assert_debug_log(
-            ["Fee non-grouped = 9904, grouped = 19231, using grouped"]
+            ["Fee non-grouped = 11396, grouped = 23302, using grouped"]
         ):
             txid7 = self.nodes[4].sendtoaddress(
-                self.nodes[0].getnewaddress(), 4_950_000
+                self.nodes[0].getnewaddress(), 4_500_000
             )
         tx7 = self.nodes[4].getrawtransaction(txid7, True)
         # tx7 should have 10 inputs and 2 outputs
