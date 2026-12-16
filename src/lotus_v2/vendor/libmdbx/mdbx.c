@@ -15925,6 +15925,8 @@ uint32_t combine_durability_flags(const uint32_t a, const uint32_t b) {
 /// \copyright SPDX-License-Identifier: Apache-2.0
 /// \author Леонид Юрьев aka Leonid Yuriev <leo@yuriev.ru> \date 2015-2026
 
+#include "mdbx_bounds.h"
+
 /* check against https://libmdbx.dqdkfa.ru/dead-github/issues/269 */
 static bool coherency_check(const MDBX_env *env, const txnid_t txnid, const volatile tree_t *trees,
                             const volatile meta_t *meta, bool report) {
@@ -15977,7 +15979,8 @@ static bool coherency_check(const MDBX_env *env, const txnid_t txnid, const vola
    * в пределах текущего отображения. Иначе возможны SIGSEGV до переноса
    * вызова coherency_check_head() после dxb_resize() внутри txn_renew(). */
   if (likely(freedb_root && freedb_mod_txnid &&
-             (size_t)ptr_dist(env->dxb_mmap.base, freedb_root) < env->dxb_mmap.limit)) {
+             mdbx_page_backed((size_t)ptr_dist(freedb_root, env->dxb_mmap.base), env->ps,
+                              env->dxb_mmap.current, env->dxb_mmap.limit))) {
     VALGRIND_MAKE_MEM_DEFINED(freedb_root, sizeof(freedb_root->txnid));
     MDBX_ASAN_UNPOISON_MEMORY_REGION(freedb_root, sizeof(freedb_root->txnid));
     const txnid_t root_txnid = freedb_root->txnid;
@@ -15992,7 +15995,8 @@ static bool coherency_check(const MDBX_env *env, const txnid_t txnid, const vola
     }
   }
   if (likely(maindb_root && maindb_mod_txnid &&
-             (size_t)ptr_dist(env->dxb_mmap.base, maindb_root) < env->dxb_mmap.limit)) {
+             mdbx_page_backed((size_t)ptr_dist(maindb_root, env->dxb_mmap.base), env->ps,
+                              env->dxb_mmap.current, env->dxb_mmap.limit))) {
     VALGRIND_MAKE_MEM_DEFINED(maindb_root, sizeof(maindb_root->txnid));
     MDBX_ASAN_UNPOISON_MEMORY_REGION(maindb_root, sizeof(maindb_root->txnid));
     const txnid_t root_txnid = maindb_root->txnid;
