@@ -572,16 +572,18 @@ BOOST_AUTO_TEST_CASE(db_value_structs_golden) {
 
 BOOST_AUTO_TEST_CASE(hex_and_bytes) {
     BOOST_CHECK_EQUAL(HexEncode(Bytes{0x00, 0xab, 0xff}), "00abff");
+    BOOST_CHECK_EQUAL(HexEncodeRev(Bytes{0x00, 0xab, 0xff}), "ffab00");
     BOOST_CHECK(*HexDecode("00ABff") == (Bytes{0x00, 0xab, 0xff}));
     BOOST_CHECK(!HexDecode("abc"));
     BOOST_CHECK(!HexDecode("zz"));
     Hash32 h;
     h.b[0] = 0x01;
     h.b[31] = 0xfe;
-    // A hash is written as its bytes in order, first byte first.
-    BOOST_CHECK_EQUAL(HashToHex(h).substr(0, 2), "01");
-    BOOST_CHECK_EQUAL(HashToHex(h).substr(62, 2), "fe");
-    BOOST_CHECK_EQUAL(HashToHex(h), HexEncode(h));
+    // A hash is written in text with its bytes reversed, last byte first.
+    BOOST_CHECK_EQUAL(HashToHex(h).substr(0, 2), "fe");
+    BOOST_CHECK_EQUAL(HashToHex(h).substr(62, 2), "01");
+    BOOST_CHECK_EQUAL(HashToHex(h), HexEncodeRev(h.b));
+    BOOST_CHECK_NE(HashToHex(h), HexEncode(h));
     BOOST_CHECK(ToBe<uint32_t>(0x01020304) ==
                 (std::array<uint8_t, 4>{1, 2, 3, 4}));
     BOOST_CHECK(ToLe<int64_t>(-2) ==
