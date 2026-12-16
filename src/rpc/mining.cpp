@@ -1291,11 +1291,10 @@ static RPCHelpMan getblocktemplate() {
                                "transaction data encoded in hexadecimal "
                                "(byte-for-byte)"},
                               {RPCResult::Type::STR_HEX, "txid",
-                               "transaction id: the hex of its bytes in "
-                               "digest order"},
+                               "transaction id encoded in little-endian "
+                               "hexadecimal"},
                               {RPCResult::Type::STR_HEX, "hash",
-                               "transaction hash: the hex of its bytes in "
-                               "digest order"},
+                               "hash encoded in little-endian hexadecimal"},
                               {RPCResult::Type::ARR,
                                "depends",
                                "array of numbers",
