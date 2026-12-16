@@ -4220,7 +4220,9 @@ RPCHelpMan getaddressinfo() {
                 }
                 ret.pushKV("native", true);
                 ret.pushKV("type", int(native->type));
-                ret.pushKV("root", HexStr(policy.branches[0]));
+                ret.pushKV("root",
+                           uint256(Span<const uint8_t>(policy.branches[0]))
+                               .GetHex());
                 ret.pushKV("scriptPubKey", HexStr(txout.scriptPubKey));
                 const bool is_mine = known_policy &&
                                      bool(mine & ISMINE_SPENDABLE) &&
