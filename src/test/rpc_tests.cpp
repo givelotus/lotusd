@@ -9,6 +9,7 @@
 #include <rpc/util.h>
 
 #include <chainparams.h>
+#include <validation.h>
 #include <common/args.h>
 #include <config.h>
 #include <interfaces/chain.h>
@@ -119,6 +120,28 @@ UniValue RPCTestingSetup::CallRPC(const std::string &args) {
 }
 
 BOOST_FIXTURE_TEST_SUITE(rpc_tests, RPCTestingSetup)
+
+BOOST_AUTO_TEST_CASE(vm_profile_digest_uses_hash_display_order) {
+    const auto digest = lotus::v2::VmProfileDigest(NodeV2VmProfile(), NodeV2VmCost());
+    const std::vector<uint8_t> displayed(digest.rbegin(), digest.rend());
+    BOOST_CHECK_EQUAL(CallRPC("getvmprofile")["profile_digest"].get_str(),
+                      HexStr(displayed));
+}
+
+BOOST_AUTO_TEST_CASE(genesis_transactions_are_not_retrievable) {
+    const auto &genesis = m_node.chainman->GetParams().GenesisBlock();
+    BOOST_REQUIRE_EQUAL(genesis.vtx.size(), 2U);
+    for (const auto &tx : genesis.vtx) {
+        const std::string query = "getrawtransaction " + tx->GetId().ToString();
+        for (const auto &suffix : {std::string{}, " 0 " + genesis.GetHash().ToString()}) {
+            BOOST_CHECK_EXCEPTION(
+                CallRPC(query + suffix), std::runtime_error,
+                [](const std::runtime_error &e) {
+                    return std::string(e.what()).find("The genesis block") == 0;
+                });
+        }
+    }
+}
 
 BOOST_AUTO_TEST_CASE(rpc_namedparams) {
     const std::vector<std::pair<std::string, bool>> arg_names{{"arg1", false},
