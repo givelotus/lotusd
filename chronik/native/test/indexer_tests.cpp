@@ -525,14 +525,14 @@ BOOST_AUTO_TEST_CASE(token_index_unavailable_fails_closed) {
 // ---------------------------------------------------------------------------
 
 BOOST_AUTO_TEST_CASE(block_events_publish_after_commit) {
-    Env env("indexer-block-events");
+    Env env("indexer-block-events", 2);
     auto ix = env.OpenSynced();
     auto block_rx = ix->Impl().Subs().Write()->SubToBlockMsgs();
     auto txs_rx = ix->Impl().Subs().Write()->SubToTxMsgs();
     std::mt19937_64 rng(12);
-    Block block = env.host.RandomBlock(rng, 0);
+    Block block = env.host.RandomBlock(rng, 1);
     while (block.txs.size() < 2) {
-        block = env.host.RandomBlock(rng, 0);
+        block = env.host.RandomBlock(rng, 1);
     }
     env.host.Extend(block);
     // Subscribe to the coinbase's script; the waker must see committed data
@@ -541,12 +541,12 @@ BOOST_AUTO_TEST_CASE(block_events_publish_after_commit) {
     std::optional<int32_t> tip_seen_by_waker;
     block_rx.SetWaker([&] { tip_seen_by_waker = Tip(*ix)->height; });
     ix->OnBlockConnected(block);
-    BOOST_CHECK(tip_seen_by_waker == 1);
+    BOOST_CHECK(tip_seen_by_waker == 2);
     auto msgs = Drain(block_rx);
     BOOST_REQUIRE_EQUAL(msgs.size(), 1u);
     BOOST_CHECK(msgs[0].msg_type == BlockMsgType::Connected);
     BOOST_CHECK(msgs[0].hash == block.info.hash);
-    BOOST_CHECK_EQUAL(msgs[0].height, 1);
+    BOOST_CHECK_EQUAL(msgs[0].height, 2);
     BOOST_CHECK_EQUAL(msgs[0].timestamp, block.info.timestamp);
     BOOST_CHECK(!msgs[0].coinbase_tx);
     auto tx_msgs = Drain(txs_rx);
@@ -566,7 +566,7 @@ BOOST_AUTO_TEST_CASE(block_events_publish_after_commit) {
     BOOST_CHECK(msgs[0].msg_type == BlockMsgType::Disconnected);
     BOOST_REQUIRE(msgs[0].coinbase_tx);
     BOOST_CHECK(msgs[0].coinbase_tx->txid == block.txs[0].tx->txid);
-    BOOST_CHECK_EQUAL(Tip(*ix)->height, 0);
+    BOOST_CHECK_EQUAL(Tip(*ix)->height, 1);
     // Rust only sends block tx events on connect
     BOOST_CHECK(Drain(txs_rx).empty());
 
