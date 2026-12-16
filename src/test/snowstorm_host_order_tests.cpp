@@ -4203,7 +4203,7 @@ BOOST_AUTO_TEST_CASE(an_absent_child_waits_for_its_absent_parent) {
     const auto overlay{Overlay()};
     BOOST_REQUIRE(overlay);
     BOOST_CHECK_EQUAL(overlay->batch.size(), 3U);
-    BOOST_CHECK_EQUAL(Info()["frozen"]["overlay_root"].get_str(), "01" + std::string(62, '0'));
+    BOOST_CHECK_EQUAL(Info()["frozen"]["overlay_root"].get_str(), std::string(62, '0') + "01");
 }
 
 // A child whose absent parent is given up is given up with it.

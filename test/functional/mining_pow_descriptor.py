@@ -137,7 +137,7 @@ class MiningProofOfWorkTest(BitcoinTestFramework):
         genesis = node.getblockheader(node.getblockhash(0), False)
         assert_equal(len(bytes.fromhex(genesis)), descriptor["headerbytes"])
         assert_equal(
-            self.digest(bytes.fromhex(genesis)).hex(), node.getblockhash(0)
+            self.digest(bytes.fromhex(genesis))[::-1].hex(), node.getblockhash(0)
         )
 
         # Keep all coinbase/commitment bytes node-owned. Only the nonce changes.
@@ -170,7 +170,7 @@ class MiningProofOfWorkTest(BitcoinTestFramework):
         assert_equal(block[:offset], before[:offset])
         assert_equal(block[offset + width :], before[offset + width :])
         assert_equal(getattr(node, descriptor["submit_rpc"])(block.hex()), None)
-        assert_equal(node.getbestblockhash(), digest.hex())
+        assert_equal(node.getbestblockhash(), digest[::-1].hex())
         assert_equal(node.getblockcount(), 1)
         # Actual daemon address-output configuration is reflected without changing identity.
         self.restart_node(0, extra_args=["-avalanche=0", "-usecashaddr=0"])

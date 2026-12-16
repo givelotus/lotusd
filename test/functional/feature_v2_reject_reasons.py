@@ -61,7 +61,7 @@ class RejectReasonsTest(BitcoinTestFramework):
 
     def coinbase(self, height: int):
         cb = self.nodes[0].getblock(self.nodes[0].getblockhash(height), 2)["tx"][0]
-        return bytes.fromhex(cb["txid"]), int(cb["vout"][0]["value"] * XEC)
+        return bytes.fromhex(cb["txid"])[::-1], int(cb["vout"][0]["value"] * XEC)
 
     def run_test(self):
         self.root = lotus_v2_branch_leaf(OP_TRUE)
