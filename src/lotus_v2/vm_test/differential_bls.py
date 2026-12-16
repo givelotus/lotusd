@@ -31,7 +31,7 @@ BAD_G1 = [bytes.fromhex(c["point"]) for c in vectors["decode_g1"] if not c["vali
 BAD_G2 = [bytes.fromhex(c["point"]) for c in vectors["decode_g2"] if not c["valid"]]
 # The runner's --bigint profile: 32 stack items, 2,048-byte elements,
 # 8,192 script bytes.
-MAX_MSM, MAX_PAIRS = 15, 15
+MAX_MSM = 15
 
 
 def push(data: bytes) -> bytes:
@@ -92,8 +92,10 @@ def run(script: bytes, args, expect_ok: bool, what: str) -> None:
     global cases
     cases += 1
     script = b"".join(push(a) for a in args) + script
-    out = subprocess.run([runner, "--bigint", script.hex(), "0", "0"],
-                         capture_output=True, text=True).stdout.strip()
+    # At 16 pairs or 32 terms the count itself exceeds the small stack.
+    mode = "--charge-approved-full" if len(args) >= 32 else "--bigint"
+    out = subprocess.check_output([runner, mode, script.hex(), "0", "0"],
+                                  text=True).split()[0]
     want = "S" if expect_ok else "I"
     if out != want:
         failures.append(f"{what}: reference {want}, native {out}")
@@ -128,6 +130,12 @@ def pairing_case(pairs, k=None) -> None:
         script += b"\x9c"
     run(script, args, result is not None, f"pairing of {len(pairs)}, k={k}")
 
+
+# Valid terms exercise both sides of the native Pippenger threshold.
+for size in (31, 32, 64):
+    msm_case([(g1(i), (i + 1).to_bytes(32, "little"))
+              for i in range(1, size + 1)])
+pairing_case([(g1(1), g2(1)), (g1(-1), g2(1))] * 8)
 
 for _ in range(300):
     n = rng.randrange(1, MAX_MSM + 1)
