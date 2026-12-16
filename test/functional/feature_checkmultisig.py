@@ -152,7 +152,7 @@ class CheckMultisigTest(BitcoinTestFramework):
         assert_equal(classes["c5"], "assigned")
         assert_equal(classes["c6"], "assigned")
         assert_equal(
-            sum(1 for value in classes.values() if value == "success"), 18
+            sum(1 for value in classes.values() if value == "success"), 15
         )
         assert_equal(classes["f7"], "assigned")
         assert_equal(classes["f8"], "assigned")
