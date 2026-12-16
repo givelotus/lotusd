@@ -188,16 +188,18 @@ BOOST_AUTO_TEST_CASE(explicit_genesis_complete_spend_disconnect_reopen) {
     BOOST_CHECK(Fails([&] { service->QueryBranches(Request(true)); }));
     BOOST_CHECK(Fails(
         [&] { service->InitializeGenesis(Block(99, 0, 99, 10, {})); }));
-    service->InitializeGenesis(Block(2, 0, 2, 10, {}));
+    service->InitializeGenesis(
+        f::NativeBlock{Tip(2, 0), Tip(2, 0), {}, Header(0, 2)});
+    service->ConnectBlock(Block(3, 1, 2, 10, {}));
     const f::BranchPage page = service->QueryBranches(Request(true));
     BOOST_REQUIRE_EQUAL(page.matches.size(), 1u);
     BOOST_CHECK_EQUAL(Output::Decode(page.matches[0].wire)->value, UINT64_MAX);
     BOOST_CHECK(page.encoded_bytes <= 4096);
     const f::Continuation cursor = page.cursor;
-    BOOST_CHECK(service->GetStatus(Tip(2, 0)).ready);
-    BOOST_CHECK(!service->GetStatus(Tip(4, 1)).ready);
+    BOOST_CHECK(service->GetStatus(Tip(3, 1)).ready);
+    BOOST_CHECK(!service->GetStatus(Tip(4, 2)).ready);
     const f::Input input{Fill32(10), 0, 3};
-    service->ConnectBlock(Block(4, 1, 2, 12, {input}));
+    service->ConnectBlock(Block(4, 2, 3, 12, {input}));
     f::BranchRequest stale = Request(true);
     stale.cursor = cursor;
     BOOST_CHECK(Fails([&] { service->QueryBranches(stale); }));
@@ -211,16 +213,16 @@ BOOST_AUTO_TEST_CASE(explicit_genesis_complete_spend_disconnect_reopen) {
         // Rust moves the clone into the thread; it must not outlive it.
         const V2Service shared = service->CloneShared();
         bool shared_ready = false;
-        std::thread([&] { shared_ready = shared.GetStatus(Tip(4, 1)).ready; })
+        std::thread([&] { shared_ready = shared.GetStatus(Tip(4, 2)).ready; })
             .join();
         BOOST_CHECK(shared_ready);
     }
-    service->DisconnectBlock(Tip(4, 1));
+    service->DisconnectBlock(Tip(4, 2));
     BOOST_CHECK(service->QueryBranches(Request(true)).matches[0].txid ==
                 Fill32(10));
     service.reset();
     service = Open(path, TestBinding(), false, Limits());
-    BOOST_CHECK(service->GetStatus(Tip(2, 0)).ready);
+    BOOST_CHECK(service->GetStatus(Tip(3, 1)).ready);
     service.reset();
     f::Binding foreign = TestBinding();
     foreign.profile.fill(42);
@@ -233,19 +235,21 @@ BOOST_AUTO_TEST_CASE(input_and_response_caps_preserve_checkpoint) {
     f::ServiceLimits caps = Limits();
     caps.changes = 1;
     auto service = Open(path, TestBinding(), true, caps);
-    service->InitializeGenesis(Block(2, 0, 2, 10, {}));
-    f::NativeBlock large = Block(4, 1, 2, 12, {});
+    service->InitializeGenesis(
+        f::NativeBlock{Tip(2, 0), Tip(2, 0), {}, Header(0, 2)});
+    service->ConnectBlock(Block(3, 1, 2, 10, {}));
+    f::NativeBlock large = Block(4, 2, 3, 12, {});
     large.transactions[0].outputs.push_back(
         f::NativeOutput{std::vector<uint8_t>(MAX_COIN_OUTPUT_BYTES + 1, 0)});
     BOOST_CHECK(Fails([&] { service->ConnectBlock(large); }));
-    f::NativeBlock oversized = Block(4, 1, 2, 12, {});
+    f::NativeBlock oversized = Block(4, 2, 3, 12, {});
     oversized.transactions[0].outputs[0].wire =
         std::vector<uint8_t>(MAX_COIN_OUTPUT_BYTES + 1, 0);
     BOOST_CHECK(Fails([&] { service->ConnectBlock(oversized); }));
-    f::NativeBlock malformed = Block(4, 1, 2, 12, {});
+    f::NativeBlock malformed = Block(4, 2, 3, 12, {});
     malformed.transactions[0].index = 7;
     BOOST_CHECK(Fails([&] { service->ConnectBlock(malformed); }));
-    BOOST_CHECK(service->GetStatus(Tip(2, 0)).ready);
+    BOOST_CHECK(service->GetStatus(Tip(3, 1)).ready);
     f::BranchRequest invalid = Request(true);
     invalid.positions = {f::Position{4, {f::Root{Fill32(9)}}}};
     BOOST_CHECK(Fails([&] { service->QueryBranches(invalid); }));
@@ -262,9 +266,11 @@ BOOST_AUTO_TEST_CASE(input_and_response_caps_preserve_checkpoint) {
 BOOST_AUTO_TEST_CASE(exact_transport_response_and_block_boundaries) {
     V2TempDir path("service");
     auto service = Open(path, TestBinding(), true, Limits());
-    const f::NativeBlock genesis = Block(2, 0, 2, 10, {});
-    BOOST_CHECK_EQUAL(genesis.transactions[0].outputs[0].wire.size(), 45u);
-    service->InitializeGenesis(genesis);
+    service->InitializeGenesis(
+        f::NativeBlock{Tip(2, 0), Tip(2, 0), {}, Header(0, 2)});
+    const f::NativeBlock block1 = Block(3, 1, 2, 10, {});
+    BOOST_CHECK_EQUAL(block1.transactions[0].outputs[0].wire.size(), 45u);
+    service->ConnectBlock(block1);
     const f::BranchPage page = service->QueryBranches(Request(true));
     const auto encoded = EncodedPage(page);
     BOOST_CHECK_EQUAL(encoded.size(), 618u);
