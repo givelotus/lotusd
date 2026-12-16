@@ -76,8 +76,14 @@ was in it, and more.
     (`body-too-large`); a share's fields may also be sent in the query
     string with no body. The embedded wallet's browser miner handles all
     of these.
-- Mainnet's seed is `mainnet.lotus.net`. Mainnet still cannot be started:
-  its genesis block is not yet set.
+- Mainnet's seed is `mainnet.lotus.net`. Mainnet's genesis block restores
+  its two symbolic transactions: the coinbase carries `"In the beginning was
+  the Logos"`, pushes the Lotus Legacy mainnet genesis id, and pays 50 coins
+  to Satoshi's 2009 genesis key; a second version 1 transaction spends
+  Bitcoin's genesis coinbase output back to Satoshi's key (`"Returned to
+  sender"`). Both transactions are symbolic only and add nothing to the coin
+  set or supply. Testnet and regtest genesis blocks are unchanged. Mainnet
+  still cannot be started: its genesis nonce and id are not yet set.
 
 # Bitcoin ABC 0.34.6 Release Notes
 

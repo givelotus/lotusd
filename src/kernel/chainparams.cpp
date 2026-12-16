@@ -71,26 +71,28 @@ static lotus::v2::MonetaryState RegtestMonetaryStateAt(int height) {
 }
 
 /**
- * A network's genesis block. It has no previous block and one transaction, a
- * version 7 coinbase that names the zero parent at height 0, carries the
- * network's message as its coinbase data and claims nothing: its one output
- * is an empty burn. Genesis is never connected, so it creates no coins; the
- * first coins are block 1's.
+ * A network's genesis block. It has no previous block and begins with a
+ * version 7 coinbase that names the zero parent at height 0. Genesis is never
+ * connected, so it creates no coins and adds nothing to the supply regardless
+ * of its outputs or any symbolic extra transactions; the first spendable coins
+ * are block 1's.
  *
  * The caller selects the network's chain id and monetary profile first: the
  * transaction, the state root and the block id all commit to them.
  */
-static CBlock CreateGenesisBlock(const char *message, uint64_t nTime,
-                                 uint64_t nNonce, uint32_t nBits) {
+static CBlock CreateGenesisBlock(std::vector<uint8_t> coinbaseData,
+                                 const CScript &genesisOutputScript,
+                                 Amount genesisReward, uint64_t nTime,
+                                 uint64_t nNonce, uint32_t nBits,
+                                 std::vector<CTransactionRef> extraTxs = {}) {
     CMutableTransaction coinbase;
     coinbase.nVersion = 7;
     coinbase.vin.resize(1);
     coinbase.vin[0].prevout = COutPoint(TxId(), 0);
     coinbase.vin[0].nFlags = 2;
     coinbase.vin[0].fHasCoinbaseData = true;
-    coinbase.vin[0].vCoinbaseData = MessageBytes(message);
-    coinbase.vout.push_back(
-        V0LeafOutput(Amount::zero(), CScript() << OP_RETURN));
+    coinbase.vin[0].vCoinbaseData = std::move(coinbaseData);
+    coinbase.vout.push_back(V0LeafOutput(genesisReward, genesisOutputScript));
 
     CBlock genesis;
     genesis.SetBlockTime(nTime);
@@ -100,6 +102,9 @@ static CBlock CreateGenesisBlock(const char *message, uint64_t nTime,
     genesis.nHeight = 0;
     genesis.hashPrevBlock = BlockHash();
     genesis.vtx.push_back(MakeTransactionRef(std::move(coinbase)));
+    for (auto &tx : extraTxs) {
+        genesis.vtx.push_back(std::move(tx));
+    }
     genesis.hashMerkleRoot = BlockMerkleRoot(genesis);
     genesis.hashStateRoot =
         ComputeV2BlockStateRoot(genesis, BlockHash(), 0, 0, false);
@@ -264,11 +269,48 @@ public:
             const ScopedV2ChainId scoped_chain_id(m_v2_chain_id);
             const lotus::v2::ScopedMonetaryNetwork scoped_monetary(
                 m_monetary_network);
+            const CScript satoshiGenesisScript =
+                CScript() << ParseHex(
+                                 "04678afdb0fe5548271967f1a67130b7105cd6a828e039"
+                                 "09a67962e0ea1f61deb649f6bc3f4cef38c4f35504e51e"
+                                 "c112de5c384df7ba0b8d578a4c702b6bf11d5f")
+                          << OP_CHECKSIG;
+            // Lotus Legacy mainnet genesis block hash (display order:
+            // 000000000abc0cde58ee7e919d3d4de183e6844add1fd5d14b4eac89d958f470).
+            const BlockHash legacyGenesis = *BlockHash::FromHex(
+                "70f458d989ac4e4bd1d51fdd4a84e683e14d3d9d917eee58de0cbc0a00000000");
+            const CScript coinbaseScriptSig =
+                CScript() << 486604799 << CScriptNum(4)
+                          << MessageBytes("In the beginning was the Logos")
+                          << std::vector<uint8_t>(legacyGenesis.begin(),
+                                                  legacyGenesis.end());
+
+            // A plain version 1 (Bitcoin-format) transaction spending Bitcoin's
+            // genesis coinbase output (display order:
+            // 4a5e1e4baab89f3a32518a88c31bc87f618f76673e2cc77ab2127b7afdeda33b:0),
+            // named by its SHA256d. Genesis transactions are symbolic only and
+            // are never validated or added to the coin set.
+            CMutableTransaction returnToSender;
+            returnToSender.nVersion = 1;
+            returnToSender.vin.resize(1);
+            returnToSender.vin[0].prevout = COutPoint(
+                *TxId::FromHex("3ba3edfd7a7b12b27ac72c3e67768f617fc81bc3888a51"
+                               "323a9fb8aa4b1e5e4a"),
+                0);
+            returnToSender.vin[0].scriptSig =
+                CScript() << MessageBytes(
+                    "Satoshi's genesis coins, spent at last. Returned to sender.");
+            returnToSender.vout.resize(1);
+            returnToSender.vout[0].nValue = 50 * COIN;
+            returnToSender.vout[0].scriptPubKey = satoshiGenesisScript;
+
             // 2026-12-21T20:50:00Z, the December solstice.
-            genesis = CreateGenesisBlock("In the beginning was the Logos",
-                                         /*nTime=*/1797886200,
-                                         MAINNET_GENESIS_NONCE,
-                                         /*nBits=*/0x1a280830);
+            genesis = CreateGenesisBlock(
+                std::vector<uint8_t>(coinbaseScriptSig.begin(),
+                                     coinbaseScriptSig.end()),
+                satoshiGenesisScript, 50 * COIN, /*nTime=*/1797886200,
+                MAINNET_GENESIS_NONCE, /*nBits=*/0x1a280830,
+                {MakeTransactionRef(std::move(returnToSender))});
             consensus.hashGenesisBlock = genesis.GetHash();
             if (consensus.hashGenesisBlock !=
                 BlockHash(uint256S(MAINNET_GENESIS_ID))) {
@@ -387,9 +429,10 @@ public:
                 m_monetary_network);
             // 2026-12-11T00:00:00Z
             genesis = CreateGenesisBlock(
-                "11/Dec/2026 Lotus testnet: one rule in one place",
-                /*nTime=*/1796947200, TESTNET_GENESIS_NONCE,
-                /*nBits=*/0x1d050000);
+                MessageBytes(
+                    "11/Dec/2026 Lotus testnet: one rule in one place"),
+                CScript() << OP_RETURN, Amount::zero(), /*nTime=*/1796947200,
+                TESTNET_GENESIS_NONCE, /*nBits=*/0x1d050000);
             consensus.hashGenesisBlock = genesis.GetHash();
         }
         CheckGenesisTargetIsTheWorkAnchor(genesis, m_monetary_network);
@@ -507,8 +550,10 @@ public:
             const ScopedV2ChainId scoped_chain_id(m_v2_chain_id);
             const lotus::v2::ScopedMonetaryNetwork scoped_monetary(
                 m_monetary_network);
-            genesis = CreateGenesisBlock("Lotus regtest", 1296688602,
-                                         REGTEST_GENESIS_NONCE, 0x207fffff);
+            genesis = CreateGenesisBlock(MessageBytes("Lotus regtest"),
+                                         CScript() << OP_RETURN, Amount::zero(),
+                                         1296688602, REGTEST_GENESIS_NONCE,
+                                         0x207fffff);
             consensus.hashGenesisBlock = genesis.GetHash();
         }
         CheckGenesisTargetIsTheWorkAnchor(genesis, m_monetary_network);
