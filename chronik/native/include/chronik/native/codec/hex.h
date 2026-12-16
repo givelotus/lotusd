@@ -15,6 +15,8 @@ namespace chronik::native {
 
 /** Lowercase hex, like Rust's hex::encode. */
 std::string HexEncode(ByteView bytes);
+/** Hex of the bytes in reverse order (display order of a Hash32). */
+std::string HexEncodeRev(ByteView bytes);
 /** Accepts upper and lower case; nullopt on odd length or bad digit. */
 std::optional<Bytes> HexDecode(std::string_view hex);
 
