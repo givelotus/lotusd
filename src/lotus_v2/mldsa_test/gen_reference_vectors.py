@@ -7,7 +7,7 @@ independent pure-Python ML-DSA (test/functional/test_framework/fips204.py)
 from fixed seeds, for test_lotus_mldsa to reproduce byte for byte with the
 vendored C code and to verify. Each case is a key generation seed xi, a
 32-byte message, the signing randomness rnd, and the empty context (pure
-ML-DSA, the form CHECKDATASIG profiles 4 and 5 check).
+ML-DSA, the form CHECKDATASIG profiles 4, 5 and 6 check).
 
 Run from the repository root:
     python3 src/lotus_v2/mldsa_test/gen_reference_vectors.py
@@ -29,7 +29,7 @@ def stream(label: str, n: int) -> bytes:
 
 def main():
     cases = []
-    for name in ("ML-DSA-44", "ML-DSA-65"):
+    for name in ("ML-DSA-44", "ML-DSA-65", "ML-DSA-87"):
         scheme = ML_DSA(name)
         for i in range(4):
             xi = stream(f"{name} xi {i}", 32)

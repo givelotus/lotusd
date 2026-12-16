@@ -10,6 +10,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
@@ -181,6 +182,19 @@ struct DeferredSigItem {
 // VM supplies it, so that this file does not depend on the VM's curves.
 using DeferredSigVerifier = bool (*)(std::span<const DeferredSigItem>);
 
+// A BIP 363 (SHRINCS) signature whose check CHECKDATASIGVERIFY or
+// CHECKDATAMULTISIGVERIFY (algorithms 7 to 9, empty context) left to the
+// parallel batch verifier. The VM has already validated non-signature operands
+// (algorithm, 48-byte pubkey) and cheap signature framing.
+struct DeferredShrincsItem {
+    uint8_t mode{0};
+    std::array<uint8_t, 48> pubkey{};
+    // Operand bytes are immutable across execution, merging and bisection.
+    std::shared_ptr<const std::vector<uint8_t>> msg;
+    std::shared_ptr<const std::vector<uint8_t>> sig;
+};
+using DeferredShrincsVerifier = bool (*)(std::span<const DeferredShrincsItem>);
+
 // Collects BIP340 Schnorr and legacy 64-byte Schnorr (pubkey, sig64, msg32)
 // tuples from the VERIFY forms of the signature opcodes (and a terminal
 // CHECKSIG or CHECKMULTISIG, whose result is the final stack) for deferred
@@ -222,6 +236,11 @@ public:
     // is checked by the same `verifier`.
     void AddDeferred(const DeferredSigItem &item, DeferredSigVerifier verifier);
 
+    // Records a SHRINCS signature (CHECKDATASIGVERIFY / CHECKDATAMULTISIGVERIFY
+    // algorithms 7..9) for parallel VerifyAll.
+    void AddShrincsDeferred(DeferredShrincsItem item,
+                            DeferredShrincsVerifier verifier);
+
     void Reserve(size_t n) {
         items_.reserve(n);
         legacy_items_.reserve(n);
@@ -230,13 +249,15 @@ public:
         items_.clear();
         legacy_items_.clear();
         deferred_items_.clear();
+        shrincs_items_.clear();
     }
     bool Empty() const noexcept {
         return items_.empty() && legacy_items_.empty() &&
-               deferred_items_.empty();
+               deferred_items_.empty() && shrincs_items_.empty();
     }
     size_t Size() const noexcept {
-        return items_.size() + legacy_items_.size() + deferred_items_.size();
+        return items_.size() + legacy_items_.size() + deferred_items_.size() +
+               shrincs_items_.size();
     }
     const std::vector<BatchSigItem> &Items() const noexcept { return items_; }
     const std::vector<LegacyBatchSigItem> &LegacyItems() const noexcept {
@@ -244,6 +265,9 @@ public:
     }
     const std::vector<DeferredSigItem> &DeferredItems() const noexcept {
         return deferred_items_;
+    }
+    const std::vector<DeferredShrincsItem> &ShrincsItems() const noexcept {
+        return shrincs_items_;
     }
 
     void Merge(const BatchSigCollector &other);
@@ -264,6 +288,8 @@ private:
     std::vector<LegacyBatchSigItem> legacy_items_;
     std::vector<DeferredSigItem> deferred_items_;
     DeferredSigVerifier deferred_verifier_{nullptr};
+    std::vector<DeferredShrincsItem> shrincs_items_;
+    DeferredShrincsVerifier shrincs_verifier_{nullptr};
 };
 
 // Test/wallet helper. Caller supplies fresh nonce auxiliary entropy for real
