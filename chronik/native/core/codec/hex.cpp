@@ -18,6 +18,17 @@ std::string HexEncode(ByteView bytes) {
     return out;
 }
 
+std::string HexEncodeRev(ByteView bytes) {
+    std::string out;
+    out.resize(bytes.size() * 2);
+    for (size_t i = 0; i < bytes.size(); ++i) {
+        const uint8_t b = bytes[bytes.size() - 1 - i];
+        out[2 * i] = kHexDigits[b >> 4];
+        out[2 * i + 1] = kHexDigits[b & 0x0f];
+    }
+    return out;
+}
+
 static int HexDigit(char c) {
     if (c >= '0' && c <= '9') {
         return c - '0';
