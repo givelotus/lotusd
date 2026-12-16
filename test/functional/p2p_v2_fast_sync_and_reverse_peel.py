@@ -76,7 +76,7 @@ def build_v2_op_true_tx(
 
 
 def block_hash_to_v2_id(blockhash_hex: str) -> bytes:
-    return bytes.fromhex(blockhash_hex)
+    return bytes.fromhex(blockhash_hex)[::-1]
 
 
 class FastSyncPeer(P2PInterface):
@@ -209,7 +209,7 @@ class FastSyncAndReversePeelTest(BitcoinTestFramework):
             cand = build_v2_op_true_tx(
                 cb1_txid, cb1_vout, [cb1_sats - 5_000 - fee_bump]
             )
-            if bytes.fromhex(cand.txid_hex)[0] == 0x3F:
+            if (cand.txid_int & 0xFF) == 0x3F:
                 tx_3f = cand
                 break
         assert tx_3f is not None
