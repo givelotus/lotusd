@@ -179,11 +179,30 @@ int main(int argc, char **argv) {
         CHECK(res.charged && res.invocation.status == VmStatus::Success);
         CHECK(res.invocation.executed_cost <= res.enforcement_cost);
         const VmBytes verify{ModeOp(mode), 0xfc, 0x4e};
+        if (i == 0) {
+            BatchSigCollector repeated;
+            auto twice = args;
+            twice.insert(twice.end(), args.begin(), args.end());
+            const VmBytes both{ModeOp(mode), 0xfc, ModeOp(mode), 0xfc, 0x4e};
+            CHECK(Run(both, twice, &repeated).invocation.status ==
+                  VmStatus::Success);
+            const auto &items = repeated.ShrincsItems();
+            CHECK(items.size() == 2);
+            CHECK(items[0].ctx == items[1].ctx);
+            CHECK(items[0].msg == items[1].msg);
+            CHECK(items[0].sig == items[1].sig);
+            CHECK(repeated.VerifyAll());
+        }
         CHECK(Run(verify, args, &deferred_batch).invocation.status ==
               VmStatus::Success);
     }
     CHECK(deep > 0 && stateless > 0);
     CHECK(deferred_batch.ShrincsItems().size() == valid.size());
+    BatchSigCollector combined;
+    combined.Merge(deferred_batch);
+    CHECK(combined.ShrincsItems().front().sig->data() ==
+          deferred_batch.ShrincsItems().front().sig->data());
+    CHECK(combined.VerifyAll());
     CHECK(deferred_batch.VerifyAll());
     CHECK(!deferred_batch.FirstFailingIndex().has_value());
 
