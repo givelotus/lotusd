@@ -60,6 +60,7 @@ struct ReadInputsSetup : TestChain100Setup {
         Amount value;
         // The branch script of the output; empty: the key program.
         std::vector<uint8_t> script{};
+        bool burn{false};
     };
 
     static Output OutputTo(Amount value, const std::vector<uint8_t> &script) {
@@ -92,8 +93,12 @@ struct ReadInputsSetup : TestChain100Setup {
             resolved.emplace_back(s.parent->vout[s.index].ToV2Output());
         }
         for (const Paid &p : paid) {
-            tx.vout.push_back(CTxOut::FromV2Output(
-                OutputTo(p.value, p.script.empty() ? Program() : p.script)));
+            auto output = OutputTo(p.value, p.script.empty() ? Program() : p.script);
+            if (p.burn) {
+                output.flags = 2;
+                output.paths.clear();
+            }
+            tx.vout.push_back(CTxOut::FromV2Output(output));
         }
         tx.vread = reads;
         PreparedSigningContext prepared;
@@ -210,6 +215,19 @@ BOOST_AUTO_TEST_CASE(expired_coin_remains_readable) {
         BOOST_CHECK_MESSAGE(Consensus::CheckReadCoin(read, coin, height, state),
                             state.ToString());
     }
+}
+
+BOOST_AUTO_TEST_CASE(burn_output_never_becomes_readable) {
+    const auto parent = Tx({{m_coinbase_txns[0], 0}},
+                           {{10 * COIN}, {COIN, {}, true}});
+    BOOST_REQUIRE(Tip(Mine({parent})));
+    const COutPoint burn(parent.GetId(), 1);
+    BOOST_CHECK(Unspent(COutPoint(parent.GetId(), 0)));
+    BOOST_CHECK(!Unspent(burn));
+    const auto reader = Tx({{m_coinbase_txns[1], 0}}, {{COIN}}, {burn});
+    BOOST_CHECK_EQUAL(Refusal({reader}), "bad-txns-read-missing");
+    BOOST_CHECK_EQUAL(Submit(reader).m_state.GetRejectReason(),
+                      "bad-txns-read-missing");
 }
 
 BOOST_AUTO_TEST_CASE(a_read_coin_stays_in_the_coin_set) {
