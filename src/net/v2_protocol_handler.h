@@ -681,6 +681,8 @@ public:
      * newest MAX_SERVED_REPLIES, within MAX_SERVED_REPLY_BYTES in total.
      * SendServedReply sends a kept answer and says whether there was one.
      */
+    void AccountReplyBytes(NodeId peer_id, size_t bytes)
+        EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
     bool SendServedReply(CNode &pfrom, const char *msg_type,
                          const BlockHash &block)
         EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
