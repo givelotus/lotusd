@@ -8,7 +8,9 @@
 // does not matter. A waiting transaction reads only confirmed coins and is
 // evicted when a block spends one of them.
 
+#include <avalanche/processor.h>
 #include <chain.h>
+#include <interfaces/chain.h>
 #include <consensus/consensus.h>
 #include <consensus/tx_check.h>
 #include <consensus/tx_verify.h>
@@ -277,6 +279,34 @@ BOOST_AUTO_TEST_CASE(a_coin_created_in_the_block_cannot_be_read) {
     BOOST_REQUIRE(Tip(Mine({parent})));
     BOOST_CHECK_EQUAL(Admit(reader), "");
     BOOST_REQUIRE(Tip(Mine({reader})));
+}
+
+BOOST_AUTO_TEST_CASE(finalization_waits_for_the_read_coins_block) {
+    const COutPoint read(m_coinbase_txns[1]->GetId(), 0);
+    const auto reader = Tx({{m_coinbase_txns[0], 0}}, {{10 * COIN}}, {read});
+    BOOST_REQUIRE_EQUAL(Admit(reader), "");
+    bilingual_str error;
+    auto processor = avalanche::Processor::MakeProcessor(
+        *m_node.args, *m_node.chain, m_node.connman.get(), *m_node.chainman,
+        m_node.mempool.get(), *m_node.scheduler, error);
+    BOOST_REQUIRE(processor);
+    auto &pool = *m_node.mempool;
+    auto &chain = m_node.chainman->ActiveChainstate();
+    LOCK2(cs_main, pool.cs);
+    const auto it = pool.mapTx.find(reader.GetId());
+    BOOST_REQUIRE(it != pool.mapTx.end());
+    const auto &params = m_node.chainman->GetConsensus();
+    const auto &tip = *chain.m_chain.Tip();
+    const auto read_height = chain.CoinsTip().AccessCoin(read).GetHeight();
+    auto *block = chain.m_chain[read_height];
+    BOOST_REQUIRE(chain.AvalancheFinalizeBlock(block->pprev, *processor));
+    std::vector<TxId> finalized;
+    BOOST_CHECK(!pool.setAvalancheFinalized(*it, params, tip, chain, finalized));
+    BOOST_CHECK(finalized.empty());
+    BOOST_REQUIRE(chain.AvalancheFinalizeBlock(block, *processor));
+    BOOST_CHECK(pool.setAvalancheFinalized(*it, params, tip, chain, finalized));
+    BOOST_REQUIRE_EQUAL(finalized.size(), 1U);
+    BOOST_CHECK(finalized.front() == reader.GetId());
 }
 
 BOOST_AUTO_TEST_CASE(a_coin_spent_in_the_same_block_can_be_read) {

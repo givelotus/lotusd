@@ -14,6 +14,7 @@
 #include <common/args.h>
 #include <consensus/merkle.h>
 #include <consensus/validation.h>
+#include <kernel/disconnected_transactions.h>
 #include <net_processing.h>
 #include <netmessagemaker.h>
 #include <node/chainstatemanager_args.h>
@@ -22,6 +23,7 @@
 #include <policy/block/preconsensus.h>
 #include <primitives/block.h>
 #include <primitives/transaction.h>
+#include <primitives/v2_outputs.h>
 #include <protocol.h>
 #include <script/script.h>
 #include <streams.h>
@@ -646,6 +648,54 @@ BOOST_FIXTURE_TEST_CASE(
     mtx2.vout.emplace_back(20 * COIN, CScript() << OP_TRUE);
     CTransactionRef tx2 = MakeTransactionRef(std::move(mtx2));
 
+    // A finalized reader protects the coin tx1 spends until a block
+    // includes the reader too, even if the reader was just disconnected.
+    CMutableTransaction reading;
+    reading.nVersion = 7;
+    reading.vin.emplace_back(COutPoint(TxId(GetRandHash()), 0));
+    reading.vin.front().nFlags = 1;
+    lotus::v2::BranchWitness witness;
+    witness.script = {0x4e};
+    reading.vin.front().vWitnesses = {witness};
+    reading.vread = {tx1->vin.front().prevout};
+    reading.vout = {OpTrueOutput(COIN)};
+    const auto reader = MakeTransactionRef(std::move(reading));
+    TestMemPoolEntryHelper reader_helper;
+    auto reader_entry = reader_helper.Fee(1000 * SATOSHI).FromTx(reader);
+    {
+        auto &pool = *m_node.mempool;
+        LOCK2(cs_main, pool.cs);
+        pool.addUnchecked(reader_entry);
+        BOOST_REQUIRE(pool.finalizedTxs.insert(reader_entry));
+        CBlockIndex index;
+        const BlockHash hash(GetRandHash());
+        index.phashBlock = &hash;
+        index.nHeight = chaintip->nHeight + 1;
+        index.pprev = chaintip;
+        CBlock candidate;
+        candidate.vtx = {tx1};
+        DisconnectedBlockTransactions disconnected;
+        const auto check = [&](bool expected) {
+            BlockPolicyValidationState state;
+            PreConsensusPolicy policy(*m_node.avalanche, index, candidate,
+                                      pool, &disconnected);
+            ParkingPolicy &policy_ref = policy;
+            BOOST_CHECK_EQUAL(policy_ref(state), expected);
+            if (!expected) {
+                BOOST_CHECK_EQUAL(state.GetRejectReason(), "finalized-tx-conflict");
+            }
+        };
+        check(false);
+        candidate.vtx.push_back(reader);
+        check(true);
+        pool.clear(/*include_finalized_txs=*/false);
+        disconnected.addForBlock({reader}, pool);
+        candidate.vtx.pop_back();
+        check(false);
+        disconnected.clear();
+        pool.clear(/*include_finalized_txs=*/true);
+    }
+
     MempoolBatchAnnouncement peerBatch;
     peerBatch.prev_block_hash = chaintip->GetBlockHash();
     peerBatch.epoch_seq = 7;
@@ -772,12 +822,18 @@ BOOST_FIXTURE_TEST_CASE(
             peerBatch.subtree_a_root);
 
         LOCK(m_node.mempool->cs);
+        // This matching finalized batch may omit a disconnected reader.
+        DisconnectedBlockTransactions disconnected;
+        BOOST_REQUIRE(m_node.mempool->finalizedTxs.insert(reader_entry));
+        disconnected.addForBlock({reader}, *m_node.mempool);
         BlockPolicyValidationState state;
         PreConsensusPolicy policy(*m_node.avalanche, candidateIdx, validBlock,
-                                  *m_node.mempool);
+                                  *m_node.mempool, &disconnected);
         ParkingPolicy &policy_ref = policy;
         BOOST_CHECK(policy_ref(state));
         BOOST_CHECK(state.IsValid());
+        disconnected.clear();
+        m_node.mempool->finalizedTxs.remove(reader->GetId());
     }
 
     {
