@@ -327,14 +327,12 @@ class FastSyncAndReversePeelTest(BitcoinTestFramework):
             shard_hex_list[:-1],
         )
 
-        # 2. Tampering cardinality_tag in UTXOROOTS must fail header state_root verification
+        # 2. A different subtree digest must fail header verification.
         tampered_roots = bytearray(roots_msg.raw_payload)
         # The shard entries follow the block id, the height and the monetary
         # record.
         tampered_offset = 40 + len(roots_msg.monetary_state) + first_shard * 33
-        tampered_roots[tampered_offset] = (
-            2 if tampered_roots[tampered_offset] == 1 else 1
-        )
+        tampered_roots[tampered_offset + 1] ^= 1
         assert_raises_rpc_error(
             -25,
             None,
@@ -359,8 +357,11 @@ class FastSyncAndReversePeelTest(BitcoinTestFramework):
         self.log.info("Import verified fast-sync pivot at height 104 on node1")
         # node1 has stored the pivot block, which gives the pivot's own
         # coinbase coins: they are not in its coin tree.
+        # Both nonempty hints are equivalent when the shard digest matches.
+        equivalent = bytearray(roots_msg.raw_payload)
+        equivalent[tampered_offset] = 2 if equivalent[tampered_offset] == 1 else 1
         pivot_res = node1.setfastsyncpivot(
-            pivot_hash_hex, roots_msg.raw_payload.hex(), shard_hex_list
+            pivot_hash_hex, equivalent.hex(), shard_hex_list
         )
         assert_equal(pivot_res["earliest_verified_height"], 104)
         assert_equal(pivot_res["fast_sync_active"], True)
