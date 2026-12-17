@@ -971,6 +971,10 @@ BOOST_AUTO_TEST_CASE(stale_held_reader_does_not_mask_live_tip_corruption) {
 
     // Keep an old held view alive past MAX_HELD_VIEWS deleting flushes.
     SmtNodePtr old_held = lotus::v2::SmtHeld(live);
+    const SmtNodePtr old_root = live;
+    SmtNodePtr parent;
+    const auto child = lotus::v2::SmtLoad(old_held, parent)->child[0];
+    BOOST_REQUIRE(child);
     for (size_t flush = 0; flush < 2 + UtxoTreeStore::MAX_HELD_VIEWS; ++flush) {
         Apply(live, RandomChange(rng, coins, 40, 40), 0);
         BlockStateFlushResult flushed;
@@ -986,6 +990,24 @@ BOOST_AUTO_TEST_CASE(stale_held_reader_does_not_mask_live_tip_corruption) {
     const auto is_not_stale = [&](const UtxoTreeStoreError &e) {
         return !is_stale(e);
     };
+
+    // Template construction retains the hold while its working root
+    // changes. Nested reads of the working root and its children are
+    // still reads of that generation.
+    {
+        lotus::v2::SmtReadScope scope(old_held);
+        BOOST_CHECK_EXCEPTION(lotus::v2::SmtFind(old_root, lotus::v2::Outpoint{}),
+                              UtxoTreeStoreError, is_stale);
+        BOOST_CHECK_EXCEPTION(ReadWholeTree(child), UtxoTreeStoreError, is_stale);
+        SmtNodePtr batch_root = old_held;
+        std::vector<lotus::v2::Outpoint> erasures(32);
+        for (uint32_t i = 0; i < 32; ++i) {
+            erasures[i].index = i;
+        }
+        BOOST_CHECK_EXCEPTION(
+            lotus::v2::SmtBatchUpdateParallel(batch_root, erasures, {}),
+            UtxoTreeStoreError, is_stale);
+    }
 
     // The stale reader itself fails with UtxoTreeStaleReadError.
     BOOST_CHECK_EXCEPTION(ReadWholeTree(old_held), UtxoTreeStoreError, is_stale);

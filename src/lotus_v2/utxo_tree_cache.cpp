@@ -313,7 +313,9 @@ SmtNodePtr SmtLoadUnloaded(const SmtNodePtr &node) {
 
 SmtReadScope::SmtReadScope(const SmtNodePtr &root) noexcept
     : m_prev(g_active_held) {
-    g_active_held = HeldStateOf(root);
+    if (const SmtHeldState *state = HeldStateOf(root)) {
+        g_active_held = state;
+    }
 }
 
 SmtReadScope::~SmtReadScope() noexcept {
