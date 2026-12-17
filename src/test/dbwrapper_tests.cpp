@@ -6,6 +6,7 @@
 
 #include <leveldb/db.h>
 #include <mdbx.h>
+#include <mdbx_bounds.h>
 #include <uint256.h>
 
 #include <test/util/random.h>
@@ -35,6 +36,13 @@ static bool is_null_key(const std::vector<uint8_t> &key) {
 }
 
 BOOST_FIXTURE_TEST_SUITE(dbwrapper_tests, BasicTestingSetup)
+
+BOOST_AUTO_TEST_CASE(root_page_must_fit_the_backed_mapping) {
+    BOOST_CHECK(mdbx_page_backed(4096, 4096, 8192, 16384));
+    BOOST_CHECK(!mdbx_page_backed(4096, 4096, 8191, 16384));
+    BOOST_CHECK(!mdbx_page_backed(8192, 4096, 8192, 16384));
+    BOOST_CHECK(!mdbx_page_backed(0, 4096, 0, 16384));
+}
 
 BOOST_AUTO_TEST_CASE(dbwrapper_durability_policy) {
     const auto path = m_args.GetDataDirBase() / "bounded_sync";
