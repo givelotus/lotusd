@@ -2352,6 +2352,26 @@ void ChargedAccounting() {
 // and ENUMERATE's operand).
 void EnumerateIdiom() {
     auto schedule = IllustrativeCost();
+    // A count of 256 may occupy the full numeric width. The per-byte
+    // schedule must cover the bytes consumed, even for a padded count.
+    const VmProfile wide{10000, 65535, 8192, 1000, 1000, 65536, 64, 1000000};
+    VmBytes count_bytes(VM_MAX_NUMERIC_BYTES);
+    count_bytes[1] = 1;
+    const auto padded = EvaluateVmCharged(Hex("69796a4e"), {count_bytes},
+                                          wide, schedule, 1, 1);
+    CHECK(padded.charged && padded.invocation.status == VmStatus::Success);
+    CHECK(padded.invocation.executed_cost == padded.accounting_cost);
+
+    // With no stack bound, the count defaults to the numeric width even
+    // under a smaller custom element limit. Isolate its operand charge.
+    auto flat_count = schedule;
+    flat_count.opcode[0x69] = {1, 0, 1};
+    const auto missing = EvaluateVmCharged(Hex("69796a4e"), {}, PROFILE,
+                                            schedule, 1, 1);
+    const auto flat = EvaluateVmCharged(Hex("69796a4e"), {}, PROFILE,
+                                         flat_count, 1, 1);
+    CHECK(missing.charged && flat.charged);
+    CHECK(missing.accounting_cost == flat.accounting_cost + VM_MAX_NUMERIC_BYTES);
     auto charge = [&](const std::string &script, uint16_t inputs,
                       uint16_t outputs = 0) {
         return EvaluateVmCharged(Hex(script), {}, PROFILE, schedule, inputs,
