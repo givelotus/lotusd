@@ -190,10 +190,8 @@ BOOST_AUTO_TEST_CASE(adversarial_hole_11_13_14_15_defenses) {
     BOOST_REQUIRE(ExportUtxoRoots(utxo, chain_id, pivot_header, monetary,
                                   roots_msg, error));
 
-    // Hole 11a: the cardinality tag is not part of the state root, so a
-    // spoofed tag (1 -> 2) on single-leaf shard 0x01 passes header
-    // verification. It is refused when the shard's coins are checked against
-    // it, as the coins fix the tag.
+    // The coins determine the actual tag even when the roots message
+    // gives a different nonempty hint. A different digest must still fail.
     {
         UtxoRootsMessage spoofed = roots_msg;
         spoofed.shards[0x01].cardinality_tag = 2;
@@ -204,7 +202,11 @@ BOOST_AUTO_TEST_CASE(adversarial_hole_11_13_14_15_defenses) {
                                       shard_s1, error));
         BOOST_CHECK(VerifyAndBuildUtxoShard(roots_msg.shards[0x01], pivot_height,
                                             shard_s1, nullptr, error));
-        BOOST_CHECK(!VerifyAndBuildUtxoShard(spoofed.shards[0x01], pivot_height,
+        ShardRootEntry computed{};
+        BOOST_REQUIRE(VerifyAndBuildUtxoShard(spoofed.shards[0x01], pivot_height,
+                                              shard_s1, &computed, error));
+        BOOST_CHECK(computed == roots_msg.shards[0x01]);
+        BOOST_CHECK(!VerifyAndBuildUtxoShard(roots_msg.shards[0x02], pivot_height,
                                              shard_s1, nullptr, error));
     }
 
@@ -642,6 +644,16 @@ BOOST_AUTO_TEST_CASE(fast_sync_wire_and_validation_edge_cases) {
                                                adaptive_out, error));
         UtxoSet out_u;
         MonetaryState out_m{};
+        // Both nonempty hints describe the same authenticated commitment.
+        // The assembled coins must still match the complete depth-8 digest.
+        for (uint8_t hint : {1, 2}) {
+            auto equivalent = roots;
+            equivalent.shards[tag1_s].cardinality_tag = hint;
+            equivalent.shards[tag2_s].cardinality_tag = hint;
+            BOOST_CHECK_MESSAGE(AssembleAndVerifyFastSyncPivot(
+                pivot_hdr, chain_id, equivalent, adaptive_out, out_u, out_m,
+                error), error);
+        }
         // Invalid roots_msg (lines 849-850)
         BOOST_CHECK(!AssembleAndVerifyFastSyncPivot(
             pivot_hdr, chain_id, bad_id_roots, adaptive_out, out_u, out_m, error));
