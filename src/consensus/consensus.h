@@ -84,8 +84,8 @@ static const uint64_t BLOCK_MAXBYTES_SCRIPT_COST_RATIO = 2;
  * budget a 32 MB block of small inputs each charged the per-script cap of
  * 1,000,000 units (some 300,000 of them) took about an hour. At 100,000
  * standard payments a second a two-minute block is 3.4 GB and its scripts
- * cost 3.1 billion units (256 each) against a budget of 6.9 billion: the
- * ratio of use to budget, 45%, is the same at every block size.
+ * cost 4.4 billion units (366 each) against a budget of 6.9 billion: the
+ * ratio of use to budget, 64%, is the same at every block size.
  */
 inline uint64_t GetMaxBlockScriptCost(uint64_t maxBlockSize) {
     return maxBlockSize > UINT64_MAX / BLOCK_MAXBYTES_SCRIPT_COST_RATIO
