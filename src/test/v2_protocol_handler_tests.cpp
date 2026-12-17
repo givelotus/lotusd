@@ -2,6 +2,7 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include <net/snapshot_serving.h>
 #include <net/v2_protocol_handler.h>
 
 #include <avalanche/processor.h>
@@ -172,6 +173,18 @@ void FundTxInputInCoinsTip(ChainstateManager &chainman,
 } // namespace
 
 BOOST_FIXTURE_TEST_SUITE(v2_protocol_handler_tests, RegTestingSetup)
+
+BOOST_AUTO_TEST_CASE(snapshot_serving_uses_only_nearby_states) {
+    constexpr int tip = 3000;
+    constexpr int target = tip - BLOCK_STATE_RETENTION;
+    BOOST_CHECK(!ServingSource(target, tip, [](int h) { return h == tip; }));
+    const auto source = ServingSource(target, tip, [](int h) {
+        return h == target + MAX_SERVING_REWIND;
+    });
+    BOOST_REQUIRE(source);
+    BOOST_CHECK_EQUAL(*source, target + MAX_SERVING_REWIND);
+    BOOST_CHECK(!ServingSource(target, tip, [](int h) { return h == 0; }));
+}
 
 BOOST_AUTO_TEST_CASE(undo_requires_retained_active_parent) {
     constexpr int tip = BLOCK_STATE_RETENTION + 10;
