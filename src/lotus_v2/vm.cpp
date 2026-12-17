@@ -29,6 +29,7 @@
 #include <cstring>
 #include <limits>
 #include <memory>
+#include <set>
 #include <stdexcept>
 #include <utility>
 #if defined(__aarch64__) || defined(_M_ARM64)
@@ -1461,7 +1462,8 @@ namespace {
     bool VerifyDeferredShrincsSignatures(
         std::span<const DeferredShrincsItem> items) {
         for (const DeferredShrincsItem &item : items)
-            if (!VerifyShrincsSignature(item.msg, item.sig, item.ctx,
+            if (!item.msg || !item.sig || !item.ctx ||
+                !VerifyShrincsSignature(*item.msg, *item.sig, *item.ctx,
                                         item.pubkey, item.mode))
                 return false;
         return true;
@@ -1623,6 +1625,19 @@ namespace {
         const VmExecutionContext *context;
         const PreparedSigningContext *prepared_signing;
         BatchSigCollector *batch_sigs;
+        // A script may use the same large operand for several deferred
+        // checks. Keep one immutable copy per distinct value per invocation.
+        using Operand = std::shared_ptr<const VmBytes>;
+        struct OperandLess {
+            bool operator()(const Operand &a, const Operand &b) const {
+                return *a < *b;
+            }
+        };
+        std::set<Operand, OperandLess> shrincs_operands;
+        Operand ShareOperand(const VmBytes &value) {
+            return *shrincs_operands.insert(
+                std::make_shared<const VmBytes>(value)).first;
+        }
         // Set only by the simulation evaluator (vm_simulation.h).
         detail::VmSimulationHooks *const simulation;
         std::span<const uint8_t> active_script;
@@ -1977,9 +1992,9 @@ namespace {
                 DeferredShrincsItem item;
                 item.mode = mode;
                 std::copy(pubkey.begin(), pubkey.end(), item.pubkey.begin());
-                item.ctx = shrincs_ctx;
-                item.msg = message;
-                item.sig = signature;
+                item.ctx = ShareOperand(shrincs_ctx);
+                item.msg = ShareOperand(message);
+                item.sig = ShareOperand(signature);
                 batch_sigs->AddShrincsDeferred(std::move(item),
                                                VerifyDeferredShrincsSignatures);
                 return true;
