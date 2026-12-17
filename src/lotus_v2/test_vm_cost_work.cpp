@@ -1476,6 +1476,13 @@ int main(int argc, char **argv) {
         }
     }
 
+    if (want("hash")) {
+        Script smt;
+        smt.Op(0xc7).Op(0x79).Op(0x4e);
+        RunCase("SMT_ROOT 256 siblings", smt,
+                {Filled(32, 1), Filled(32, 2), Filled(32, 0xff), Filled(8192, 3)});
+    }
+
     if (want("pq")) {
         auto pack_wots = [](uint32_t hash_alg, uint32_t n_code, uint32_t w_code,
                             uint32_t mode, uint32_t adrs_mode,
@@ -1484,6 +1491,21 @@ int main(int argc, char **argv) {
                               (mode << 5) | (adrs_mode << 7) |
                               (target_sum << 9));
         };
+        {
+            // With zero seed, address, message and counter the first
+            // sixteen SHA256 bytes give a nibble sum of 222.
+            Script s;
+            s.Num(pack_wots(0, 0, 1, 1, 1, 222)).Op(0xb5).Op(0x79).Op(0x4e);
+            RunCase("WOTS_PK WOTS+C SHA256 n=16 b=4", s,
+                    {Filled(514, 0), Filled(32, 0), Filled(16, 0), Filled(22, 0)});
+        }
+        {
+            Script s;
+            s.Num(pack_wots(1, 1, 0, 0, 1, 0)).Op(0xb5).Op(0x79).Op(0x4e);
+            RunCase("WOTS_PK WOTS-TW BLAKE3 n=32 b=2 L=133", s,
+                    {Filled(133 * 32, 0xaa), Filled(32, 0), Filled(32, 0x99),
+                     Filled(22, 0)});
+        }
         // WOTS_PK: WOTS-TW (n=16, b=4, L=35, worst-case msg = 0^16 -> 525 steps, 1074 cu)
         for (uint32_t alg : {0u, 1u}) {
             const char *name = alg == 0
