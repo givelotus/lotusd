@@ -44,6 +44,13 @@ class Notifications;
 
 namespace lotus::v2::net {
 
+/** Undo uses the parent tree, one step farther back than the block. */
+constexpr bool CanServeUndo(bool active, int tip, int height) {
+    return active && height > 0 && tip >= height &&
+           uint64_t(tip - height) < BLOCK_STATE_RETENTION;
+}
+
+
 /**
  * A failure of the tree store met while answering a peer's getutxoroots,
  * getutxoshard or getblockundo (`request`). A state that is not held is no
