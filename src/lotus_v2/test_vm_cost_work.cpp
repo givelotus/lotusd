@@ -643,8 +643,8 @@ constexpr double SHRINCS_WORST_STEPS = 5 * 510;
 constexpr double SHRINCS_FIXED_HASHES = 250;
 struct ShrincsVector {
     std::string name;
-    int mode;
-    VmBytes pk, msg, ctx, sig;
+    int algorithm;
+    VmBytes pk, msg, sig;
 };
 std::vector<ShrincsVector> LoadShrincsVectors(const char *path) {
     std::ifstream in(path);
@@ -656,10 +656,9 @@ std::vector<ShrincsVector> LoadShrincsVectors(const char *path) {
     const UniValue &valid = root["valid"];
     for (size_t i = 0; i < valid.size(); ++i) {
         const UniValue &v = valid[i];
-        out.push_back({v["name"].get_str(), v["mode"].getInt<int>(),
+        out.push_back({v["name"].get_str(), v["algorithm"].getInt<int>(),
                        ParseHex(v["pubkey"].get_str()),
                        ParseHex(v["msg"].get_str()),
-                       ParseHex(v["ctx"].get_str()),
                        ParseHex(v["sig"].get_str())});
     }
     return out;
@@ -668,8 +667,8 @@ std::vector<ShrincsVector> LoadShrincsVectors(const char *path) {
 // charge is the opcode's own price and two pushes and bytes of script.
 Script ShrincsScript(const ShrincsVector &v, uint8_t op) {
     Script s;
-    s.Num(v.mode).Op(op);
-    if (op == 0xfb) s.Op(0x79);
+    s.Num(v.algorithm).Op(op);
+    if (op == 0xbd) s.Op(0x79);
     s.Op(0x4e);
     return s;
 }
@@ -679,7 +678,7 @@ double ShrincsSeconds(const ShrincsVector &v, uint8_t op, size_t runs,
                       double &charged) {
     const VmCostProfile cost = ApprovedVmCostProfile(NODE_INVOCATION_CAP);
     const Script script = ShrincsScript(v, op);
-    const std::vector<VmBytes> args{v.sig, v.msg, v.ctx, v.pk};
+    const std::vector<VmBytes> args{v.sig, v.msg, v.pk};
     double best = 1e9;
     for (int attempt = 0; attempt < 3; ++attempt) {
         const auto start = Clock::now();
@@ -687,9 +686,9 @@ double ShrincsSeconds(const ShrincsVector &v, uint8_t op, size_t runs,
             BatchSigCollector batch;
             const auto result =
                 EvaluateVmCharged(script.bytes, args, NODE_PROFILE, cost, 0, 0,
-                                  nullptr, op == 0xfc ? &batch : nullptr);
+                                  nullptr, op == 0xc6 ? &batch : nullptr);
             if (result.invocation.status != VmStatus::Success) return -1;
-            if (op == 0xfc && (batch.Size() != 1 || !batch.VerifyAll(1)))
+            if (op == 0xc6 && (batch.Size() != 1 || !batch.VerifyAll(1)))
                 return -1;
             charged = double(result.accounting_cost);
         }
@@ -795,24 +794,24 @@ int main(int argc, char **argv) {
         }
         for (const auto &v : vectors) {
             size_t steps = 0;
-            if (!VerifyShrincsSignature(v.msg, v.sig, v.ctx, v.pk,
-                                        uint8_t(v.mode), &steps)) {
+            if (!VerifyShrincsSignature(v.msg, v.sig, {}, v.pk,
+                                        uint8_t(v.algorithm - 7), &steps)) {
                 std::printf("%s does not verify\n", v.name.c_str());
                 ++g_failures;
                 continue;
             }
             const bool stateless = v.sig[0] == 0xff;
             const size_t depth = stateless ? 0 : 255 - v.sig[0];
-            for (const uint8_t op : {uint8_t(0xfb), uint8_t(0xfc)}) {
+            for (const uint8_t op : {uint8_t(0xbd), uint8_t(0xc6)}) {
                 double charged = 0;
                 double hash = TimeHash();
                 const double seconds = ShrincsSeconds(v, op, 64, charged);
                 char label[160];
-                std::snprintf(label, sizeof(label), "%s %s (%s, msg %zu, ctx %zu)",
-                              v.name.c_str(), op == 0xfb ? "plain" : "VERIFY",
+                std::snprintf(label, sizeof(label), "%s %s (%s, msg %zu)",
+                              v.name.c_str(), op == 0xbd ? "plain" : "VERIFY",
                               stateless ? "stateless"
                                         : ("depth " + std::to_string(depth)).c_str(),
-                              v.msg.size(), v.ctx.size());
+                              v.msg.size());
                 PriceRow(label, seconds, charged, hash);
                 if (stateless && seconds > 0) {
                     const double worst =
@@ -1404,6 +1403,13 @@ int main(int argc, char **argv) {
             hasher.Finalize(Span<uint8_t>{out, 32});
             sink = sink + out[0];
         });
+        per_kib("SHA3_256", [&] {
+            uint8_t out[32];
+            SHA3_256 hasher;
+            hasher.Write(Span<const uint8_t>{input.data(), input.size()});
+            hasher.Finalize(Span<uint8_t>{out, 32});
+            sink = sink + out[0];
+        });
         per_kib("POPCOUNT", [&] {
             uint64_t count = 0;
             const uint8_t *p = input.data();
@@ -1441,6 +1447,7 @@ int main(int argc, char **argv) {
                                 Hasher{"BLAKE3 of 8,192 bytes", 0xba},
                                 Hasher{"LEAFHASH of 8,192 bytes", 0xbe},
                                 Hasher{"KECCAK256 of 8,192 bytes", 0xb7},
+                                Hasher{"SHA3_256 of 8,192 bytes", 0x84},
                                 Hasher{"POPCOUNT of 8,192 bytes", 0x97}}) {
             Script s;
             s.Push(Filled(8192, 9));
@@ -1455,6 +1462,7 @@ int main(int argc, char **argv) {
         // dispatch, not the bytes, is the work.
         for (const Hasher &h : {Hasher{"SHA256 of 1 byte", 0xb8},
                                 Hasher{"KECCAK256 of 1 byte", 0xb7},
+                                Hasher{"SHA3_256 of 1 byte", 0x84},
                                 Hasher{"POPCOUNT of 1 byte", 0x97}}) {
             Script s;
             s.Push(Filled(1, 9));
