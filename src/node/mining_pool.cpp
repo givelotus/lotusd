@@ -1136,6 +1136,7 @@ UniValue MiningPoolManager::GetMiningJobJSON(const Config &config,
     result.pushKV("prev_block_hash", tmpl.prev_block_hash.GetHex());
     result.pushKV("header_hex", header_hex);
     result.pushKV("header", header_hex);
+    // Miners consume body_hash as raw bytes, unlike the displayed parent ID.
     result.pushKV("body_hash", HexStr(body_hash_bytes));
     result.pushKV("chain_id", HexStr(GetActiveV2ChainId()));
     result.pushKV("bits", strprintf("%08x", nBits));
