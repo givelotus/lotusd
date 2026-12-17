@@ -376,6 +376,7 @@ public:
      */
     static constexpr size_t MAX_RELAY_MESSAGES_PER_WINDOW = 1000;
     static constexpr size_t MAX_SHARD_MESSAGES_PER_WINDOW = 512;
+    static constexpr size_t SWARM_SHARDS_IN_FLIGHT_PER_PEER = 16;
     static constexpr std::chrono::milliseconds RATE_LIMIT_WINDOW{1000};
     //! Longest a sealed header's fields other than its coinbase can be
     static constexpr size_t MAX_SEALEDHEADER_OTHER_BYTES = 256;
@@ -720,13 +721,25 @@ private:
         std::vector<NodeId> healthy_peers;
         std::unordered_set<NodeId> banned_peers;
         size_t rr_cursor{0};
+        struct PeerShardPacing {
+            std::chrono::microseconds window_start{0};
+            size_t units_used{0};
+            size_t estimated_shard_units{1};
+            size_t max_in_flight{SWARM_SHARDS_IN_FLIGHT_PER_PEER};
+            std::chrono::microseconds retry_after{0};
+        };
+        std::map<NodeId, PeerShardPacing> peer_pacing;
         std::map<NodeId, std::chrono::microseconds> request_deadlines;
         NodeId roots_in_flight_peer{-1};
         bool has_verified_roots{false};
         lotus::v2::UtxoRootsMessage verified_roots{};
         size_t total_non_empty_shards{0};
         std::deque<ShardKey> pending_shards;
-        std::map<ShardKey, NodeId> in_flight_shards;
+        struct ShardRequest {
+            NodeId peer;
+            std::chrono::microseconds deadline;
+        };
+        std::map<ShardKey, ShardRequest> in_flight_shards;
         std::map<ShardKey, lotus::v2::UtxoShardMessage> verified_shards;
         uint64_t coins_imported{0};
         uint64_t blocks_peeled{0};
@@ -751,7 +764,9 @@ private:
                                     Span<const uint8_t> payload)
         EXCLUSIVE_LOCKS_REQUIRED(m_mutex);
     bool RequestSwarmRootsLocked() EXCLUSIVE_LOCKS_REQUIRED(m_mutex);
-    void DispatchPendingSwarmShardsLocked() EXCLUSIVE_LOCKS_REQUIRED(m_mutex);
+    void DispatchPendingSwarmShardsLocked(
+        std::optional<std::chrono::microseconds> now_opt = std::nullopt)
+        EXCLUSIVE_LOCKS_REQUIRED(m_mutex);
     void HandleSwarmPeerFailureLocked(NodeId peer_id,
                                       std::optional<ShardKey> failed_shard)
         EXCLUSIVE_LOCKS_REQUIRED(m_mutex);
