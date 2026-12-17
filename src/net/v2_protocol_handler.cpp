@@ -2,6 +2,7 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include <net/snapshot_serving.h>
 #include <net/v2_protocol_handler.h>
 
 #include <node/metrics.h>
@@ -302,6 +303,17 @@ bool V2PeerProtocolHandler::CheckPeerShardRateLimit(
     return true;
 }
 
+void V2PeerProtocolHandler::AccountReplyBytes(NodeId peer_id, size_t bytes) {
+    const size_t units = AdditionalReplyUnits(bytes);
+    if (!units) return;
+    LOCK(m_mutex);
+    auto it = m_peer_shard_windows.find(peer_id);
+    if (it != m_peer_shard_windows.end()) {
+        auto &count = it->second.count;
+        count = std::min(MAX_SHARD_MESSAGES_PER_WINDOW, count + units);
+    }
+}
+
 bool V2PeerProtocolHandler::SendServedReply(CNode &pfrom, const char *msg_type,
                                             const BlockHash &block) {
     std::shared_ptr<const std::vector<uint8_t>> payload;
@@ -317,6 +329,7 @@ bool V2PeerProtocolHandler::SendServedReply(CNode &pfrom, const char *msg_type,
     if (!payload) {
         return false;
     }
+    AccountReplyBytes(pfrom.GetId(), payload->size());
     m_connman.PushMessage(&pfrom, NetMsg::Make(msg_type, Span{*payload}));
     return true;
 }
@@ -2528,6 +2541,27 @@ void StopServingOnTreeStoreFailure(kernel::Notifications &notifications,
     StopOnTreeStoreFailure(notifications, failure);
 }
 
+// Peer requests may undo a bounded number of active-chain blocks. Leave
+// forward replay and recovery from other branches to local validation.
+static bool PrepareServingState(Chainstate &state, const CBlockIndex *target)
+    EXCLUSIVE_LOCKS_REQUIRED(cs_main) {
+    const auto &chain = state.m_chain;
+    if (!chain.Contains(target)) return false;
+    const auto source = ServingSource(
+        target->nHeight, chain.Height(), [&](int height) {
+            std::shared_ptr<const SmtNode> root;
+            MonetaryState monetary;
+            return GetV2BlockStateSnapshot(chain[height]->GetBlockHash(),
+                                            root, monetary);
+        });
+    if (!source) return false;
+    std::string error;
+    for (int height = *source; height > target->nHeight; --height) {
+        if (!state.DeriveParentBlockState(chain[height], error)) return false;
+    }
+    return true;
+}
+
 void V2PeerProtocolHandler::HandleGetUtxoRoots(
     CNode &pfrom, DataStream &vRecv,
     std::chrono::microseconds time_received) try {
@@ -2588,9 +2622,7 @@ void V2PeerProtocolHandler::HandleGetUtxoRoots(
     {
         LOCK(cs_main);
         const CBlockIndex *pindex = served_block();
-        std::string state_error;
-        if (!pindex || !m_chainman.ActiveChainstate().EnsureBlockState(
-                           pindex, state_error)) {
+        if (!pindex || !PrepareServingState(m_chainman.ActiveChainstate(), pindex)) {
             return;
         }
         hdr = pindex->GetBlockHeader();
@@ -2614,6 +2646,7 @@ void V2PeerProtocolHandler::HandleGetUtxoRoots(
     const std::vector<uint8_t> payload =
         lotus::v2::EncodeUtxoRootsMessage(roots_msg);
     KeepServedReply(NetMsgType::UTXOROOTS, block_hash, payload);
+    AccountReplyBytes(pfrom.GetId(), payload.size());
     m_connman.PushMessage(&pfrom,
                           NetMsg::Make(NetMsgType::UTXOROOTS, Span{payload}));
 } catch (const V2StateCacheError &failure) {
@@ -2758,11 +2791,9 @@ void V2PeerProtocolHandler::HandleGetUtxoShard(
         // The tree of a block below the tip is derived from the tip's on
         // request. The node keeps what that takes for the last
         // BLOCK_STATE_RETENTION blocks.
-        std::string state_error;
         if (uint64_t(m_chainman.ActiveHeight() - pindex->nHeight) >
                 BLOCK_STATE_RETENTION ||
-            !m_chainman.ActiveChainstate().EnsureBlockState(pindex,
-                                                            state_error)) {
+            !PrepareServingState(m_chainman.ActiveChainstate(), pindex)) {
             return;
         }
         height = static_cast<uint64_t>(pindex->nHeight);
@@ -2787,6 +2818,7 @@ void V2PeerProtocolHandler::HandleGetUtxoShard(
     if (!lotus::v2::EncodeUtxoShardMessage(shard_msg, payload, err)) {
         return;
     }
+    AccountReplyBytes(pfrom.GetId(), payload.size());
     m_connman.PushMessage(&pfrom,
                           NetMsg::Make(NetMsgType::UTXOSHARD, Span{payload}));
 } catch (const V2StateCacheError &failure) {
@@ -2964,10 +2996,8 @@ void V2PeerProtocolHandler::HandleGetBlockUndo(
         LOCK(cs_main);
         // A reorganisation may have changed the active chain while unlocked.
         const CBlockIndex *pindex = served_block();
-        std::string state_error;
         if (!pindex ||
-            !m_chainman.ActiveChainstate().EnsureBlockState(pindex->pprev,
-                                                            state_error)) {
+            !PrepareServingState(m_chainman.ActiveChainstate(), pindex->pprev)) {
             return;
         }
         parent_hash = pindex->pprev->GetBlockHash();
@@ -3054,6 +3084,7 @@ void V2PeerProtocolHandler::HandleGetBlockUndo(
         return;
     }
     KeepServedReply(NetMsgType::BLOCKUNDO, block_hash, payload);
+    AccountReplyBytes(pfrom.GetId(), payload.size());
     m_connman.PushMessage(&pfrom,
                           NetMsg::Make(NetMsgType::BLOCKUNDO, Span{payload}));
 } catch (const V2StateCacheError &failure) {
