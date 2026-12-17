@@ -389,7 +389,10 @@ void MiningPoolManager::SetWorkerShareTarget(const std::string &worker_id,
                                              const Config &config) {
     std::lock_guard<std::mutex> lock(m_mutex);
     PoolWorker &worker = GetOrCreateWorkerLocked(worker_id, config);
-    worker.share_target = target;
+    if (worker.share_target != target) {
+        worker.share_target = target;
+        worker.recent_share_intervals_ms.clear();
+    }
     UpdateHashrateLocked(worker);
 }
 
@@ -649,19 +652,61 @@ void MiningPoolManager::UpdateHashrateLocked(PoolWorker &worker) {
     worker.hashrate = hashrate;
 }
 
-void MiningPoolManager::UpdateVarDiffLocked(PoolWorker &worker, int64_t now_ms,
+namespace {
+double ExpectedHashesForTarget(const uint256 &target) {
+    const double target_d = UintToArith256(target).getdouble();
+    const double max_256 = std::ldexp(1.0, 256);
+    return target_d > 0.0 ? std::max(1.0, max_256 / target_d) : 1.0;
+}
+} // namespace
+
+void MiningPoolManager::RecordShareWorkLocked(PoolWorker &worker,
+                                              const uint256 &job_share_target,
+                                              int64_t now_ms) {
+    worker.recent_shares.push_back(
+        {now_ms, ExpectedHashesForTarget(job_share_target)});
+    while (worker.recent_shares.size() > POOL_HASHRATE_MAX_SAMPLES ||
+           (!worker.recent_shares.empty() &&
+            now_ms - worker.recent_shares.front().time_ms >
+                POOL_HASHRATE_WINDOW_MS)) {
+        worker.recent_shares.pop_front();
+    }
+}
+
+void MiningPoolManager::UpdateVarDiffLocked(PoolWorker &worker,
+                                            const uint256 &job_share_target,
+                                            const uint256 &network_target,
+                                            int64_t now_ms,
                                             const Consensus::Params &params) {
     const int64_t target_ms =
         std::max<int64_t>(100, m_target_spacing_sec * 1000);
 
-    if (worker.last_share_time_ms <= 0) {
-        worker.last_share_time_ms = now_ms;
+    worker.last_share_time_ms = now_ms;
+
+    // If the network target loosened above the worker's share target, raise
+    // the worker's target to the network floor so vardiff stays active and
+    // SubmitShare never advertises a target tighter than the network target.
+    if (UintToArith256(worker.share_target) < UintToArith256(network_target)) {
+        worker.share_target = network_target;
+        worker.recent_share_intervals_ms.clear();
+    }
+
+    // Only retarget on shares mined at the worker's current share target.
+    // Late shares against older, easier jobs still earn PPLNS credit via
+    // ShareWeight(job.share_target), but must not compound vardiff or skew
+    // the inter-share clock for the current target.
+    if (job_share_target != worker.share_target) {
+        return;
+    }
+
+    if (worker.last_vardiff_share_time_ms <= 0) {
+        worker.last_vardiff_share_time_ms = now_ms;
         return;
     }
 
     const int64_t elapsed_ms =
-        std::max<int64_t>(1, now_ms - worker.last_share_time_ms);
-    worker.last_share_time_ms = now_ms;
+        std::max<int64_t>(1, now_ms - worker.last_vardiff_share_time_ms);
+    worker.last_vardiff_share_time_ms = now_ms;
 
     worker.recent_share_intervals_ms.push_back(elapsed_ms);
     while (worker.recent_share_intervals_ms.size() > 8) {
@@ -678,13 +723,19 @@ void MiningPoolManager::UpdateVarDiffLocked(PoolWorker &worker, int64_t now_ms,
     arith_uint256 bn_target = UintToArith256(worker.share_target);
     const arith_uint256 bn_max_target =
         UintToArith256(GetInitialShareTarget(params));
-    // Floor at powLimit >> 6 on regtest so rapid test bursts remain fast to mine
+    // Floor at powLimit >> 6 on regtest so rapid test bursts remain fast to mine.
+    // Never tighten past the network target: a block is always a valid share.
     arith_uint256 bn_min_target = UintToArith256(params.powLimit);
     bn_min_target >>= (params.fPowNoRetargeting ? 6 : 32);
+    const arith_uint256 bn_network_target = UintToArith256(network_target);
+    if (bn_network_target > bn_min_target) {
+        bn_min_target = bn_network_target;
+    }
     if (bn_min_target == 0) {
         bn_min_target = 1;
     }
 
+    const uint256 previous_target = worker.share_target;
     if (avg_ms < (target_ms * 4) / 5) {
         // Shares arriving faster than target spacing -> tighten target (higher diff).
         // On real networks, allow up to 4x tightening per share on rapid bursts
@@ -713,28 +764,28 @@ void MiningPoolManager::UpdateVarDiffLocked(PoolWorker &worker, int64_t now_ms,
         }
         worker.share_target = ArithToUint256(next_target);
     }
+
+    if (worker.share_target != previous_target) {
+        worker.recent_share_intervals_ms.clear();
+    }
 }
 
 double MiningPoolManager::EstimateWorkerHashrateLocked(
     const PoolWorker &worker) const {
-    if (worker.accepted_shares == 0) {
+    if (worker.recent_shares.empty()) {
         return 0.0;
     }
-    int64_t avg_ms = m_target_spacing_sec * 1000;
-    if (!worker.recent_share_intervals_ms.empty()) {
-        int64_t sum = 0;
-        for (int64_t v : worker.recent_share_intervals_ms) {
-            sum += v;
-        }
-        avg_ms = std::max<int64_t>(
-            1, sum / static_cast<int64_t>(
-                         worker.recent_share_intervals_ms.size()));
+    double total_hashes = 0.0;
+    for (const auto &sample : worker.recent_shares) {
+        total_hashes += sample.expected_hashes;
     }
-    const double target_d = UintToArith256(worker.share_target).getdouble();
-    const double max_256 = std::ldexp(1.0, 256);
-    const double expected_hashes_per_share =
-        target_d > 0.0 ? std::max(1.0, max_256 / target_d) : 1.0;
-    return (expected_hashes_per_share * 1000.0) / static_cast<double>(avg_ms);
+    const int64_t span_ms =
+        worker.recent_shares.back().time_ms -
+        worker.recent_shares.front().time_ms;
+    const int64_t min_window_ms =
+        std::max<int64_t>(1000, m_target_spacing_sec * 1000);
+    const int64_t elapsed_ms = std::max(min_window_ms, span_ms);
+    return (total_hashes * 1000.0) / static_cast<double>(elapsed_ms);
 }
 
 bool MiningPoolManager::AssembleAgainForMempool(
@@ -1054,11 +1105,13 @@ UniValue MiningPoolManager::GetMiningJobJSON(const Config &config,
     job_slot.template_id = tmpl.template_id;
     job_slot.worker_key = worker.worker_id;
     // Never harder than the network target: a hash that is a block is
-    // always a share.
-    job_slot.share_target =
-        UintToArith256(worker.share_target) < UintToArith256(network_target)
-            ? network_target
-            : worker.share_target;
+    // always a share. Raise the worker's target to the floor as well so
+    // vardiff and share replies stay in sync with the issued job.
+    if (UintToArith256(worker.share_target) < UintToArith256(network_target)) {
+        worker.share_target = network_target;
+        worker.recent_share_intervals_ms.clear();
+    }
+    job_slot.share_target = worker.share_target;
     job_slot.issued_ms = now_ms;
     job_slot.header_134 = candidate_header;
     job_slot.coinbase_tx = coinbaseRef;
@@ -1272,7 +1325,9 @@ ShareSubmissionResult MiningPoolManager::SubmitShare(
         }
 
         const int64_t last_share = worker.last_share_time_ms;
-        UpdateVarDiffLocked(worker, now_ms, consensusParams);
+        RecordShareWorkLocked(worker, job.share_target, now_ms);
+        UpdateVarDiffLocked(worker, job.share_target, job.network_target,
+                            now_ms, consensusParams);
         ReorderJobsLocked(worker, last_share);
         UpdateHashrateLocked(worker);
         if (now_ms - m_unpaid_saved_ms >= POOL_UNPAID_SAVE_INTERVAL_MS) {
