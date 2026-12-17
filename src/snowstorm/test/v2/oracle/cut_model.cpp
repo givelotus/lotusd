@@ -9,20 +9,37 @@
 namespace snowstorm_v2_oracle::cut {
 Result select(std::span<const Body> open, std::span<const Body> prefix, std::span<const Body> other,
               const std::set<Key> &contested, const std::set<Key> &incumbents) {
-    // Kahn's algorithm over open-to-open spend edges, with a min-heap on (not an incumbent, incarnation).
+    // Kahn's algorithm over open-to-open/other parent TxId edges, with a min-heap on
+    // (not an incumbent, incarnation, key). Mirrors select_open_bodies (§5.4 / §3.1 / §8.5.1 I14):
+    // each open body waits once per distinct tracked non-prefix parent TxId, only a selected
+    // parent releases its children, and any body never released stays deferred.
     const std::size_t n = open.size();
-    std::vector<std::vector<std::size_t>> children(n);
+    std::set<Hash32> prefix_txids;
+    for (const auto &b : prefix) prefix_txids.insert(b.key.txid);
+    std::set<Hash32> tracked_unfrozen_txids;
+    for (const auto &b : open) {
+        if (!prefix_txids.contains(b.key.txid)) tracked_unfrozen_txids.insert(b.key.txid);
+    }
+    for (const auto &b : other) {
+        if (!prefix_txids.contains(b.key.txid)) tracked_unfrozen_txids.insert(b.key.txid);
+    }
+    std::map<Hash32, std::vector<std::size_t>> children_by_txid;
     std::vector<std::size_t> indegree(n, 0);
     for (std::size_t c = 0; c < n; ++c) {
-        for (std::size_t p = 0; p < n; ++p) {
-            if (c != p && spends(open[c], open[p])) {
-                children[p].push_back(c);
-                ++indegree[c];
+        std::set<Hash32> waited_parents;
+        for (const auto &in : open[c].inputs) {
+            if (in.txid != open[c].key.txid && tracked_unfrozen_txids.contains(in.txid)) {
+                if (waited_parents.insert(in.txid).second) {
+                    children_by_txid[in.txid].push_back(c);
+                    ++indegree[c];
+                }
             }
         }
     }
-    using Ready = std::tuple<bool, u64, std::size_t>;
-    const auto ready_of = [&](std::size_t i) { return Ready{!incumbents.contains(open[i].key), open[i].incarnation, i}; };
+    using Ready = std::tuple<bool, u64, Key, std::size_t>;
+    const auto ready_of = [&](std::size_t i) {
+        return Ready{!incumbents.contains(open[i].key), open[i].incarnation, open[i].key, i};
+    };
     std::priority_queue<Ready, std::vector<Ready>, std::greater<>> ready;
     // v5.41 §5.4, "A rival waits for its incumbent: a body that conflicts directly with an open incumbent not
     // yet visited isn't visited until that incumbent has been, even when the incumbent waits on an open parent.
@@ -70,7 +87,7 @@ Result select(std::span<const Body> open, std::span<const Body> prefix, std::spa
             }
             waiting.clear();
         }
-        const auto index = std::get<2>(ready.top());
+        const auto index = std::get<3>(ready.top());
         ready.pop();
         visited[index] = true;
         if (const auto held = waiting.find(index); held != waiting.end()) {
@@ -92,14 +109,19 @@ Result select(std::span<const Body> open, std::span<const Body> prefix, std::spa
         if (clean && !conflicts_prefix && !conflicts_selected) {
             result.selected.push_back(body.key);
             chosen.push_back(&body);
+            if (const auto it = children_by_txid.find(body.key.txid); it != children_by_txid.end()) {
+                for (const auto child : it->second) {
+                    if (--indegree[child] == 0) offer(child);
+                }
+            }
         } else if (clean && !conflicts_prefix) {
             result.active_out.push_back(body.key);
         } else {
             result.deferred.push_back(body.key);
         }
-        for (const auto child : children[index]) {
-            if (--indegree[child] == 0) offer(child);
-        }
+    }
+    for (std::size_t i = 0; i < n; ++i) {
+        if (!visited[i]) result.deferred.push_back(open[i].key);
     }
     return result;
 }
