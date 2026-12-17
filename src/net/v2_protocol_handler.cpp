@@ -2080,7 +2080,42 @@ void V2PeerProtocolHandler::CheckFastSyncTimeouts(
     } else if (deadline != m_swarm.request_deadlines.end() &&
                now >= deadline->second) {
         m_swarm.request_deadlines.erase(deadline);
+        auto pacing_it = m_swarm.peer_pacing.find(peer_id);
+        if (m_swarm.state == FastSyncSwarmState::FETCHING_SHARDS &&
+            pacing_it != m_swarm.peer_pacing.end() &&
+            pacing_it->second.made_progress) {
+            // The peer delivered valid shards before stalling (for example,
+            // because an initial burst tripped its per-second byte limit).
+            // Re-queue its timed-out shards with a smaller in-flight window
+            // rather than banning an honest supplier on the first timeout.
+            pacing_it->second.made_progress = false;
+            pacing_it->second.max_in_flight =
+                std::max<size_t>(1, pacing_it->second.max_in_flight / 2);
+            for (auto it = m_swarm.in_flight_shards.begin();
+                 it != m_swarm.in_flight_shards.end();) {
+                if (it->second == peer_id) {
+                    const ShardKey k = it->first;
+                    it = m_swarm.in_flight_shards.erase(it);
+                    if (m_swarm.verified_shards.find(k) ==
+                            m_swarm.verified_shards.end() &&
+                        std::find(m_swarm.pending_shards.begin(),
+                                  m_swarm.pending_shards.end(),
+                                  k) == m_swarm.pending_shards.end()) {
+                        m_swarm.pending_shards.push_back(k);
+                    }
+                } else {
+                    ++it;
+                }
+            }
+            DispatchPendingSwarmShardsLocked(now);
+            return;
+        }
         HandleSwarmPeerFailureLocked(peer_id, std::nullopt);
+        return;
+    }
+    if (m_swarm.state == FastSyncSwarmState::FETCHING_SHARDS &&
+        !m_swarm.pending_shards.empty()) {
+        DispatchPendingSwarmShardsLocked(now);
     }
 }
 
@@ -2107,10 +2142,18 @@ bool V2PeerProtocolHandler::RequestSwarmRootsLocked() {
     return false;
 }
 
-void V2PeerProtocolHandler::DispatchPendingSwarmShardsLocked() {
+void V2PeerProtocolHandler::DispatchPendingSwarmShardsLocked(
+    std::optional<std::chrono::microseconds> now_opt) {
     AssertLockHeld(m_mutex);
-    // At most MAX_UTXO_SHARDS_IN_FLIGHT_PER_PEER requests to each peer (its
-    // shard grants are capped there); the rest wait for replies.
+    const auto now = now_opt.value_or(GetTime<std::chrono::microseconds>());
+    const auto window_us =
+        std::chrono::duration_cast<std::chrono::microseconds>(
+            RATE_LIMIT_WINDOW);
+    // Keep a small headroom below MAX_SHARD_MESSAGES_PER_WINDOW so minor shard
+    // size variance or an earlier UTXOROOTS reply does not trip the supplier's
+    // per-second rate limit.
+    constexpr size_t PACING_BUDGET = MAX_SHARD_MESSAGES_PER_WINDOW - 8;
+
     std::map<NodeId, size_t> in_flight;
     for (const auto &[key, peer] : m_swarm.in_flight_shards) {
         ++in_flight[peer];
@@ -2137,16 +2180,34 @@ void V2PeerProtocolHandler::DispatchPendingSwarmShardsLocked() {
             const size_t idx = m_swarm.rr_cursor % m_swarm.healthy_peers.size();
             const NodeId peer_id = m_swarm.healthy_peers[idx];
             ++m_swarm.rr_cursor;
-            if (in_flight[peer_id] >= MAX_UTXO_SHARDS_IN_FLIGHT_PER_PEER) {
+            auto &pacing = m_swarm.peer_pacing[peer_id];
+            if (now < pacing.window_start ||
+                (now - pacing.window_start) >= window_us) {
+                pacing.window_start = now;
+                pacing.units_used = 0;
+            }
+            const size_t peer_cap = std::min(pacing.max_in_flight,
+                                             MAX_UTXO_SHARDS_IN_FLIGHT_PER_PEER);
+            if (in_flight[peer_id] >= peer_cap) {
+                ++full;
+                continue;
+            }
+            const size_t est = std::max<size_t>(1, pacing.estimated_shard_units);
+            const size_t projected =
+                pacing.units_used + in_flight[peer_id] * (est - 1) + est;
+            if ((in_flight[peer_id] > 0 || pacing.units_used > 0) &&
+                projected > PACING_BUDGET) {
                 ++full;
                 continue;
             }
             if (SendRawPayloadToPeerLocked(peer_id, NetMsgType::GETUTXOSHARD,
                                            Span{payload})) {
-                m_swarm.request_deadlines[peer_id] =
-                    GetTime<std::chrono::microseconds>() + 30s;
+                m_swarm.request_deadlines[peer_id] = now + 30s;
                 m_swarm.in_flight_shards[key] = peer_id;
                 ++in_flight[peer_id];
+                pacing.units_used =
+                    std::min(MAX_SHARD_MESSAGES_PER_WINDOW,
+                             pacing.units_used + 1);
                 dispatched = true;
                 break;
             }
@@ -2707,6 +2768,11 @@ void V2PeerProtocolHandler::HandleUtxoRoots(
                     activate_empty_pivot = true;
                     pivot_hash = m_swarm.pivot_hash;
                 } else {
+                    auto &pacing = m_swarm.peer_pacing[pfrom.GetId()];
+                    pacing.window_start = GetTime<std::chrono::microseconds>();
+                    pacing.units_used = std::min(
+                        MAX_SHARD_MESSAGES_PER_WINDOW,
+                        1 + AdditionalReplyUnits(bytes.size()));
                     m_swarm.state = FastSyncSwarmState::FETCHING_SHARDS;
                     DispatchPendingSwarmShardsLocked();
                 }
@@ -2883,6 +2949,33 @@ void V2PeerProtocolHandler::HandleUtxoShard(
                         m_swarm.in_flight_shards.erase(key);
                         if (was_pending) {
                             m_swarm.pending_shards.erase(it_pend);
+                        }
+                        {
+                            const auto now =
+                                GetTime<std::chrono::microseconds>();
+                            auto &pacing = m_swarm.peer_pacing[pfrom.GetId()];
+                            const size_t extra =
+                                AdditionalReplyUnits(bytes.size());
+                            pacing.units_used = std::min(
+                                MAX_SHARD_MESSAGES_PER_WINDOW,
+                                pacing.units_used + extra);
+                            pacing.estimated_shard_units = std::max(
+                                pacing.estimated_shard_units, 1 + extra);
+                            pacing.made_progress = true;
+                            bool peer_still_in_flight = false;
+                            for (const auto &[_, supplier] :
+                                 m_swarm.in_flight_shards) {
+                                if (supplier == pfrom.GetId()) {
+                                    peer_still_in_flight = true;
+                                    break;
+                                }
+                            }
+                            if (peer_still_in_flight) {
+                                m_swarm.request_deadlines[pfrom.GetId()] =
+                                    now + 30s;
+                            } else {
+                                m_swarm.request_deadlines.erase(pfrom.GetId());
+                            }
                         }
                         m_swarm.verified_shards[key] = std::move(shard_msg);
                         if (m_swarm.pending_shards.empty() &&
