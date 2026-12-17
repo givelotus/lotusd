@@ -380,6 +380,7 @@ public:
      */
     static constexpr size_t MAX_RELAY_MESSAGES_PER_WINDOW = 1000;
     static constexpr size_t MAX_SHARD_MESSAGES_PER_WINDOW = 512;
+    static constexpr size_t SWARM_SHARDS_IN_FLIGHT_PER_PEER = 16;
     static constexpr std::chrono::milliseconds RATE_LIMIT_WINDOW{1000};
     //! Longest a sealed header's fields other than its coinbase can be
     static constexpr size_t MAX_SEALEDHEADER_OTHER_BYTES = 256;
@@ -724,6 +725,14 @@ private:
         std::vector<NodeId> healthy_peers;
         std::unordered_set<NodeId> banned_peers;
         size_t rr_cursor{0};
+        struct PeerShardPacing {
+            std::chrono::microseconds window_start{0};
+            size_t units_used{0};
+            size_t estimated_shard_units{1};
+            size_t max_in_flight{SWARM_SHARDS_IN_FLIGHT_PER_PEER};
+            bool made_progress{false};
+        };
+        std::map<NodeId, PeerShardPacing> peer_pacing;
         std::map<NodeId, std::chrono::microseconds> request_deadlines;
         NodeId roots_in_flight_peer{-1};
         bool has_verified_roots{false};
@@ -755,7 +764,9 @@ private:
                                     Span<const uint8_t> payload)
         EXCLUSIVE_LOCKS_REQUIRED(m_mutex);
     bool RequestSwarmRootsLocked() EXCLUSIVE_LOCKS_REQUIRED(m_mutex);
-    void DispatchPendingSwarmShardsLocked() EXCLUSIVE_LOCKS_REQUIRED(m_mutex);
+    void DispatchPendingSwarmShardsLocked(
+        std::optional<std::chrono::microseconds> now_opt = std::nullopt)
+        EXCLUSIVE_LOCKS_REQUIRED(m_mutex);
     void HandleSwarmPeerFailureLocked(NodeId peer_id,
                                       std::optional<ShardKey> failed_shard)
         EXCLUSIVE_LOCKS_REQUIRED(m_mutex);
