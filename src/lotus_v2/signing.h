@@ -10,6 +10,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
@@ -187,9 +188,10 @@ using DeferredSigVerifier = bool (*)(std::span<const DeferredSigItem>);
 struct DeferredShrincsItem {
     uint8_t mode{0};
     std::array<uint8_t, 48> pubkey{};
-    std::vector<uint8_t> ctx;
-    std::vector<uint8_t> msg;
-    std::vector<uint8_t> sig;
+    // Operand bytes are immutable across execution, merging and bisection.
+    std::shared_ptr<const std::vector<uint8_t>> ctx;
+    std::shared_ptr<const std::vector<uint8_t>> msg;
+    std::shared_ptr<const std::vector<uint8_t>> sig;
 };
 using DeferredShrincsVerifier = bool (*)(std::span<const DeferredShrincsItem>);
 
