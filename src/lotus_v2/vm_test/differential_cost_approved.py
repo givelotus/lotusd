@@ -274,9 +274,23 @@ approved_cases = cases + [
     ("7aba20" + "11" * 32 + "92bb", (b"s" * 64, b"k" * 32), 1, 2, False),
     ("20" + "11" * 32 + "bb", (b"s" * 64,), 1, 2, False),
 ]
+# Use the wide runner for stack boundaries beyond the small test profile.
+small_cases = len(approved_cases)
+for depth in (31, 32, 33, 998):
+    stack = "4e" * (depth + 1)
+    literal = "10" + number(depth).hex()
+    for end in (literal + "7e", "007e", "4e61007e637964"):
+        approved_cases.append((stack + end, (), 0, 0, False))
+for op in ("fb", "fc"):
+    approved_cases.append(("00" + op, (bytes(548), bytes(32), b"", bytes(48)), 0, 0, False))
+for op in ("fd", "fe"):
+    approved_cases.append(("4e20" + "11" * 32 + "4e00" + op,
+                           (b"\x01", bytes(64), bytes(32)), 0, 0, False))
 for index, (script_hex, args, inputs, outputs, wide) in enumerate(approved_cases):
     vm = approved_vm_profile(512, 8, 1024 if wide else 128, 16, 8,
                              2048 if wide else 256, 8, 10_000_000)
+    if index >= small_cases:
+        vm = approved_vm_profile(10000, 64, 8192, 1000, 1000, 65536, 64, 10_000_000)
     script = bytes.fromhex(script_hex)
     try:
         if len(script) > vm.max_script_bytes or len(args) > vm.max_arguments or any(
@@ -294,6 +308,8 @@ for index, (script_hex, args, inputs, outputs, wide) in enumerate(approved_cases
     except VMError:
         expected = None
     flag = "--charge-approved-fields" if wide else "--charge-approved"
+    if index >= small_cases:
+        flag = "--charge-approved-wide"
     output = subprocess.check_output(
         [sys.argv[2], flag, script_hex, str(inputs), str(outputs),
          *(arg.hex() for arg in args)], text=True).strip()
