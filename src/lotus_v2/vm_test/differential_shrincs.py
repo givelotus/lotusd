@@ -2,24 +2,26 @@
 # Copyright (c) 2026 The Lotus developers
 # Distributed under the MIT software license, see the accompanying
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
-"""Differential test of CHECKSHRINCS (fb) and CHECKSHRINCSVERIFY (fc).
+"""Differential test of SHRINCS via CHECKDATASIG (bd) and CHECKDATASIGVERIFY (c6).
 
-Signs random messages and contexts under random keys with the BIP 363
-executable specification (bip-0363/impl/shrincs.py at bitcoin/bips commit
-0e04c857ad30c1fd26f7875e1981f64cf35f0c91, checked by its SHA-256): both
-paths, both tree shapes, depths 1 to 255 (unbalanced) and 1 to 10
-(balanced), every leaf-index width, messages of 0 to 1,000 bytes, contexts
-of 0 to 255 bytes and all three modes. Each signature is then changed: a
-bit flipped in each field, truncated, extended, its indicator changed, its
-leaf index put out of range, the message, context, key or mode changed, the
-mode encoded at other widths, the key or context made the wrong size.
+Signs random messages under random keys with the BIP 363 executable
+specification (bip-0363/impl/shrincs.py at bitcoin/bips commit
+0e04c857ad30c1fd26f7875e1981f64cf35f0c91, checked by its SHA-256) with empty
+context: both paths, both tree shapes, depths 1 to 255 (unbalanced) and 1 to 10
+(balanced), every leaf-index width, messages of 0 to 1,000 bytes, and all three
+SHRINCS algorithms (7 either, 8 stateful only, 9 stateless only). Each
+signature is then changed: a bit flipped in each field, truncated, extended,
+its indicator changed, its leaf index put out of range, the message, key or
+algorithm changed, the algorithm encoded at other widths, the key made the
+wrong size.
 
-The expected verdict is shrincs_verify's, with the opcode's mode rule, and
-for each case the four verdicts of test_lotus_shrincs --stdin: the
-verifier (1/0, or - for an operand error), CHECKSHRINCS (T/F/E),
-CHECKSHRINCSVERIFY checked inline and deferred (O/X). Every other runner
-named with --runner reads the same lines and must print the same verdicts
-(the Lotus Python reference VM and the TypeScript VM have one each).
+The expected verdict is shrincs_verify's (with empty context), with the
+opcode's algorithm/mode rule, and for each case the four verdicts of
+test_lotus_shrincs --stdin: the verifier (1/0, or - for an operand error),
+CHECKDATASIG (T/F/E), CHECKDATASIGVERIFY checked inline and deferred (O/X).
+Every other runner named with --runner reads the same lines (`alg pk msg sig`)
+and must print the same verdicts (the Lotus Python reference VM and the
+TypeScript VM have one each).
 
     differential_shrincs.py BIP_SHRINCS_PY NATIVE_RUNNER [--runner CMD ...]
         [--cases FILE] [--stateful N] [--stateless N] [--jobs J]
@@ -63,13 +65,14 @@ def num(value, width=16):
     return value.to_bytes(width, "little", signed=True)
 
 
-def expected(mode_el, pk, msg, ctx, sig):
+def expected(alg_el, pk, msg, sig):
     """The four verdicts the opcode must give."""
-    if not 16 <= len(mode_el) <= 1024:
+    if not 16 <= len(alg_el) <= 1024:
         return "- E X X"
-    mode = int.from_bytes(mode_el, "little", signed=True)
-    if mode not in (0, 1, 2) or len(pk) != 48 or len(ctx) > 255:
+    alg = int.from_bytes(alg_el, "little", signed=True)
+    if alg not in (7, 8, 9) or len(pk) != 48:
         return "- E X X"
+    mode = alg - 7
     ok = True
     if sig and mode == 1 and sig[0] == 0xFF:
         ok = False
@@ -77,23 +80,22 @@ def expected(mode_el, pk, msg, ctx, sig):
         ok = False
     else:
         try:
-            ok = bool(_bip.shrincs_verify(msg, sig, ctx, pk))
+            ok = bool(_bip.shrincs_verify(msg, sig, b"", pk))
         except Exception as e:  # the specification must not raise
             raise SystemExit(f"shrincs_verify raised {e!r} on sig {sig[:4].hex()}..")
     return "1 T O O" if ok else "0 F X X"
 
 
 def sign_job(job):
-    """job: (index, shape, depth, ctr or None, msg_len, ctx_len, mode)."""
-    index, shape, depth, ctr, msg_len, ctx_len, mode = job
+    """job: (index, shape, depth, ctr or None, msg_len, alg)."""
+    index, shape, depth, ctr, msg_len, alg = job
     rng = random.Random(index)
     seed = rng.randbytes(48)
     sk, pk = _bip.shrincs_keygen(seed, bytes([shape, depth]))
     msg = rng.randbytes(msg_len)
-    ctx = rng.randbytes(ctx_len)
-    sig = _bip.shrincs_sign(msg, ctx, sk, ctr, None)
+    sig = _bip.shrincs_sign(msg, b"", sk, ctr, None)
     assert isinstance(sig, bytes), sig
-    return (index, mode, pk, msg, ctx, sig)
+    return (index, alg, pk, msg, sig)
 
 
 def plan(stateful, stateless, rng):
@@ -108,14 +110,12 @@ def plan(stateful, stateless, rng):
             shape = 0
             depth = special[i % len(special)] if i % 3 else rng.randint(1, 255)
             ctr = rng.choice([0, depth, depth - 1, rng.randint(0, depth)])
-        mode = rng.choice([0, 1])
+        alg = rng.choice([7, 8])
         jobs.append((len(jobs), shape, depth, ctr,
-                     rng.choice([0, 1, 32, 33, 64, 1000]),
-                     rng.choice([0, 1, 20, 255]), mode))
+                     rng.choice([0, 1, 32, 33, 64, 1000]), alg))
     for i in range(stateless):
         jobs.append((len(jobs), rng.randint(0, 1), rng.randint(1, 8), None,
-                     rng.choice([0, 32, 1000]), rng.choice([0, 20, 255]),
-                     rng.choice([0, 2])))
+                     rng.choice([0, 32, 1000]), rng.choice([7, 9])))
     return jobs
 
 
@@ -126,10 +126,10 @@ def flip(data, i, bit):
 
 
 def mutations(case, other_sig, rng):
-    """Yields (name, mode_el, pk, msg, ctx, sig) for one signed case."""
-    _, mode, pk, msg, ctx, sig = case
-    m = num(mode)
-    yield "valid", m, pk, msg, ctx, sig
+    """Yields (name, alg_el, pk, msg, sig) for one signed case."""
+    _, alg, pk, msg, sig = case
+    a = num(alg)
+    yield "valid", a, pk, msg, sig
     stateless = sig[0] == 0xFF
     if stateless:
         fields = {"R": (1, 17), "FORS": (17, 17 + 2240),
@@ -145,55 +145,49 @@ def mutations(case, other_sig, rng):
     for name, (lo, hi) in fields.items():
         if hi > lo:
             i = rng.randrange(lo, hi)
-            yield f"flip {name}", m, pk, msg, ctx, flip(sig, i, rng.randrange(8))
-    yield "flip indicator low bit", m, pk, msg, ctx, flip(sig, 0, 0)
-    yield "truncate 1", m, pk, msg, ctx, sig[:-1]
-    yield "truncate 16", m, pk, msg, ctx, sig[:-16]
-    yield "truncate random", m, pk, msg, ctx, sig[:rng.randrange(len(sig))]
-    yield "trailing byte", m, pk, msg, ctx, sig + b"\x00"
-    yield "trailing 16", m, pk, msg, ctx, sig + bytes(16)
+            yield f"flip {name}", a, pk, msg, flip(sig, i, rng.randrange(8))
+    yield "flip indicator low bit", a, pk, msg, flip(sig, 0, 0)
+    yield "truncate 1", a, pk, msg, sig[:-1]
+    yield "truncate 16", a, pk, msg, sig[:-16]
+    yield "truncate random", a, pk, msg, sig[:rng.randrange(len(sig))]
+    yield "trailing byte", a, pk, msg, sig + b"\x00"
+    yield "trailing 16", a, pk, msg, sig + bytes(16)
     if stateless:
-        yield "indicator fe", m, pk, msg, ctx, b"\xfe" + sig[1:]
-        yield "indicator 00", m, pk, msg, ctx, b"\x00" + sig[1:]
+        yield "indicator fe", a, pk, msg, b"\xfe" + sig[1:]
+        yield "indicator 00", a, pk, msg, b"\x00" + sig[1:]
     else:
-        yield "indicator +1", m, pk, msg, ctx, bytes([sig[0] + 1]) + sig[1:]
+        yield "indicator +1", a, pk, msg, bytes([sig[0] + 1]) + sig[1:]
         if sig[0] > 0:
-            yield "indicator -1", m, pk, msg, ctx, bytes([sig[0] - 1]) + sig[1:]
-        yield "indicator ff", m, pk, msg, ctx, b"\xff" + sig[1:]
+            yield "indicator -1", a, pk, msg, bytes([sig[0] - 1]) + sig[1:]
+        yield "indicator ff", a, pk, msg, b"\xff" + sig[1:]
         depth = 255 - sig[0]
         idx = (min(depth, 32) + 7) // 8
         if depth < 32:
             for bad in (2 ** depth, 2 ** (8 * idx) - 1):
                 if bad < 2 ** (8 * idx):
-                    yield (f"leaf index {bad} out of range", m, pk, msg, ctx,
+                    yield (f"leaf index {bad} out of range", a, pk, msg,
                            sig[:17] + bad.to_bytes(idx, "big") + sig[17 + idx:])
     if msg:
-        yield "flip msg", m, pk, flip(msg, rng.randrange(len(msg)), 0), ctx, sig
-    yield "append msg", m, pk, msg + b"\x00", ctx, sig
-    if ctx:
-        yield "flip ctx", m, pk, msg, flip(ctx, rng.randrange(len(ctx)), 0), sig
-        yield "drop ctx byte", m, pk, msg, ctx[:-1], sig
-    if len(ctx) < 255:
-        yield "append ctx", m, pk, msg, ctx + b"\x00", sig
-    yield "ctx 256 bytes", m, pk, msg, bytes(256), sig
+        yield "flip msg", a, pk, flip(msg, rng.randrange(len(msg)), 0), sig
+    yield "append msg", a, pk, msg + b"\x00", sig
     for third in range(3):
-        yield (f"flip pubkey third {third}", m,
+        yield (f"flip pubkey third {third}", a,
                flip(pk, 16 * third + rng.randrange(16), rng.randrange(8)),
-               msg, ctx, sig)
-    yield "pubkey 47", m, pk[:47], msg, ctx, sig
-    yield "pubkey 49", m, pk + b"\x00", msg, ctx, sig
-    for other in (0, 1, 2):
-        if other != mode:
-            yield f"mode {other}", num(other), pk, msg, ctx, sig
-    yield "mode 32-byte", num(mode, 32), pk, msg, ctx, sig
-    yield "mode 1024-byte", num(mode, 1024), pk, msg, ctx, sig
-    yield "mode 15-byte", num(mode)[:15], pk, msg, ctx, sig
-    yield "mode 1025-byte", num(mode, 1025), pk, msg, ctx, sig
-    yield "mode 3", num(3), pk, msg, ctx, sig
-    yield "mode -1", num(-1), pk, msg, ctx, sig
-    yield "mode 2^127", num(2 ** 127, 17), pk, msg, ctx, sig
-    yield "empty signature", m, pk, msg, ctx, b""
-    yield "signature of another key", m, pk, msg, ctx, other_sig
+               msg, sig)
+    yield "pubkey 47", a, pk[:47], msg, sig
+    yield "pubkey 49", a, pk + b"\x00", msg, sig
+    for other in (7, 8, 9):
+        if other != alg:
+            yield f"alg {other}", num(other), pk, msg, sig
+    yield "alg 32-byte", num(alg, 32), pk, msg, sig
+    yield "alg 1024-byte", num(alg, 1024), pk, msg, sig
+    yield "alg 15-byte", num(alg)[:15], pk, msg, sig
+    yield "alg 1025-byte", num(alg, 1025), pk, msg, sig
+    yield "alg 10", num(10), pk, msg, sig
+    yield "alg -1", num(-1), pk, msg, sig
+    yield "alg 2^127", num(2 ** 127, 17), pk, msg, sig
+    yield "empty signature", a, pk, msg, b""
+    yield "signature of another key", a, pk, msg, other_sig
 
 
 def hx(b):
@@ -213,7 +207,7 @@ def build_cases(args):
         lines = []
         rows = []
         for k, case in enumerate(signed):
-            other = signed[(k + 1) % len(signed)][5]
+            other = signed[(k + 1) % len(signed)][4]
             for name, *fields in mutations(case, other, random.Random(k)):
                 rows.append((f"{case[0]}:{name}", fields))
         verdicts = pool.starmap(expected, [tuple(f) for _, f in rows], 64)
@@ -244,9 +238,9 @@ def main():
     if not os.path.exists(args.cases):
         build_cases(args)
     lines = open(args.cases).read().splitlines()
-    inputs = [" ".join(line.split()[:5]) for line in lines]
-    want = [line.split()[5] for line in lines]
-    names = [line.split()[6] for line in lines]
+    inputs = [" ".join(line.split()[:4]) for line in lines]
+    want = [line.split()[4] for line in lines]
+    names = [line.split()[5] for line in lines]
     runners = [[args.native, "--stdin"]] + [shlex.split(r) for r in args.runner]
     failures = 0
     for cmd in runners:

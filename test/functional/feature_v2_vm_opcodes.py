@@ -203,6 +203,7 @@ def approved_opcode_costs():
             0x83: (3, 3, 1, 0),  # MULMOD
             0xf9: (3, 3, 1, 0),  # MODEXP
             0xfa: (3, 4, 1, 0),  # MODINV
+            0x84: (3, 16, 0, 0),  # SHA3_256
             0xB7: (3, 16, 0, 0),  # KECCAK256
             0xB8: (3, 5, 0, 0),  # SHA256
             0xB9: (4, 5, 0, 0),  # HASH256
@@ -236,10 +237,6 @@ def approved_opcode_costs():
             # the charge per term or pair.
             0xF7: (1300, 0, 0, 0),  # BLS_G1_MSM
             0xF8: (2600, 0, 0, 0),  # BLS_PAIRING_CHECK
-            # CHECKSHRINCS(VERIFY) is priced by its operands' sizes; the
-            # entries hold the stateless charge, the costliest.
-            0xFB: (8000, 0, 0, 0),
-            0xFC: (8000, 0, 0, 0),
         }
     )
     return costs

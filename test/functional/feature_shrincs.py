@@ -2,17 +2,19 @@
 # Copyright (c) 2026 The Lotus developers
 # Distributed under the MIT software license, see the accompanying
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
-"""CHECKSHRINCS (0xfb) and CHECKSHRINCSVERIFY (0xfc) on regtest.
+"""SHRINCS via CHECKDATASIG (0xbd) and CHECKDATASIGVERIFY (0xc6) on regtest.
 
-Coins are locked to scripts that check a BIP 363 signature from the shared
-vectors (src/lotus_v2/vm_test/shrincs_vectors.json) over its fixed message:
-`<msg> <ctx> <pubkey> <mode> CHECKSHRINCSVERIFY TRUE`, with the signature
-as the spend's argument, and `... CHECKSHRINCS NOT` for the plain form.
-A stateful and a stateless signature are each relayed and mined in the
-VERIFY form, whose check block validation defers. A wrong signature is
-refused by the VERIFY form, makes the plain form push false (so the NOT
-script is spent with it), and a 47-byte key or a 256-byte context is a
-script error in either form.
+Coins are locked to scripts that check a BIP 363 signature (empty context)
+from the shared vectors (src/lotus_v2/vm_test/shrincs_vectors.json) over its
+fixed message:
+`<msg> <pubkey> <alg> CHECKDATASIGVERIFY TRUE`, with the signature as the
+spend's argument, and `... CHECKDATASIG NOT` for the plain form (algorithms 7
+either, 8 stateful only, 9 stateless only). A stateful and a stateless
+signature are each relayed and mined in the VERIFY form, whose check block
+validation defers. A wrong signature is refused by the VERIFY form, makes the
+plain form push false (so the NOT script is spent with it), and a 47-byte key
+or algorithm 10 is a script error in either form. Bytes 0xfb and 0xfc are
+unassigned again (OP_SUCCESS).
 """
 
 import json
@@ -26,7 +28,7 @@ from test_framework.v7tx import regtest_native_address
 
 OP_TRUE = b"\x4e"
 NOT = b"\x9c"
-CHECKSHRINCS, CHECKSHRINCSVERIFY = b"\xfb", b"\xfc"
+CHECKDATASIG, CHECKDATASIGVERIFY = b"\xbd", b"\xc6"
 FEE = 2_000_000
 
 
@@ -68,11 +70,10 @@ def v7(inputs, outputs):
     return (raw + b"".join(inputs) + b"".join(outputs)).hex()
 
 
-def lock(vector, op, tail, pubkey=None, ctx=None):
+def lock(vector, op, tail, pubkey=None, alg=None):
     return (push(bytes.fromhex(vector["msg"]))
-            + push(bytes.fromhex(vector["ctx"]) if ctx is None else ctx)
             + push(bytes.fromhex(vector["pubkey"]) if pubkey is None else pubkey)
-            + small(vector["mode"]) + op + tail)
+            + small(vector["algorithm"] if alg is None else alg) + op + tail)
 
 
 class ShrincsTest(BitcoinTestFramework):
@@ -88,12 +89,13 @@ class ShrincsTest(BitcoinTestFramework):
         with open(path, encoding="utf8") as f:
             vectors = {v["name"]: v for v in json.load(f)["valid"]}
         stateful = vectors["uxmss_d255_ctr254"]
-        stateless = vectors["uxmss_d4_stateless_mode2_ctx"]
+        stateless = vectors["uxmss_d4_stateless_alg9_msg45"]
 
         profile = node.getvmprofile()
         classes = {e["byte"]: e["class"] for e in profile["opcodes"]}
-        assert_equal(classes["fb"], "assigned")
-        assert_equal(classes["fc"], "assigned")
+        assert_equal(classes["fb"], "success")
+        assert_equal(classes["fc"], "success")
+        assert_equal(classes["84"], "assigned")
 
         address = regtest_native_address(lotus_v2_branch_leaf(OP_TRUE))
         self.generatetoaddress(node, 110, address)
@@ -105,15 +107,15 @@ class ShrincsTest(BitcoinTestFramework):
                     [output(value - FEE, lotus_v2_branch_leaf(script))])
             return node.sendrawtransaction(tx, 0), value - FEE
 
-        verify_sf = lock(stateful, CHECKSHRINCSVERIFY, OP_TRUE)
-        verify_sl = lock(stateless, CHECKSHRINCSVERIFY, OP_TRUE)
-        plain_not = lock(stateful, CHECKSHRINCS, NOT)
-        short_key = lock(stateful, CHECKSHRINCS, NOT,
+        verify_sf = lock(stateful, CHECKDATASIGVERIFY, OP_TRUE)
+        verify_sl = lock(stateless, CHECKDATASIGVERIFY, OP_TRUE)
+        plain_not = lock(stateful, CHECKDATASIG, NOT)
+        short_key = lock(stateful, CHECKDATASIG, NOT,
                          pubkey=bytes.fromhex(stateful["pubkey"])[:47])
-        long_ctx = lock(stateless, CHECKSHRINCS, NOT, ctx=bytes(256))
+        bad_alg = lock(stateless, CHECKDATASIG, NOT, alg=10)
         coins = [fund(h, s) for h, s in
                  enumerate([verify_sf, verify_sl, plain_not, short_key,
-                            long_ctx], start=1)]
+                            bad_alg, verify_sf, verify_sl], start=1)]
         self.generatetoaddress(node, 1, address)
 
         def spend(index, script, sig):
@@ -126,7 +128,7 @@ class ShrincsTest(BitcoinTestFramework):
         bad_sf = sf_sig[:-1] + bytes([sf_sig[-1] ^ 1])
         bad_sl = sl_sig[:-1] + bytes([sl_sig[-1] ^ 1])
 
-        self.log.info("CHECKSHRINCSVERIFY refuses a wrong signature")
+        self.log.info("CHECKDATASIGVERIFY (SHRINCS) refuses a wrong signature")
         for index, script, sig in ((0, verify_sf, bad_sf),
                                    (1, verify_sl, bad_sl),
                                    (1, verify_sl, sl_sig[:-1])):
@@ -134,14 +136,14 @@ class ShrincsTest(BitcoinTestFramework):
             assert_equal(node.testvmtransaction(tx)["valid"], False)
             assert_raises_rpc_error(-26, None, node.sendrawtransaction, tx, 0)
 
-        self.log.info("A 47-byte key or a 256-byte context is a script error")
+        self.log.info("A 47-byte key or algorithm 10 is a script error")
         for index, script, sig in ((3, short_key, sf_sig),
-                                   (4, long_ctx, sl_sig)):
+                                   (4, bad_alg, sl_sig)):
             tx = spend(index, script, sig)
             assert_equal(node.testvmtransaction(tx)["valid"], False)
             assert_raises_rpc_error(-26, None, node.sendrawtransaction, tx, 0)
 
-        self.log.info("A wrong signature makes CHECKSHRINCS push false")
+        self.log.info("A wrong signature makes CHECKDATASIG (SHRINCS) push false")
         plain_bad = spend(2, plain_not, bad_sf)
         assert_equal(node.testvmtransaction(plain_bad)["valid"], True)
         plain_good = spend(2, plain_not, sf_sig)
@@ -155,6 +157,20 @@ class ShrincsTest(BitcoinTestFramework):
         mined = node.getblock(block)["tx"]
         for txid in txids:
             assert txid in mined
+
+        self.log.info("Multi-tx ConnectBlock deferred-batch failure fallback")
+        good_batch_tx = spend(5, verify_sf, sf_sig)
+        bad_batch_tx = spend(6, verify_sl, bad_sl)
+        tip_before = node.getbestblockhash()
+        assert_raises_rpc_error(
+            -25, None, self.generateblock, node, address,
+            [good_batch_tx, bad_batch_tx])
+        assert_equal(node.getbestblockhash(), tip_before)
+
+        # The valid transaction alone is accepted and mined via generateblock.
+        res = self.generateblock(node, address, [good_batch_tx])
+        assert node.getbestblockhash() == res["hash"]
+        assert_equal(len(node.getblock(res["hash"])["tx"]), 2)
 
 
 if __name__ == "__main__":

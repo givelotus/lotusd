@@ -99,14 +99,13 @@ void Ext2Framing() {
     CHECK(VmExt2(0x12) == 0xff12 && IsVmExt2(VmExt2(0)) && !IsVmExt2(0xff));
 }
 // The P03 registry (docs/lotus/tools/opcodes.json) leaves exactly these
-// 9 single-byte OP_SUCCESS_N; check_opcode_coverage.py checks the registry
+// 10 single-byte OP_SUCCESS_N; check_opcode_coverage.py checks the registry
 // itself against vm_test/opcode_coverage.json. 0x6d is COND_BREAK, not one
 // of them.
 const std::vector<uint8_t> REGISTRY_SUCCESS_BYTES{
-    0x5e, 0x5f, 0x67, 0x68, 0x6e, 0x6f, 0x82, 0x84,
-    0x87};
+    0x5e, 0x5f, 0x67, 0x68, 0x6e, 0x6f, 0x82, 0x87, 0xfb, 0xfc};
 void RegistryAllocation() {
-    CHECK(REGISTRY_SUCCESS_BYTES.size() == 9);
+    CHECK(REGISTRY_SUCCESS_BYTES.size() == 10);
     // Relay policy: the scan reports a reserved byte wherever an instruction
     // starts, skipped arms included, and never inside a push payload.
     for (uint8_t b : REGISTRY_SUCCESS_BYTES)
@@ -120,7 +119,9 @@ void RegistryAllocation() {
     CHECK(!VmScriptRevealsReservedOpcode(Hex("ff")));             // truncated: consensus
     CHECK(!VmScriptRevealsReservedOpcode(Hex("05 0102")));        // truncated push
     CHECK(!VmScriptRevealsReservedOpcode(Hex("6c fe")));          // EMITLOG rejects first
-    CHECK(!VmScriptRevealsReservedOpcode(Hex("97 b7 4e")));       // now assigned
+    CHECK(!VmScriptRevealsReservedOpcode(Hex("97 84 b7 4e")));    // now assigned
+    CHECK(VmScriptRevealsReservedOpcode(Hex("fb")));              // unassigned
+    CHECK(VmScriptRevealsReservedOpcode(Hex("fc")));              // unassigned
     for (unsigned b = 0; b < 255; ++b) { // ff: see Ext2Framing
         const bool success =
             std::find(REGISTRY_SUCCESS_BYTES.begin(),
@@ -849,6 +850,29 @@ void PopcountAndKeccak() {
     keccak_is(pattern(8192), "b499a8ae22745f96b4c9571c01eafe199d6b9196afb038ebaadd71151ccfc5d7");
     CHECK(run(Hex("b7"), {}).status == VmStatus::Invalid);
 
+    // SHA3_256 (0x84): FIPS 202 / NIST CAVP SHA3-256 (padding 0x06..0x80).
+    auto sha3_is = [&](const VmBytes &value, const char *digest) {
+        VmBytes script{0x84, 0x20};
+        const VmBytes d = Hex(digest);
+        script.insert(script.end(), d.begin(), d.end());
+        script.push_back(0x91);
+        CHECK(run(script, {value}).status == VmStatus::Success);
+    };
+    sha3_is({}, "a7ffc6f8bf1ed76651c14756a061d662f580ff4de43b49fa82d80a4b80f8434a");
+    sha3_is(Hex("616263"), "3a985da74fe225b2045c172d6bd390bd855f086e3e9d525b46bfe24511431532");
+    {
+        const std::string cavp =
+            "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq";
+        sha3_is(VmBytes(cavp.begin(), cavp.end()),
+                "41c0dba2a9d6240849100376a8235e2c82e1b9998a999e21db32dd97496d3376");
+    }
+    sha3_is(pattern(135), "d9dcf1f98e49a79b0643a9e68fef48079ff8777c5e7e7f93469ded65f192ac71");
+    sha3_is(pattern(136), "743bd32e775ac7387a57d4d574c89ddef5ebcb08bb5cc6b88c55a27b5035cc45");
+    sha3_is(pattern(137), "01d47e8d6dce6e3dcbf1baa6f845b6ace4ef74bd17da8176ecc49bc35dbe5d21");
+    sha3_is(pattern(272), "ddeb5151c079739970e780e6257d0c4d52d83bf82c6aa8d47d5195530b5d5f4b");
+    sha3_is(pattern(8192), "f4fc1861d1028876beca56a2459d625830c95f96eadb4684c89459d243bde2b3");
+    CHECK(run(Hex("84"), {}).status == VmStatus::Invalid);
+
     // Charges under the approved schedule: base plus ceil(per-KiB x bound).
     const VmCostProfile approved = ApprovedVmCostProfile(1'000'000);
     auto charge = [&](const VmBytes &script, const std::vector<VmBytes> &args) {
@@ -856,12 +880,14 @@ void PopcountAndKeccak() {
         CHECK(charged.invocation.status == VmStatus::Success && charged.charged);
         return charged.accounting_cost;
     };
-    // `97 79 4e` / `b7 79 4e` against `79 79 4e`: the difference is the
-    // opcode's own charge plus its result's DROP over the replaced DROP.
+    // `97 79 4e` / `b7 79 4e` / `84 79 4e` against `79 79 4e`: the difference
+    // is the opcode's own charge plus its result's DROP over the replaced DROP.
     const auto popcount_cost = charge(Hex("97794e"), {VmBytes(8192, 0xff)});
     const auto keccak_cost = charge(Hex("b7794e"), {VmBytes(8192, 0xff)});
+    const auto sha3_cost = charge(Hex("84794e"), {VmBytes(8192, 0xff)});
     CHECK(popcount_cost == 3 + (1 + (6 * 8192 + 1023) / 1024) + 2 + 2);
     CHECK(keccak_cost == 3 + (3 + (16 * 8192 + 1023) / 1024) + 2 + 2);
+    CHECK(sha3_cost == keccak_cost);
 }
 void NumericOpcodes() {
     using Signed = __int128_t;
@@ -3446,10 +3472,10 @@ void MlDsaProfiles() {
                   swapped.error == "CHECKDATASIG ML-DSA key encoding");
         }
     }
-    // Selectors beyond 6 are a script error, not a success.
+    // Selectors beyond 9 are a script error, not a success.
     for (const char *script : {"bd", "c64e"}) {
         const auto unknown = EvaluateVm(
-            Hex(script), {VmBytes{}, VmBytes(32), VmBytes(32), Number(7)},
+            Hex(script), {VmBytes{}, VmBytes(32), VmBytes(32), Number(10)},
             launch);
         CHECK(unknown.status == VmStatus::Invalid &&
               unknown.error == "CHECKDATASIG algorithm");
@@ -3546,7 +3572,7 @@ void DataMultisig() {
               "CHECKDATAMULTISIG counts");
         fails(script, args(VmBytes{0x01}, {bip340}, message, {key3}, 1, 65, 0),
               "CHECKDATAMULTISIG counts");
-        fails(script, args(VmBytes{0x01}, {bip340}, message, {key3}, 1, 1, 7),
+        fails(script, args(VmBytes{0x01}, {bip340}, message, {key3}, 1, 1, 10),
               "CHECKDATAMULTISIG algorithm");
         fails(script, args(VmBytes{0x01}, {bip340}, VmBytes(31, 0x5c), {key3},
                            1, 1, 0),

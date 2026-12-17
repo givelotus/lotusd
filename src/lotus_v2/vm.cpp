@@ -77,7 +77,7 @@ namespace {
 
     // Genesis allocation for C_account, byte for byte the P03 registry
     // (docs/lotus/tools/opcodes.json, sha256 recorded in
-    // vm_test/opcode_coverage.json): 247 assigned bytes, 9 OP_SUCCESS_N.
+    // vm_test/opcode_coverage.json): 246 assigned bytes, 10 OP_SUCCESS_N.
     // This is a pre-genesis reallocation (67/68 retired, new bytes added);
     // after genesis, only unassigned bytes may become assigned (soft fork).
     // 0x6c (EMITLOG) counts as assigned but the scan rejects it on-chain, and
@@ -85,10 +85,10 @@ namespace {
     bool GenesisAssigned(uint8_t op) {
         return op <= 0x5d || (op >= 0x60 && op <= 0x66) ||
                (op >= 0x69 && op <= 0x6d) || (op >= 0x70 && op <= 0x81) ||
-               op == 0x83 || op == 0x85 || op == 0x86 ||
+               (op >= 0x83 && op <= 0x86) ||
                (op >= 0x88 && op <= 0x97) ||
                (op >= 0x98 && op <= 0xdf) || (op >= 0xe0 && op <= 0xef) ||
-               op >= 0xf0;
+               (op >= 0xf0 && op <= 0xfa) || op >= 0xfd;
     }
     constexpr uint8_t OP_EMITLOG = 0x6c;
     // Current enforcement allocation. A future activated view may add bytes.
@@ -781,6 +781,14 @@ namespace {
         hasher.Finalize(Span<uint8_t>{out.data(), out.size()});
         return out;
     }
+    // FIPS 202 SHA3-256: the same sponge with standard 0x06..0x80 padding.
+    VmBytes Sha3_256Digest(std::span<const uint8_t> value) {
+        VmBytes out(32);
+        ::SHA3_256 hasher;
+        hasher.Write(Span<const uint8_t>{value.data(), value.size()});
+        hasher.Finalize(Span<uint8_t>{out.data(), out.size()});
+        return out;
+    }
     VmBytes Blake3(std::span<const uint8_t> value) {
         VmBytes out(32);
         blake3_hasher hasher;
@@ -1021,15 +1029,24 @@ namespace {
         if (key.size() != MlDsaPublicKeyBytes(MlDsaProfile(algorithm)))
             throw VmFailure("CHECKDATASIG ML-DSA key encoding");
     }
-    size_t DataSignatureBytes(uint8_t algorithm) {
+    void CheckShrincsKey(std::span<const uint8_t> key) {
+        if (key.size() != SHRINCS_PUBKEY_SIZE)
+            throw VmFailure("CHECKDATASIG SHRINCS key encoding");
+    }
+    // Signature length for the fixed-size profiles (0..6). Variable-size
+    // SHRINCS profiles (7..9) are verified and returned before this helper.
+    size_t FixedSizeDataSignatureBytes(uint8_t algorithm) {
+        assert(algorithm <= 6);
         return algorithm >= 4 ? MlDsaSignatureBytes(MlDsaProfile(algorithm))
                               : 64;
     }
     // The size of a profile's public key: 32 (x-only), 33 (SEC1 compressed
     // P-256), 32 (Ed25519), 33 (SEC1 compressed secp256k1), 1,312, 1,952
-    // and 2,592 (ML-DSA-44, -65 and -87). CHECKDATAMULTISIG checks only this size for a key
-    // the bitfield does not select.
+    // and 2,592 (ML-DSA-44, -65 and -87), and 48 (SHRINCS, profiles 7 to 9).
+    // CHECKDATAMULTISIG checks only this size for a key the bitfield does not
+    // select.
     size_t DataKeyBytes(uint8_t algorithm) {
+        if (algorithm >= 7) return SHRINCS_PUBKEY_SIZE;
         constexpr std::array<size_t, 4> classical{32, 33, 32, 33};
         return algorithm >= 4 ? MlDsaPublicKeyBytes(MlDsaProfile(algorithm))
                               : classical[algorithm];
@@ -1469,13 +1486,14 @@ namespace {
     // 2 together (VerifyEd25519Batch), profiles 1 and 3 one by one. True
     // only when every one verifies. A failure of the arithmetic counts as a
     // failed check; the caller then checks each script alone.
-    // CHECKSHRINCSVERIFY's deferred checks: each signature alone, as there
-    // is no batch equation. True only when every one verifies.
+    // Deferred SHRINCS checks (CHECKDATASIGVERIFY / CHECKDATAMULTISIGVERIFY
+    // algorithms 7 to 9, empty BIP 363 context): each signature alone, as
+    // there is no batch equation. True only when every one verifies.
     bool VerifyDeferredShrincsSignatures(
         std::span<const DeferredShrincsItem> items) {
         for (const DeferredShrincsItem &item : items)
-            if (!item.msg || !item.sig || !item.ctx ||
-                !VerifyShrincsSignature(*item.msg, *item.sig, *item.ctx,
+            if (!item.msg || !item.sig ||
+                !VerifyShrincsSignature(*item.msg, *item.sig, {},
                                         item.pubkey, item.mode))
                 return false;
         return true;
@@ -1915,10 +1933,34 @@ namespace {
         // whether the signature verifies. `deferrable` (CHECKDATASIGVERIFY)
         // lets a profile 1 to 3 check go to the batch collector; the answer
         // is then true and the batch rejects the transaction if it was not.
-        // ML-DSA (profiles 4 to 6) is always checked here, inline.
+        // ML-DSA (profiles 4 to 6) is always checked here, inline. SHRINCS
+        // (profiles 7 to 9, empty BIP 363 context) defers well-framed
+        // signatures to the collector's SHRINCS list when deferrable.
         bool CheckDataSignature(uint8_t algorithm, const VmBytes &key,
                                 const VmBytes &message,
                                 const VmBytes &signature, bool deferrable) {
+            if (algorithm >= 7) {
+                CheckShrincsKey(key);
+                const uint8_t mode = uint8_t(algorithm - 7);
+                if (!CheckShrincsSignatureFraming(signature, mode))
+                    return false;
+                if (simulation && simulation->AssumeSignatures()) {
+                    simulation->DataSigningRequest(algorithm, key, message);
+                    return true;
+                }
+                if (deferrable && batch_sigs) {
+                    DeferredShrincsItem item;
+                    item.mode = mode;
+                    std::copy(key.begin(), key.end(), item.pubkey.begin());
+                    item.msg = ShareOperand(message);
+                    item.sig = ShareOperand(signature);
+                    batch_sigs->AddShrincsDeferred(
+                        std::move(item), VerifyDeferredShrincsSignatures);
+                    return true;
+                }
+                return VerifyShrincsSignature(message, signature, {}, key,
+                                              mode);
+            }
             std::optional<secp256k1_xonly_pubkey> xonly;
             std::optional<secp256k1_pubkey> k1;
             std::optional<Ed25519> curve;
@@ -1941,7 +1983,8 @@ namespace {
                     CheckMlDsaKey(algorithm, key);
                     break;
             }
-            if (signature.size() != DataSignatureBytes(algorithm)) return false;
+            if (signature.size() != FixedSizeDataSignatureBytes(algorithm))
+                return false;
             if (simulation && simulation->AssumeSignatures()) {
                 Hash digest;
                 std::copy(message.begin(), message.end(), digest.begin());
@@ -1984,35 +2027,6 @@ namespace {
                     return MlDsaVerify(MlDsaProfile(algorithm), key, message,
                                        {}, signature);
             }
-        }
-        // CHECKSHRINCS and CHECKSHRINCSVERIFY after their operand checks:
-        // whether the signature verifies under BIP 363. `deferrable`
-        // (CHECKSHRINCSVERIFY) leaves a well-framed signature to the
-        // collector, which checks it after the scripts; the answer is then
-        // true and the collector rejects the transaction if it was not.
-        bool CheckShrincsSignature(uint8_t mode, const VmBytes &pubkey,
-                                   const VmBytes &shrincs_ctx,
-                                   const VmBytes &message,
-                                   const VmBytes &signature, bool deferrable) {
-            if (!CheckShrincsSignatureFraming(signature, mode)) return false;
-            if (simulation && simulation->AssumeSignatures()) {
-                simulation->ShrincsSigningRequest(mode, pubkey, message,
-                                                  shrincs_ctx);
-                return true;
-            }
-            if (deferrable && batch_sigs) {
-                DeferredShrincsItem item;
-                item.mode = mode;
-                std::copy(pubkey.begin(), pubkey.end(), item.pubkey.begin());
-                item.ctx = ShareOperand(shrincs_ctx);
-                item.msg = ShareOperand(message);
-                item.sig = ShareOperand(signature);
-                batch_sigs->AddShrincsDeferred(std::move(item),
-                                               VerifyDeferredShrincsSignatures);
-                return true;
-            }
-            return VerifyShrincsSignature(message, signature, shrincs_ctx,
-                                          pubkey, mode);
         }
         // 0=continue; positive value exits that many active loops.
         unsigned Execute(size_t begin, size_t end, unsigned active_loops) {
@@ -2719,10 +2733,10 @@ namespace {
                         const auto key = Pop();
                         const auto message = Pop();
                         const auto signature = Pop();
-                        if (algorithm < 0 || algorithm > 6)
+                        if (algorithm < 0 || algorithm > 9)
                             throw VmFailure("CHECKDATASIG algorithm");
                         step_selector = algorithm;
-                        if (message.size() != 32)
+                        if (algorithm <= 6 && message.size() != 32)
                             throw VmFailure("CHECKDATASIG message width");
                         const bool verified =
                             CheckDataSignature(uint8_t(algorithm), key,
@@ -2731,30 +2745,6 @@ namespace {
                             Push(Number(verified));
                         else if (!verified)
                             throw VmFailure("CHECKDATASIGVERIFY false");
-                        break;
-                    }
-                    case 0xfb:   // CHECKSHRINCS
-                    case 0xfc: { // CHECKSHRINCSVERIFY
-                        // signature message context public_key N(mode)
-                        const Int mode = Numeric(Pop());
-                        const auto pubkey = Pop();
-                        const auto shrincs_ctx = Pop();
-                        const auto message = Pop();
-                        const auto signature = Pop();
-                        if (mode < 0 || mode > 2)
-                            throw VmFailure("CHECKSHRINCS mode");
-                        step_selector = mode;
-                        if (pubkey.size() != SHRINCS_PUBKEY_SIZE)
-                            throw VmFailure("CHECKSHRINCS key width");
-                        if (shrincs_ctx.size() > SHRINCS_CTX_MAX_SIZE)
-                            throw VmFailure("CHECKSHRINCS context width");
-                        const bool verified = CheckShrincsSignature(
-                            uint8_t(mode), pubkey, shrincs_ctx, message,
-                            signature, op == 0xfc);
-                        if (op == 0xfb)
-                            Push(Number(verified));
-                        else if (!verified)
-                            throw VmFailure("CHECKSHRINCSVERIFY false");
                         break;
                     }
                     case 0xb5: { // WOTS_PK: sig msg pk_seed adrs_base N(params) -> pk_out
@@ -3044,6 +3034,9 @@ namespace {
                         Push(std::move(digest));
                         break;
                     }
+                    case 0x84: // SHA3_256
+                        Push(Sha3_256Digest(Pop()));
+                        break;
                     case 0xb7: // KECCAK256
                         Push(Keccak256Digest(Pop()));
                         break;
@@ -3219,7 +3212,7 @@ namespace {
                         const Int algorithm = Numeric(Pop());
                         const Int n = Numeric(Pop());
                         const Int m = Numeric(Pop());
-                        if (algorithm < 0 || algorithm > 6)
+                        if (algorithm < 0 || algorithm > 9)
                             throw VmFailure("CHECKDATAMULTISIG algorithm");
                         if (n < 1 || n > Int(VM_CHECKMULTISIG_MAX_KEYS) ||
                             m < 1 || m > n)
@@ -3233,7 +3226,7 @@ namespace {
                         for (size_t k = signatures.size(); k-- > 0;)
                             signatures[k] = Pop();
                         const VmBytes bitfield = Pop();
-                        if (message.size() != 32)
+                        if (algorithm <= 6 && message.size() != 32)
                             throw VmFailure("CHECKDATAMULTISIG message width");
                         const size_t key_bytes =
                             DataKeyBytes(uint8_t(algorithm));
@@ -4449,9 +4442,11 @@ VmCostProfile ApprovedVmCostProfile(VmCostUnits max_invocation_cost) {
     // POPCOUNT (97): 64-bit SWAR popcount; 6 cu/KiB leaves >2x headroom on
     // x86-64 baseline (-m64 without -mpopcnt) from benchmark build 9409.
     c.opcode[0x97] = {1, 6, 0};    // POPCOUNT
-    // KECCAK256: 9.2 to 10.5 H_ref per KiB of input on the M5 Max of
-    // 2026-12-15 (test_vm_cost_work primitive, under load); the base covers
-    // the one permutation of a message shorter than the 136-byte rate.
+    // KECCAK256 and SHA3_256: same Keccak-f[1600] sponge (rate 136 bytes),
+    // 9.2 to 10.5 H_ref per KiB of input on the M5 Max of 2026-12-15
+    // (test_vm_cost_work primitive, under load); the base covers the one
+    // permutation of a message shorter than the 136-byte rate.
+    c.opcode[0x84] = {3, 16, 0};   // SHA3_256
     c.opcode[0xb7] = {3, 16, 0};   // KECCAK256
     c.opcode[0x83] = {3, 3, 1};    // MULMOD (operands include the surcharge)
     c.opcode[0xf9] = {3, 3, 1};    // MODEXP (operands include the surcharge)
@@ -4497,11 +4492,6 @@ VmCostProfile ApprovedVmCostProfile(VmCostUnits max_invocation_cost) {
     // entries only mark the opcodes as priced.
     c.opcode[0xf7] = {uint64_t(APPROVED_BLS_MSM_TERM), 0, 0};
     c.opcode[0xf8] = {uint64_t(APPROVED_BLS_PAIRING_PAIR), 0, 0};
-    // CHECKSHRINCS and CHECKSHRINCSVERIFY are priced by their mode and
-    // operand bounds (ApprovedCheckShrincsCost); these entries only mark the
-    // opcodes as priced.
-    c.opcode[0xfb] = {uint64_t(APPROVED_SHRINCS_STATELESS), 0, 0};
-    c.opcode[0xfc] = {uint64_t(APPROVED_SHRINCS_STATELESS), 0, 0};
     return c;
 }
 bool TransactionStaticInvocationCost(const Transaction &tx,

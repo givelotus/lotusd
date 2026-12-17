@@ -23,7 +23,8 @@ inline constexpr size_t SHRINCS_SF_SIG_MIN_SIZE = 548;
 inline constexpr size_t SHRINCS_SF_SIG_MAX_SIZE = 4615;
 inline constexpr size_t SHRINCS_SL_SIG_SIZE = 5777;
 
-// CHECKSHRINCS / CHECKSHRINCSVERIFY mode selector values:
+// SHRINCS mode selector values (CHECKDATASIG / CHECKDATAMULTISIG algorithms
+// 7, 8, and 9 map to modes 0, 1, and 2 respectively):
 //   0: accept either stateful or stateless signatures
 //   1: accept stateful signatures only (indicator < 0xff)
 //   2: accept stateless signatures only (indicator == 0xff)
@@ -31,7 +32,8 @@ inline constexpr uint8_t SHRINCS_MODE_ANY = 0;
 inline constexpr uint8_t SHRINCS_MODE_STATEFUL = 1;
 inline constexpr uint8_t SHRINCS_MODE_STATELESS = 2;
 
-// Cheap framing check (no hashing) for CHECKSHRINCSVERIFY deferral: checks that
+// Cheap framing check (no hashing) for deferred SHRINCS verification
+// (CHECKDATASIGVERIFY / CHECKDATAMULTISIGVERIFY algorithms 7..9): checks that
 // `signature` is non-empty, matches `mode`, and has an exact valid BIP 363
 // length and in-range stateful leaf_index.
 bool CheckShrincsSignatureFraming(std::span<const uint8_t> signature,
