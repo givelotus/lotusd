@@ -88,6 +88,9 @@ struct V2BlockStateSnapshot {
     // pending_coinbase inserted. Built when first asked for (ChildBaseOf).
     std::shared_ptr<const SmtNode> child_base;
     bool child_base_built{false};
+    // Reconstructed historical trees already have a durable state record.
+    bool historical{false};
+    bool Evictable() const { return !store || historical; }
 };
 
 // Native atoms of a state's coins: those of its tree and those of its
@@ -140,14 +143,13 @@ struct CandidateV2StateCacheEntry {
     V2BlockStateSnapshot snapshot{};
 };
 
-// States that belong to no store are kept up to this number, the least
-// recently used going first. A state that belongs to a store stays until
-// that store is flushed.
-constexpr size_t kMaxStatesWithoutStore = 256;
+// Bound reconstructed history and trees without a store by the same LRU.
+// New states that still need a flush stay resident.
+constexpr size_t kMaxEvictableStates = 256;
 std::map<BlockHash, V2BlockStateSnapshot> g_v2_state_snapshots;
 std::list<BlockHash> g_v2_state_lru;
 std::map<BlockHash, std::list<BlockHash>::iterator> g_v2_state_lru_pos;
-size_t g_v2_states_without_store = 0;
+size_t g_v2_evictable_states = 0;
 std::array<CandidateV2StateCacheEntry, 8> g_v2_candidate_cache{};
 size_t g_v2_candidate_cache_pos = 0;
 V2Supply g_latest_v2_circulating_supply = 0;
@@ -194,8 +196,8 @@ void TouchV2StateLruLocked(std::unique_lock<std::mutex> &, const BlockHash &bloc
 void ForgetBlockStateLocked(const BlockHash &blockHash) {
     const auto held = g_v2_state_snapshots.find(blockHash);
     if (held != g_v2_state_snapshots.end()) {
-        if (!held->second.store) {
-            --g_v2_states_without_store;
+        if (held->second.Evictable()) {
+            --g_v2_evictable_states;
         }
         g_v2_state_snapshots.erase(held);
     }
@@ -219,16 +221,16 @@ void CacheV2BlockStateLocked(std::unique_lock<std::mutex> &lock, const BlockHash
     // What the block changed was needed to build the tree, not to keep it.
     snap.erased_outpoints = {};
     snap.inserted_coins = {};
-    if (!snap.store) {
-        ++g_v2_states_without_store;
+    if (snap.Evictable()) {
+        ++g_v2_evictable_states;
     }
     g_v2_state_snapshots[blockHash] = std::move(snap);
     TouchV2StateLruLocked(lock, blockHash);
     for (auto oldest = g_v2_state_lru.begin();
-         g_v2_states_without_store > kMaxStatesWithoutStore &&
+         g_v2_evictable_states > kMaxEvictableStates &&
          oldest != g_v2_state_lru.end();) {
         const BlockHash candidate = *oldest++;
-        if (!g_v2_state_snapshots.at(candidate).store) {
+        if (g_v2_state_snapshots.at(candidate).Evictable()) {
             ForgetBlockStateLocked(candidate);
         }
     }
@@ -340,7 +342,7 @@ void HoldBlockStateLocked(std::unique_lock<std::mutex> &lock, const BlockHash &b
         snap.child_base.reset();
         snap.child_base_built = false;
     }
-    if (!g_v2_tree_stores.empty()) {
+    if (!snap.historical && !g_v2_tree_stores.empty()) {
         StoredBlockState recorded{snap.utxo_root, snap.mon_state,
                                   snap.history_frontier, snap.parent_hash,
                                   nHeight, snap.bits, snap.pending_coinbase};
@@ -1017,6 +1019,7 @@ bool RecordParentBlockState(
     }
     parent.circulating_supply =
         SupplyOf(parent.utxo_root, parent.pending_coinbase);
+    parent.historical = child.store && child.store->store.ReadState(parentHash).has_value();
     HoldBlockStateLocked(lock, parentHash, parent_height, std::move(parent),
                          child.store, child.utxo_root);
     return true;
@@ -1223,7 +1226,7 @@ void ForgetBlockStatesForTest() {
     g_v2_state_snapshots.clear();
     g_v2_state_lru.clear();
     g_v2_state_lru_pos.clear();
-    g_v2_states_without_store = 0;
+    g_v2_evictable_states = 0;
     g_v2_unflushed_states.clear();
     ClearCandidateStatesLocked();
     for (const auto &tree_store : g_v2_tree_stores) {
