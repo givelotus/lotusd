@@ -174,6 +174,13 @@ void FundTxInputInCoinsTip(ChainstateManager &chainman,
 
 BOOST_FIXTURE_TEST_SUITE(v2_protocol_handler_tests, RegTestingSetup)
 
+BOOST_AUTO_TEST_CASE(snapshot_reply_size_budget) {
+    BOOST_CHECK_EQUAL(AdditionalReplyUnits(0), 0U);
+    BOOST_CHECK_EQUAL(AdditionalReplyUnits(16384), 0U);
+    BOOST_CHECK_EQUAL(AdditionalReplyUnits(16385), 1U);
+    BOOST_CHECK_EQUAL(AdditionalReplyUnits(4 * 1024 * 1024), 255U);
+}
+
 BOOST_AUTO_TEST_CASE(snapshot_serving_uses_only_nearby_states) {
     constexpr int tip = 3000;
     constexpr int target = tip - BLOCK_STATE_RETENTION;

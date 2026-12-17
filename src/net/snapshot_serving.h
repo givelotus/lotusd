@@ -5,9 +5,16 @@
 #ifndef BITCOIN_NET_SNAPSHOT_SERVING_H
 #define BITCOIN_NET_SNAPSHOT_SERVING_H
 
+#include <cstddef>
 #include <optional>
 
 namespace lotus::v2::net {
+
+// Admission already counted the first 16 KiB. Larger replies consume
+// the rest of the peer's window before it may ask for more work.
+constexpr size_t AdditionalReplyUnits(size_t bytes) {
+    return bytes ? (bytes - 1) / 16384 : 0;
+}
 
 // Limit a synchronous reply to one ordinary reverse-sync horizon.
 constexpr int MAX_SERVING_REWIND = 50;
