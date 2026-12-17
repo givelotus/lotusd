@@ -681,21 +681,32 @@ void MiningPoolManager::UpdateVarDiffLocked(PoolWorker &worker,
     const int64_t target_ms =
         std::max<int64_t>(100, m_target_spacing_sec * 1000);
 
-    if (worker.last_share_time_ms <= 0) {
-        worker.last_share_time_ms = now_ms;
+    worker.last_share_time_ms = now_ms;
+
+    // If the network target loosened above the worker's share target, raise
+    // the worker's target to the network floor so vardiff stays active and
+    // SubmitShare never advertises a target tighter than the network target.
+    if (UintToArith256(worker.share_target) < UintToArith256(network_target)) {
+        worker.share_target = network_target;
+        worker.recent_share_intervals_ms.clear();
+    }
+
+    // Only retarget on shares mined at the worker's current share target.
+    // Late shares against older, easier jobs still earn PPLNS credit via
+    // ShareWeight(job.share_target), but must not compound vardiff or skew
+    // the inter-share clock for the current target.
+    if (job_share_target != worker.share_target) {
+        return;
+    }
+
+    if (worker.last_vardiff_share_time_ms <= 0) {
+        worker.last_vardiff_share_time_ms = now_ms;
         return;
     }
 
     const int64_t elapsed_ms =
-        std::max<int64_t>(1, now_ms - worker.last_share_time_ms);
-    worker.last_share_time_ms = now_ms;
-
-    // Only retarget on shares mined at the worker's current share target.
-    // Late shares against older, easier jobs still earn PPLNS credit via
-    // ShareWeight(job.share_target), but must not compound vardiff.
-    if (job_share_target != worker.share_target) {
-        return;
-    }
+        std::max<int64_t>(1, now_ms - worker.last_vardiff_share_time_ms);
+    worker.last_vardiff_share_time_ms = now_ms;
 
     worker.recent_share_intervals_ms.push_back(elapsed_ms);
     while (worker.recent_share_intervals_ms.size() > 8) {
@@ -1094,11 +1105,13 @@ UniValue MiningPoolManager::GetMiningJobJSON(const Config &config,
     job_slot.template_id = tmpl.template_id;
     job_slot.worker_key = worker.worker_id;
     // Never harder than the network target: a hash that is a block is
-    // always a share.
-    job_slot.share_target =
-        UintToArith256(worker.share_target) < UintToArith256(network_target)
-            ? network_target
-            : worker.share_target;
+    // always a share. Raise the worker's target to the floor as well so
+    // vardiff and share replies stay in sync with the issued job.
+    if (UintToArith256(worker.share_target) < UintToArith256(network_target)) {
+        worker.share_target = network_target;
+        worker.recent_share_intervals_ms.clear();
+    }
+    job_slot.share_target = worker.share_target;
     job_slot.issued_ms = now_ms;
     job_slot.header_134 = candidate_header;
     job_slot.coinbase_tx = coinbaseRef;
