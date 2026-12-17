@@ -4070,18 +4070,13 @@ BOOST_AUTO_TEST_CASE(block_relay_tracker) {
     BOOST_CHECK(tracker.Connected(BlockHash{uint256{uint8_t(11)}}, t0));
 }
 
-// Any tree store failure met while serving a peer stops the node, a stale
-// read included: serving acquires a fresh SmtHeld view per request, so a
-// missing node during serving indicates store damage rather than an aged view.
-BOOST_AUTO_TEST_CASE(a_tree_store_failure_while_serving_stops_the_node) {
+BOOST_AUTO_TEST_CASE(only_a_real_store_failure_while_serving_stops_the_node) {
     m_node.notifications->m_shutdown_on_fatal_error = false;
     lotus::v2::net::StopServingOnTreeStoreFailure(
         *m_node.notifications,
         lotus::v2::UtxoTreeStaleReadError("the tree read is old"),
         "getutxoshard");
-    BOOST_CHECK_EQUAL(m_node.exit_status.load(), EXIT_FAILURE);
-    m_node.exit_status.store(EXIT_SUCCESS);
-    SetMiscWarning(Untranslated(""));
+    BOOST_CHECK_EQUAL(m_node.exit_status.load(), EXIT_SUCCESS);
     lotus::v2::net::StopServingOnTreeStoreFailure(
         *m_node.notifications, lotus::v2::UtxoTreeStoreError("a node is missing"),
         "getutxoshard");

@@ -1835,6 +1835,7 @@ bool ReadBlockStateTree(
         }
         utxo_root = lotus::v2::SmtHeld(utxo_root);
     }
+    lotus::v2::SmtReadScope scope(utxo_root);
     read(utxo_root, mon_state);
     return true;
 }
