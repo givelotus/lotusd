@@ -52,9 +52,10 @@ struct SeederTestingSetup {
     std::unique_ptr<CSeederNodeTest> test_node;
 };
 
-DataStream VersionMessage(const CService &service, std::string subver) {
+DataStream VersionMessage(const CService &service, std::string subver,
+                          int protocol = PROTOCOL_VERSION) {
     DataStream message;
-    message << PROTOCOL_VERSION << uint64_t{NODE_NETWORK} << GetTime()
+    message << protocol << uint64_t{NODE_NETWORK} << GetTime()
             << uint64_t{0} << WithParams(CNetAddr::V1, service)
             << uint64_t{0} << WithParams(CNetAddr::V1, CService{})
             << uint64_t{1} << subver << int32_t{0} << false << uint64_t{0}
@@ -165,6 +166,30 @@ BOOST_AUTO_TEST_CASE(empty_or_tip_headers_do_not_verify_genesis) {
     BOOST_CHECK(node.ProcessMessage(NetMsgType::HEADERS, oversized) ==
                 PeerMessagingState::Finished);
     BOOST_CHECK_GT(node.GetBan(), 0);
+}
+
+BOOST_AUTO_TEST_CASE(version_requires_the_local_genesis) {
+    for (const size_t missing : {0U, 16U, 32U}) {
+        CSeederNodeTest node(service, &addresses);
+        auto version = VersionMessage(service, "/Lotus:2.0.0/");
+        if (missing) {
+            version.resize(version.size() - missing);
+        } else {
+            version[version.size() - 1] ^= std::byte{1};
+        }
+        BOOST_CHECK(node.ProcessMessage(NetMsgType::VERSION, version) ==
+                    PeerMessagingState::Finished);
+        BOOST_CHECK_GT(node.GetBan(), 0);
+        BOOST_CHECK(node.GetMessages().empty());
+    }
+}
+
+BOOST_AUTO_TEST_CASE(old_version_with_matching_genesis_ends_probe) {
+    auto version = VersionMessage(service, "/Lotus:2.0.0/", 70017);
+    BOOST_CHECK(test_node->ProcessMessage(NetMsgType::VERSION, version) ==
+                PeerMessagingState::Finished);
+    BOOST_CHECK_EQUAL(test_node->GetBan(), 0);
+    BOOST_CHECK(test_node->GetMessages().empty());
 }
 
 BOOST_AUTO_TEST_CASE(oversized_subversion_fails_probe) {
