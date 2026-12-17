@@ -647,13 +647,18 @@ static void WritePoolCORSHeaders(HTTPRequest *req) {
     req->WriteHeader("Cache-Control", "no-cache");
 }
 
+std::string PoolRateLimitKey(const CNetAddr &peer) {
+    if (peer.IsIPv6()) return CSubNet(peer, 64).ToString();
+    return peer.ToStringAddr();
+}
+
 static bool CheckPoolHTTPRateLimit(
     const std::shared_ptr<lotus::v2::node::MiningPoolManager> &pool,
     HTTPRequest *req) {
     if (!pool) {
         return true;
     }
-    std::string peer_key = req->GetPeer().ToStringAddr();
+    std::string peer_key = PoolRateLimitKey(req->GetPeer());
     if (peer_key.empty()) {
         peer_key = "unknown";
     }
