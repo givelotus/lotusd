@@ -115,7 +115,7 @@ class ShrincsTest(BitcoinTestFramework):
         bad_alg = lock(stateless, CHECKDATASIG, NOT, alg=10)
         coins = [fund(h, s) for h, s in
                  enumerate([verify_sf, verify_sl, plain_not, short_key,
-                            bad_alg], start=1)]
+                            bad_alg, verify_sf, verify_sl], start=1)]
         self.generatetoaddress(node, 1, address)
 
         def spend(index, script, sig):
@@ -157,6 +157,20 @@ class ShrincsTest(BitcoinTestFramework):
         mined = node.getblock(block)["tx"]
         for txid in txids:
             assert txid in mined
+
+        self.log.info("Multi-tx ConnectBlock deferred-batch failure fallback")
+        good_batch_tx = spend(5, verify_sf, sf_sig)
+        bad_batch_tx = spend(6, verify_sl, bad_sl)
+        tip_before = node.getbestblockhash()
+        assert_raises_rpc_error(
+            -25, None, self.generateblock, node, address,
+            [good_batch_tx, bad_batch_tx])
+        assert_equal(node.getbestblockhash(), tip_before)
+
+        # The valid transaction alone is accepted and mined via generateblock.
+        res = self.generateblock(node, address, [good_batch_tx])
+        assert node.getbestblockhash() == res["hash"]
+        assert_equal(len(node.getblock(res["hash"])["tx"]), 2)
 
 
 if __name__ == "__main__":
