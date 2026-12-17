@@ -723,10 +723,14 @@ ParseURIQueryParams(std::string_view uri) {
     return params;
 }
 
-static bool ParseUint64FromUniValue(const UniValue &val, uint64_t &out) {
+bool ParsePoolUint64(const UniValue &val, uint64_t &out) {
     if (val.isNum()) {
-        out = val.getInt<uint64_t>();
-        return true;
+        try {
+            out = val.getInt<uint64_t>();
+            return true;
+        } catch (const std::runtime_error &) {
+            return false;
+        }
     }
     if (!val.isStr()) {
         return false;
@@ -747,14 +751,12 @@ static bool ParseUint64FromUniValue(const UniValue &val, uint64_t &out) {
             }
         }
     }
-    char *endptr = nullptr;
-    errno = 0;
-    const unsigned long long parsed =
-        std::strtoull(s.c_str(), &endptr, base);
-    if (errno != 0 || endptr == s.c_str() || *endptr != '\0') {
-        return false;
-    }
-    out = static_cast<uint64_t>(parsed);
+    if (s.starts_with('+')) s.erase(0, 1);
+    uint64_t parsed;
+    const auto end = s.data() + s.size();
+    const auto [ptr, ec] = std::from_chars(s.data(), end, parsed, base);
+    if (ec != std::errc{} || ptr != end) return false;
+    out = parsed;
     return true;
 }
 
@@ -1017,7 +1019,7 @@ static boost::asio::awaitable<bool> HandlePoolSubmitHTTPAsync(
         }
 
         uint64_t job_id = 0;
-        if (!ParseUint64FromUniValue(body.find_value("job_id"), job_id)) {
+        if (!ParsePoolUint64(body.find_value("job_id"), job_id)) {
             req->WriteHeader("Content-Type", "application/json");
             req->WriteReply(HTTP_BAD_REQUEST,
                             "{\"accepted\":false,\"reason\":\"invalid-job-id\"}\n");
@@ -1033,7 +1035,7 @@ static boost::asio::awaitable<bool> HandlePoolSubmitHTTPAsync(
         }
 
         uint64_t nonce = 0;
-        if (!ParseUint64FromUniValue(body.find_value("nonce"), nonce)) {
+        if (!ParsePoolUint64(body.find_value("nonce"), nonce)) {
             req->WriteHeader("Content-Type", "application/json");
             req->WriteReply(HTTP_BAD_REQUEST,
                             "{\"accepted\":false,\"reason\":\"invalid-nonce\"}\n");
@@ -1042,8 +1044,8 @@ static boost::asio::awaitable<bool> HandlePoolSubmitHTTPAsync(
 
         std::optional<uint64_t> ntime_opt;
         uint64_t parsed_time = 0;
-        if (ParseUint64FromUniValue(body.find_value("time"), parsed_time) ||
-            ParseUint64FromUniValue(body.find_value("ntime"), parsed_time)) {
+        if (ParsePoolUint64(body.find_value("time"), parsed_time) ||
+            ParsePoolUint64(body.find_value("ntime"), parsed_time)) {
             ntime_opt = parsed_time;
         }
 
