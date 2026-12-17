@@ -144,6 +144,12 @@ cases = [
     ("b7", (b"k" * 1024,), 0, 0, True),
     ("79b7", (), 0, 0, False),
     ("7997", (), 0, 0, False),
+    # SHA3_256 (0x84): same size behavior and cost as KECCAK256.
+    ("84", (b"k" * 137,), 0, 0, False),
+    ("8484b8", (b"k" * 64,), 0, 0, False),
+    ("7a8884", (b"k" * 100,), 0, 0, False),
+    ("84", (b"k" * 1024,), 0, 0, True),
+    ("7984", (), 0, 0, False),
     # BLS_G1_MSM (f7) and BLS_PAIRING_CHECK (f8): a constant count prices k
     # terms or pairs and fixes the pops; otherwise the most, sizes unknown.
     ("4ef7", (b"p" * 48, b"s" * 32), 0, 0, False),
