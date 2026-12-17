@@ -459,6 +459,54 @@ BOOST_AUTO_TEST_CASE(stale_job_shares_do_not_compound_or_pass_network_target) {
     BOOST_CHECK(UintToArith256(worker.share_target) == bn_network_target);
 }
 
+BOOST_AUTO_TEST_CASE(late_share_does_not_restart_the_current_difficulty_clock) {
+    using lotus::v2::node::PoolDifficultyTest;
+    auto params = GetConfig().GetChainParams().GetConsensus();
+    auto pool = node::GetMiningPool(m_node);
+    pool->SetTargetSpacingSec(5);
+    lotus::v2::node::PoolWorker worker;
+    const uint256 first = params.powLimit;
+    worker.share_target = first;
+    const auto adjust = [&](const uint256 &target, int64_t now) {
+        PoolDifficultyTest::Adjust(*pool, worker, target, uint256::ONE, now, params);
+    };
+    adjust(first, 900);
+    adjust(first, 1000);
+    const uint256 current = worker.share_target;
+    BOOST_REQUIRE(current != first);
+    adjust(first, 5000);
+    BOOST_CHECK_EQUAL(worker.last_share_time_ms, 5000);
+    adjust(current, 5500);
+    BOOST_CHECK(worker.share_target == current);
+    BOOST_REQUIRE_EQUAL(worker.recent_share_intervals_ms.size(), 1U);
+    BOOST_CHECK_EQUAL(worker.recent_share_intervals_ms.front(), 4500);
+}
+
+BOOST_AUTO_TEST_CASE(vardiff_resumes_when_network_target_loosens_above_worker_target) {
+    using lotus::v2::node::PoolDifficultyTest;
+    auto params = GetConfig().GetChainParams().GetConsensus();
+    auto pool = node::GetMiningPool(m_node);
+    pool->SetTargetSpacingSec(5);
+    lotus::v2::node::PoolWorker worker;
+    const arith_uint256 bn_pow = UintToArith256(params.powLimit);
+    const uint256 tight_worker = ArithToUint256(bn_pow >> 4);
+    const uint256 loosened_net = ArithToUint256(bn_pow >> 2);
+    worker.share_target = tight_worker;
+
+    // First slow share at the floored network target sets the clock and raises
+    // worker.share_target to loosened_net.
+    PoolDifficultyTest::Adjust(*pool, worker, loosened_net, loosened_net, 1000,
+                               params);
+    BOOST_CHECK(worker.share_target == loosened_net);
+
+    // Second slow share (10s > 5s * 5/4) must loosen worker.share_target above
+    // loosened_net rather than remaining stuck at tight_worker.
+    PoolDifficultyTest::Adjust(*pool, worker, loosened_net, loosened_net, 11000,
+                               params);
+    BOOST_CHECK(UintToArith256(worker.share_target) >
+                UintToArith256(loosened_net));
+}
+
 BOOST_AUTO_TEST_CASE(rapid_easy_shares_cannot_spoof_hashrate) {
     using lotus::v2::node::PoolDifficultyTest;
     const auto main_chain = CreateChainParams(ArgsManager{}, ChainType::MAIN);
@@ -865,6 +913,7 @@ BOOST_AUTO_TEST_CASE(a_block_is_always_a_share) {
     pool->SetWorkerShareTarget("big_rig", uint256::ONE, config);
     const IssuedJob it = Issue(*pool, config, m_node, "big_rig");
     BOOST_CHECK(it.share_target == it.job.network_target);
+    BOOST_CHECK(it.worker.share_target == it.share_target);
 
     const uint64_t nonce =
         FindShareNonce(it.job.header_134, it.worker.nonce_prefix,
@@ -873,6 +922,7 @@ BOOST_AUTO_TEST_CASE(a_block_is_always_a_share) {
     const auto res = pool->SubmitShare(config, m_node, it.job.job_id,
                                        "big_rig", std::nullopt, nonce);
     BOOST_CHECK_EQUAL(res.reason, "accepted");
+    BOOST_CHECK(UintToArith256(res.share_target) >= UintToArith256(it.share_target));
     BOOST_CHECK(res.block_found);
 }
 
