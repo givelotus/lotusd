@@ -112,6 +112,13 @@ bool ExportUtxoShardFromTree(const SmtNodePtr &root,
         return false;
     }
 
+    const SmtNodePtr shard = SubtreeAt(root, prefix_depth, prefix_bits);
+    const uint64_t count = shard ? shard->count : 0;
+    if (count > max_shard_leaves || count > kMaxUtxoShardLeaves) {
+        error = "requested shard exceeds maximum leaf count; split to deeper prefix_depth";
+        return false;
+    }
+
     // The sibling at depth d: the keys that agree with the shard below d
     // and differ from it at d.
     std::vector<Hash> siblings_top_down;
@@ -123,13 +130,6 @@ bool ExportUtxoShardFromTree(const SmtNodePtr &root,
             static_cast<uint16_t>(below | (~prefix_bits & (uint32_t{1} << d)));
         siblings_top_down.push_back(
             EntryOf(SubtreeAt(root, d + 1, sibling)).subtree_root);
-    }
-
-    const SmtNodePtr shard = SubtreeAt(root, prefix_depth, prefix_bits);
-    const uint64_t count = shard ? shard->count : 0;
-    if (count > max_shard_leaves || count > kMaxUtxoShardLeaves) {
-        error = "requested shard exceeds maximum leaf count; split to deeper prefix_depth";
-        return false;
     }
     std::vector<std::pair<Hash, std::shared_ptr<const Coin>>> coins;
     coins.reserve(count);
