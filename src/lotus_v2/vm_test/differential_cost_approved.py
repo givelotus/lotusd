@@ -144,6 +144,12 @@ cases = [
     ("b7", (b"k" * 1024,), 0, 0, True),
     ("79b7", (), 0, 0, False),
     ("7997", (), 0, 0, False),
+    # SHA3_256 (0x84): same size behavior and cost as KECCAK256.
+    ("84", (b"k" * 137,), 0, 0, False),
+    ("8484b8", (b"k" * 64,), 0, 0, False),
+    ("7a8884", (b"k" * 100,), 0, 0, False),
+    ("84", (b"k" * 1024,), 0, 0, True),
+    ("7984", (), 0, 0, False),
     # BLS_G1_MSM (f7) and BLS_PAIRING_CHECK (f8): a constant count prices k
     # terms or pairs and fixes the pops; otherwise the most, sizes unknown.
     ("4ef7", (b"p" * 48, b"s" * 32), 0, 0, False),
@@ -276,13 +282,28 @@ approved_cases = cases + [
 ]
 # Use the wide runner for stack boundaries beyond the small test profile.
 small_cases = len(approved_cases)
-for depth in (31, 32, 33, 998):
+for depth in (31, 32, 33, 998, 1000, 1001, 1024):
     stack = "4e" * (depth + 1)
     literal = "10" + number(depth).hex()
     for end in (literal + "7e", "007e", "4e61007e637964"):
         approved_cases.append((stack + end, (), 0, 0, False))
-for op in ("fb", "fc"):
-    approved_cases.append(("00" + op, (bytes(548), bytes(32), b"", bytes(48)), 0, 0, False))
+# Loop widening across small and >32-item stacks (CAT and ROLL inside BEGIN..REPEAT).
+for depth in (4, 33):
+    stack = "4e" * depth
+    # Push a 4-byte seed, loop 3 times duplicating and concatenating (widening).
+    approved_cases.append((stack + "046162636450697a886a", (), 0, 0, False))
+    # Loop with ROLL across the 32-item tree boundary.
+    literal = "10" + number(depth - 1).hex()
+    approved_cases.append((stack + "5069" + literal + "7e6a", (), 0, 0, False))
+    # Loop with IF + ROLL widening.
+    approved_cases.append((stack + "50694e61" + literal + "7e637a88646a", (), 0, 0, False))
+# SHRINCS algs 7, 8, 9 (and invalid alg 10) via CHECKDATASIG(VERIFY) and CHECKDATAMULTISIG(VERIFY).
+for alg_byte in ("54", "55", "56", "57"):
+    for op in ("bd", "c6", "c64e"):
+        approved_cases.append((alg_byte + op, (bytes(548), bytes(32), bytes(48)), 0, 0, False))
+    for op in ("fd", "fe"):
+        approved_cases.append(("4e" + "30" + "11" * 48 + "4e4e" + alg_byte + op,
+                               (b"\x01", bytes(548), bytes(32)), 0, 0, False))
 for op in ("fd", "fe"):
     approved_cases.append(("4e20" + "11" * 32 + "4e00" + op,
                            (b"\x01", bytes(64), bytes(32)), 0, 0, False))
