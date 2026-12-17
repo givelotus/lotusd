@@ -174,4 +174,23 @@ for data, digest in KECCAK:
 check(0xb7, (), None)
 count += 1
 
+# SHA3_256 (0x84): FIPS 202 SHA3-256 (padding 0x06..0x80).
+SHA3 = (
+    (b"", "a7ffc6f8bf1ed76651c14756a061d662f580ff4de43b49fa82d80a4b80f8434a"),
+    (b"abc", "3a985da74fe225b2045c172d6bd390bd855f086e3e9d525b46bfe24511431532"),
+    (b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq",
+     "41c0dba2a9d6240849100376a8235e2c82e1b9998a999e21db32dd97496d3376"),
+    (135, "d9dcf1f98e49a79b0643a9e68fef48079ff8777c5e7e7f93469ded65f192ac71"),
+    (136, "743bd32e775ac7387a57d4d574c89ddef5ebcb08bb5cc6b88c55a27b5035cc45"),
+    (137, "01d47e8d6dce6e3dcbf1baa6f845b6ace4ef74bd17da8176ecc49bc35dbe5d21"),
+    (272, "ddeb5151c079739970e780e6257d0c4d52d83bf82c6aa8d47d5195530b5d5f4b"),
+)
+for data, digest in SHA3:
+    if isinstance(data, int):
+        data = bytes((7 * i + 3) & 0xFF for i in range(data))
+    check(0x84, (data,), (bytes.fromhex(digest),), bigint=len(data) > 128)
+    count += 1
+check(0x84, (), None)
+count += 1
+
 print(f"{count} independent byte-operation vectors agree with native VM")
