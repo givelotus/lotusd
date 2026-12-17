@@ -631,7 +631,7 @@ void MlDsaTimingRandom(uint8_t *out, size_t len) {
         out[i] = uint8_t(g_mldsa_rng);
     }
 }
-// SHRINCS (CHECKSHRINCS fb, CHECKSHRINCSVERIFY fc). The signatures are the
+// SHRINCS (CHECKDATASIG / CHECKDATAMULTISIG algorithms 7..9). The signatures are the
 // shared vectors (vm_test/shrincs_vectors.json), made by the BIP 363
 // reference. A stateful check's work is fixed by its depth (the constant
 // sum fixes 240 chain steps). A stateless one's varies with the digits the
