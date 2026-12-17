@@ -365,6 +365,19 @@ BOOST_AUTO_TEST_CASE(pool_rate_limit_address_groups) {
     BOOST_CHECK_NE(key("192.0.2.1"), key("192.0.2.2"));
 }
 
+BOOST_AUTO_TEST_CASE(pool_unsigned_fields_and_spacing) {
+    uint64_t n = 0;
+    BOOST_REQUIRE(ParsePoolUint64(UniValue("0xffffffffffffffff"), n));
+    BOOST_CHECK_EQUAL(n, UINT64_MAX);
+    BOOST_CHECK(!ParsePoolUint64(UniValue("-1"), n));
+    BOOST_CHECK(!ParsePoolUint64(UniValue(-1), n));
+    BOOST_CHECK(!ParsePoolUint64(UniValue(1.5), n));
+    auto pool = node::GetMiningPool(m_node);
+    pool->SetTargetSpacingSec(86401);
+    BOOST_CHECK_EQUAL(pool->GetPoolInfoJSON()
+                          .find_value("target_spacing_sec").getInt<int>(), 86400);
+}
+
 BOOST_AUTO_TEST_CASE(rapid_share_target_floors) {
     using lotus::v2::node::PoolDifficultyTest;
     auto params = GetConfig().GetChainParams().GetConsensus();
