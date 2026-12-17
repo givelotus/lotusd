@@ -1060,7 +1060,8 @@ ReadSnapshot::OutputCounted(const OutPoint &op, AssetReadBudget &budget) const {
 
 std::optional<OutputRecord> ReadSnapshot::Utxo(const OutPoint &op) const {
     auto record = GetOutput(op);
-    if (record && (record->spend || record->output.IsBurn())) {
+    if (record && (record->spend || record->output.IsBurn() ||
+                   record->creation.height == 0)) {
         return std::nullopt;
     }
     return record;
