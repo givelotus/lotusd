@@ -1784,6 +1784,15 @@ class SizePass {
                 i = ins.end;
                 previous = nullptr;
             } else if (op == 0x69) {
+                // Keep the numeric minimum even for an empty item in
+                // an untaken arm. The approved price includes one KiB
+                // unit for the count, as it did with a fixed 16 bytes.
+                const size_t count_size =
+                    starting.known && !starting.main.empty()
+                        ? std::clamp<size_t>(starting.main.Back(),
+                                             VM_MIN_NUMERIC_BYTES,
+                                             VM_MAX_NUMERIC_BYTES)
+                        : VM_MAX_NUMERIC_BYTES;
                 SizeState entry = std::move(starting);
                 if (entry.known && !entry.main.empty())
                     entry.main.Pop(arena);
@@ -1849,7 +1858,7 @@ class SizePass {
 #endif
                 }
                 const size_t bound = LoopBound(previous);
-                const std::array<size_t, 1> loop_operand{16};
+                const std::array<size_t, 1> loop_operand{count_size};
                 part = OpCost(op, loop_operand, {}, schedule);
                 VmCostUnits iter = CostAdd(OpCost(0x6a, {}, {}, schedule),
                                            body.cost, schedule);
