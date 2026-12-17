@@ -77,7 +77,7 @@ namespace {
 
     // Genesis allocation for C_account, byte for byte the P03 registry
     // (docs/lotus/tools/opcodes.json, sha256 recorded in
-    // vm_test/opcode_coverage.json): 245 assigned bytes, 11 OP_SUCCESS_N.
+    // vm_test/opcode_coverage.json): 246 assigned bytes, 10 OP_SUCCESS_N.
     // This is a pre-genesis reallocation (67/68 retired, new bytes added);
     // after genesis, only unassigned bytes may become assigned (soft fork).
     // 0x6c (EMITLOG) counts as assigned but the scan rejects it on-chain, and
@@ -85,7 +85,7 @@ namespace {
     bool GenesisAssigned(uint8_t op) {
         return op <= 0x5d || (op >= 0x60 && op <= 0x66) ||
                (op >= 0x69 && op <= 0x6d) || (op >= 0x70 && op <= 0x81) ||
-               op == 0x83 || op == 0x85 || op == 0x86 ||
+               (op >= 0x83 && op <= 0x86) ||
                (op >= 0x88 && op <= 0x97) ||
                (op >= 0x98 && op <= 0xdf) || (op >= 0xe0 && op <= 0xef) ||
                (op >= 0xf0 && op <= 0xfa) || op >= 0xfd;
@@ -777,6 +777,14 @@ namespace {
     VmBytes Keccak256Digest(std::span<const uint8_t> value) {
         VmBytes out(32);
         ::Keccak256 hasher;
+        hasher.Write(Span<const uint8_t>{value.data(), value.size()});
+        hasher.Finalize(Span<uint8_t>{out.data(), out.size()});
+        return out;
+    }
+    // FIPS 202 SHA3-256: the same sponge with standard 0x06..0x80 padding.
+    VmBytes Sha3_256Digest(std::span<const uint8_t> value) {
+        VmBytes out(32);
+        ::SHA3_256 hasher;
         hasher.Write(Span<const uint8_t>{value.data(), value.size()});
         hasher.Finalize(Span<uint8_t>{out.data(), out.size()});
         return out;
@@ -3026,6 +3034,9 @@ namespace {
                         Push(std::move(digest));
                         break;
                     }
+                    case 0x84: // SHA3_256
+                        Push(Sha3_256Digest(Pop()));
+                        break;
                     case 0xb7: // KECCAK256
                         Push(Keccak256Digest(Pop()));
                         break;
@@ -4431,9 +4442,11 @@ VmCostProfile ApprovedVmCostProfile(VmCostUnits max_invocation_cost) {
     // POPCOUNT (97): 64-bit SWAR popcount; 6 cu/KiB leaves >2x headroom on
     // x86-64 baseline (-m64 without -mpopcnt) from benchmark build 9409.
     c.opcode[0x97] = {1, 6, 0};    // POPCOUNT
-    // KECCAK256: 9.2 to 10.5 H_ref per KiB of input on the M5 Max of
-    // 2026-12-15 (test_vm_cost_work primitive, under load); the base covers
-    // the one permutation of a message shorter than the 136-byte rate.
+    // KECCAK256 and SHA3_256: same Keccak-f[1600] sponge (rate 136 bytes),
+    // 9.2 to 10.5 H_ref per KiB of input on the M5 Max of 2026-12-15
+    // (test_vm_cost_work primitive, under load); the base covers the one
+    // permutation of a message shorter than the 136-byte rate.
+    c.opcode[0x84] = {3, 16, 0};   // SHA3_256
     c.opcode[0xb7] = {3, 16, 0};   // KECCAK256
     c.opcode[0x83] = {3, 3, 1};    // MULMOD (operands include the surcharge)
     c.opcode[0xf9] = {3, 3, 1};    // MODEXP (operands include the surcharge)
