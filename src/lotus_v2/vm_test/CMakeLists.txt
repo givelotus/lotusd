@@ -22,7 +22,7 @@ lotus_add_mldsa(lotus_vm_mldsa)
 add_executable(lotus_v2_vm_core_test
     ../vm.cpp ../field_size.cpp ../test_vm.cpp ../commitment.cpp ../tagged_hash.cpp
     ../signing.cpp ../../support/cleanse.cpp ../transaction.cpp ../output.cpp
-    ../deferred_checks.cpp ../bls12_381.cpp ../../crypto/sha256.cpp ../../crypto/sha3.cpp ../../crypto/hmac_sha256.cpp strong_rand.cpp)
+    ../deferred_checks.cpp ../bls12_381.cpp ../shrincs.cpp ../../crypto/sha256.cpp ../../crypto/sha3.cpp ../../crypto/hmac_sha256.cpp strong_rand.cpp)
 target_include_directories(lotus_v2_vm_core_test PRIVATE ../ "${LOTUS_SRC}/secp256k1/include")
 target_link_libraries(lotus_v2_vm_core_test PRIVATE lotus_v2_vm_blake3 lotus_v2_blst lotus_vm_mldsa OpenSSL::Crypto "${LOTUS_SECP_LIBRARY}")
 target_compile_options(lotus_v2_vm_core_test PRIVATE -Wall -Wextra -Wpedantic -Werror)
@@ -33,7 +33,7 @@ add_test(NAME lotus_v2_vm_core_test COMMAND lotus_v2_vm_core_test)
 add_executable(lotus_v2_vm_runner
     runner.cpp ../vm.cpp ../field_size.cpp ../commitment.cpp ../tagged_hash.cpp
     ../signing.cpp ../../support/cleanse.cpp ../transaction.cpp ../output.cpp
-    ../deferred_checks.cpp ../bls12_381.cpp ../../crypto/sha256.cpp ../../crypto/sha3.cpp ../../crypto/hmac_sha256.cpp strong_rand.cpp)
+    ../deferred_checks.cpp ../bls12_381.cpp ../shrincs.cpp ../../crypto/sha256.cpp ../../crypto/sha3.cpp ../../crypto/hmac_sha256.cpp strong_rand.cpp)
 target_include_directories(lotus_v2_vm_runner PRIVATE ../ "${LOTUS_SRC}/secp256k1/include")
 target_link_libraries(lotus_v2_vm_runner PRIVATE lotus_v2_vm_blake3 lotus_v2_blst lotus_vm_mldsa OpenSSL::Crypto "${LOTUS_SECP_LIBRARY}")
 target_compile_options(lotus_v2_vm_runner PRIVATE -Wall -Wextra -Wpedantic -Werror)
