@@ -84,6 +84,7 @@ bool ExportUtxoRootsFromTree(const SmtNodePtr &root, const ChainId &chain_id,
         error = "utxo and monetary state do not match pivot_header.state_root";
         return false;
     }
+    SmtReadScope scope(root);
     UtxoRootsMessage msg;
     msg.pivot_block_id = pivot_id;
     msg.height = pivot_header.height;
@@ -112,6 +113,7 @@ bool ExportUtxoShardFromTree(const SmtNodePtr &root,
         return false;
     }
 
+    SmtReadScope scope(root);
     const SmtNodePtr shard = SubtreeAt(root, prefix_depth, prefix_bits);
     const uint64_t count = shard ? shard->count : 0;
     if (count > max_shard_leaves || count > kMaxUtxoShardLeaves) {
