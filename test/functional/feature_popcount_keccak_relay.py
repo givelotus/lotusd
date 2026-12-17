@@ -33,13 +33,16 @@ from test_framework.v7tx import regtest_native_address
 OP_TRUE = b"\x4e"
 FEE = 300_000
 DUP, EQUALVERIFY, NUMEQUAL = b"\x7a", b"\x92", b"\xa6"
-POPCOUNT, KECCAK256 = b"\x97", b"\xb7"
+POPCOUNT, KECCAK256, SHA3_256 = b"\x97", b"\xb7", b"\x84"
 IF, ENDIF = b"\x61", b"\x64"
 
-# Ethereum's Keccak-256 of "abc"; "abc" has 3 + 3 + 4 = 10 set bits.
+# Ethereum's Keccak-256 and FIPS 202 SHA3-256 of "abc"; "abc" has 10 set bits.
 PREIMAGE = b"abc"
 DIGEST = bytes.fromhex(
     "4e03657aea45a94fc7d47ba826c8d667c0d1e6e33a64a036ec44f58fa12d6c45"
+)
+SHA3_DIGEST = bytes.fromhex(
+    "3a985da74fe225b2045c172d6bd390bd855f086e3e9d525b46bfe24511431532"
 )
 BITS = 10
 
@@ -78,15 +81,18 @@ def v7(inputs: list, outputs: list) -> str:
 
 
 HASHLOCK = (
-    DUP + KECCAK256 + push(DIGEST) + EQUALVERIFY + POPCOUNT + push(num(BITS))
-    + NUMEQUAL
+    DUP + KECCAK256 + push(DIGEST) + EQUALVERIFY
+    + DUP + SHA3_256 + push(SHA3_DIGEST) + EQUALVERIFY
+    + POPCOUNT + push(num(BITS)) + NUMEQUAL
 )
 
 # Scripts that are anyone-can-spend today because the scan stops at a
-# reserved byte: alone, in an arm that never runs, and an unassigned
-# two-byte opcode.
+# reserved byte: alone, in an arm that never runs, unassigned fb/fc, and an
+# unassigned two-byte opcode.
 RESERVED = [
     ("unassigned byte 87", b"\x87"),
+    ("unassigned byte fb", b"\xfb"),
+    ("unassigned byte fc", b"\xfc"),
     ("unassigned byte in a skipped arm", b"\x00" + IF + b"\x87" + ENDIF + OP_TRUE),
     ("unassigned pair ff 00", b"\xff\x00"),
 ]
