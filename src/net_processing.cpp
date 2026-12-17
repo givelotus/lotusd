@@ -10564,9 +10564,12 @@ bool PeerManagerImpl::ProcessMessages(const Config &config, CNode *pfrom,
     CNetMessage &msg{poll_result->first};
     bool fMoreWork = poll_result->second || admission_progress;
 
-    const bool admit_in_parallel =
-        parallel_admission && msg.m_type == NetMsgType::TX &&
-        !RejectIncomingTxs(*pfrom) && !m_chainman.IsInitialBlockDownload();
+    const bool batch_tx =
+        msg.m_type == NetMsgType::TX &&
+        node::CanBatchTransactions(pfrom->fSuccessfullyConnected,
+                                   !RejectIncomingTxs(*pfrom),
+                                   m_chainman.IsInitialBlockDownload());
+    const bool admit_in_parallel = parallel_admission && batch_tx;
     // Short-ID relay does not depend on the verdicts: announcements and requests
     // change no mempool state, and a response joins the queue behind this
     // peer's earlier transactions. A response the retained budget cannot take
@@ -10681,9 +10684,7 @@ bool PeerManagerImpl::ProcessMessages(const Config &config, CNode *pfrom,
                 peer->m_tx_admission_exception = malformed;
                 fMoreWork = true;
             }
-        } else if (msg.m_type == NetMsgType::TX && fMoreWork &&
-                   !RejectIncomingTxs(*pfrom) &&
-                   !m_chainman.IsInitialBlockDownload()) {
+        } else if (batch_tx && fMoreWork) {
             // Coalesce contiguous NetMsgType::TX messages queued from this peer
             // into a single ProcessTxBatch call to avoid per-TX cs_main lock
             // bounce and per-TX validation overhead during solicited TX bursts.
