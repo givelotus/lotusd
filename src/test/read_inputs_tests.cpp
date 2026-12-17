@@ -19,6 +19,8 @@
 #include <lotus_v2/signing.h>
 #include <lotus_v2/vm.h>
 #include <policy/reader_budget.h>
+#include <rpc/native_psbt.h>
+#include <rpc/request.h>
 #include <timedata.h>
 #include <txmempool.h>
 #include <validation.h>
@@ -217,6 +219,29 @@ BOOST_AUTO_TEST_CASE(coinbase_cannot_include_reads) {
     tx.reads.push_back(read);
     BOOST_CHECK(!EncodeTransaction(tx, DefaultTxProfile, wire, error));
     BOOST_CHECK_EQUAL(error, "coinbase shape");
+}
+
+BOOST_AUTO_TEST_CASE(null_read_is_rejected_before_coin_lookup) {
+    const auto reader =
+        Tx({{m_coinbase_txns[0], 0}}, {{10 * COIN}}, {COutPoint()});
+    TxValidationState state;
+    BOOST_CHECK(!CheckRegularTransaction(CTransaction(reader), state));
+    BOOST_CHECK(state.GetResult() == TxValidationResult::TX_CONSENSUS);
+    BOOST_CHECK_EQUAL(state.GetRejectReason(), "bad-txns-prevout-null");
+}
+
+BOOST_AUTO_TEST_CASE(decodepsbt_shows_read_outpoints) {
+    const COutPoint read(m_coinbase_txns[1]->GetId(), 7);
+    auto reader = Tx({{m_coinbase_txns[0], 0}}, {{10 * COIN}}, {read});
+    reader.vin[0].vWitnesses[0].arguments.clear();
+    JSONRPCRequest request;
+    request.params = UniValue(UniValue::VARR);
+    request.params.push_back(rpc::ConvertNativePsbtRPC(reader));
+    const auto decoded = rpc::DecodeNativePsbtRPC(request);
+    const auto &reads = decoded["tx"]["reads"];
+    BOOST_REQUIRE_EQUAL(reads.size(), 1U);
+    BOOST_CHECK_EQUAL(reads[0]["txid"].get_str(), read.GetTxId().GetHex());
+    BOOST_CHECK_EQUAL(reads[0]["vout"].getInt<uint32_t>(), read.GetN());
 }
 
 BOOST_AUTO_TEST_CASE(legacy_coin_cannot_be_read) {

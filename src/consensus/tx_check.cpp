@@ -130,6 +130,13 @@ static bool CheckRegularTransactionRules(const CTransaction &tx,
         return false;
     }
 
+    for (const auto &read : tx.vread) {
+        if (read.IsNull()) {
+            return state.Invalid(TxValidationResult::TX_CONSENSUS,
+                                 "bad-txns-prevout-null");
+        }
+    }
+
     if (tx.vin.size() <= 8) {
         for (size_t i = 0; i < tx.vin.size(); ++i) {
             const auto &txin = tx.vin[i];
