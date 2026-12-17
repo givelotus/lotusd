@@ -82,6 +82,47 @@ class UtxoServingTest(BitcoinTestFramework):
         assert flood.is_connected
         assert_equal(self.count_log(f"built utxoroots for block {tip}"), 1)
 
+        self.log.info("Multi-peer attribution: honest peer is unaffected by flood peer")
+        honest = node.add_p2p_connection(Peer())
+        for _ in range(BURST):
+            honest.send_without_ping(msg_getutxoroots(block_hash_to_v2_id(tip)))
+            honest.send_without_ping(msg_getblockundo(block_hash_to_v2_id(old)))
+        honest.sync_with_ping()
+        with p2p_lock:
+            assert_equal((honest.roots, honest.undos), (BURST, BURST))
+        assert honest.is_connected
+
+        self.log.info("Depth-2016 post-flush integration: cold deep getblockundo does not stall")
+        # Mine past the 2,016-block retention horizon and restart to force a
+        # full flush and cold in-memory state cache.
+        self.generatetoaddress(node, 2020, V2_OP_TRUE_ADDRESS)
+        self.restart_node(0, extra_args=LAUNCH)
+        node = self.nodes[0]
+        tip_height = node.getblockcount()
+        assert tip_height >= 2020
+        tip_after = node.getblockhash(tip_height)
+        near_hash = node.getblockhash(tip_height - 3)
+        depth_2016_hash = node.getblockhash(tip_height - 2016)
+        beyond_retention_hash = node.getblockhash(tip_height - 2017)
+
+        post_flush = node.add_p2p_connection(Peer())
+        post_flush.send_without_ping(
+            msg_getblockundo(block_hash_to_v2_id(depth_2016_hash)))
+        post_flush.send_without_ping(
+            msg_getblockundo(block_hash_to_v2_id(beyond_retention_hash)))
+        post_flush.send_without_ping(
+            msg_getutxoroots(block_hash_to_v2_id(tip_after)))
+        post_flush.send_without_ping(
+            msg_getblockundo(block_hash_to_v2_id(near_hash)))
+        post_flush.sync_with_ping(timeout=60)
+        with p2p_lock:
+            # Cold depth-2016 and depth-2017 requests are outside the bounded
+            # reverse-reconstruction window and are safely unanswered; tip
+            # roots and near-tip undo are served cleanly.
+            assert_equal(post_flush.roots, 1)
+            assert_equal(post_flush.undos, 1)
+        assert post_flush.is_connected
+
 
 if __name__ == "__main__":
     UtxoServingTest().main()
