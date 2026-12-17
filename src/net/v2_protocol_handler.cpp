@@ -2941,14 +2941,18 @@ void V2PeerProtocolHandler::HandleGetBlockUndo(
     BlockHash parent_hash;
     uint64_t parent_height = 0;
     CBlock block;
-    {
-        LOCK(cs_main);
-        const CBlockIndex *pindex =
-            m_chainman.m_blockman.LookupBlockIndex(block_hash);
-        if (!pindex || pindex->nHeight <= 0 || !pindex->pprev ||
-            !m_chainman.ActiveChain().Contains(pindex)) {
-            return;
+    const auto served_block = [&]() EXCLUSIVE_LOCKS_REQUIRED(cs_main)
+        -> const CBlockIndex * {
+        const auto *index = m_chainman.m_blockman.LookupBlockIndex(block_hash);
+        if (!index || !index->pprev ||
+            !CanServeUndo(m_chainman.ActiveChain().Contains(index),
+                          m_chainman.ActiveHeight(), index->nHeight)) {
+            return nullptr;
         }
+        return index;
+    };
+    if (!WITH_LOCK(cs_main, return served_block())) {
+        return;
     }
     if (SendServedReply(pfrom, NetMsgType::BLOCKUNDO, block_hash)) {
         return;
@@ -2956,15 +2960,10 @@ void V2PeerProtocolHandler::HandleGetBlockUndo(
     const CBlockIndex *served{nullptr};
     {
         LOCK(cs_main);
-        const CBlockIndex *pindex =
-            m_chainman.m_blockman.LookupBlockIndex(block_hash);
-        // The tree of a block below the tip is derived from the tip's on
-        // request. The node keeps what that takes for the last
-        // BLOCK_STATE_RETENTION blocks.
+        // A reorganisation may have changed the active chain while unlocked.
+        const CBlockIndex *pindex = served_block();
         std::string state_error;
-        if (!pindex || !pindex->pprev ||
-            uint64_t(m_chainman.ActiveHeight() - pindex->nHeight) >
-                BLOCK_STATE_RETENTION ||
+        if (!pindex ||
             !m_chainman.ActiveChainstate().EnsureBlockState(pindex->pprev,
                                                             state_error)) {
             return;
