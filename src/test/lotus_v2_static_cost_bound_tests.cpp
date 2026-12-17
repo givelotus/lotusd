@@ -242,6 +242,26 @@ BOOST_AUTO_TEST_CASE(stateverify_is_charged_for_its_root) {
     BOOST_CHECK_EQUAL(uint64_t(argument.charge), 3U);
 }
 
+BOOST_AUTO_TEST_CASE(witness_over_the_byte_cap_pays_its_bytes) {
+    const auto cost = ApprovedVmCostProfile(kInvocationCap);
+    Transaction tx;
+    tx.inputs.resize(1);
+    tx.inputs.front().flags = 1;
+    auto &witness = tx.inputs.front().witnesses.emplace_back();
+    witness.script = {0x60}; // NOP
+    witness.arguments.assign(8, Bytes(8192));
+    auto price = [&] {
+        VmCostUnits total = 0;
+        std::string error;
+        BOOST_REQUIRE(TransactionStaticInvocationCost(
+            tx, DefaultTxProfile, kProfile, cost, total, error));
+        return uint64_t(total);
+    };
+    BOOST_CHECK_EQUAL(price(), 2U); // 65536 bytes fit.
+    witness.arguments.push_back({1});
+    BOOST_CHECK_EQUAL(price(), 1U); // Only the script byte remains.
+}
+
 // A witness with more arguments than the stack holds never runs, so it is
 // not priced: it pays for its script bytes, as a script over the framing
 // limits does. A mint's delta counts as one more item.
