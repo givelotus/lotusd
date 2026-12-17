@@ -854,8 +854,13 @@ void V2PeerProtocolHandler::HandleSealedHeader(
     }
 
     RebuildMatch match;
-    std::shared_ptr<const CBlock> reconstructed = MatchCandidateOverlay(
-        sealed.header, sealed.coinbase_tx, scan_mempool, &match);
+    std::shared_ptr<const CBlock> reconstructed;
+    try {
+        reconstructed = MatchCandidateOverlay(
+            sealed.header, sealed.coinbase_tx, scan_mempool, &match);
+    } catch (const lotus::v2::UtxoTreeStaleReadError &) {
+        // The speculative view aged out. Use ordinary block retrieval.
+    }
     // For metrics: how it was rebuilt, or not, from here to its connection
     const auto count_rebuild{[&](node::BlockRebuildSource source) {
         auto *metrics{node::GetNodeMetrics()};
