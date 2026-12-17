@@ -1807,6 +1807,9 @@ static bool ServedPublicly(const BeastRequest &req,
     if (websocket::is_upgrade(req) && IsP2PWebSocketRequest(req, conn)) {
         return true;
     }
+    if (!conn.p2p_port && IsPublicPoolPath(target)) {
+        return true;
+    }
     return IsPublicPath(target) &&
            !URIHasPathPrefix(target, g_p2p_websocket_path);
 }
