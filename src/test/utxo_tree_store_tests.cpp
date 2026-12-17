@@ -14,7 +14,9 @@
 #include <boost/test/unit_test.hpp>
 
 #include <algorithm>
+#include <atomic>
 #include <cstring>
+#include <thread>
 #include <fstream>
 #include <map>
 #include <memory>
@@ -249,6 +251,30 @@ BOOST_AUTO_TEST_CASE(flush_keys_must_ascend) {
     // After all that the store still takes a flush.
     FlushTo(store, {n1, n2, n3}, {n0, n2, n4}, MakeHash(0xB0, 2), 2);
     BOOST_CHECK((StoredNodes(store) == NodeSet{n0, n2, n4}));
+}
+
+BOOST_AUTO_TEST_CASE(held_reader_across_deleting_flush) {
+    UtxoTreeStore store(m_args.GetDataDirBase() / "utxo_tree_concurrent", CHAIN_A);
+    TreeHash current = MakeHash(0x10, 0);
+    FlushTo(store, {}, {current}, MakeHash(0xB0, 0), 0);
+    for (uint32_t height = 1; height <= 64; ++height) {
+        const auto held = store.Hold();
+        const auto next = MakeHash(0x10, height);
+        std::atomic<bool> reading{false}, missing{false};
+        std::jthread reader([&](std::stop_token stop) {
+            do {
+                if (!store.ReadNode(current)) missing = true;
+                reading = true;
+            } while (!stop.stop_requested());
+        });
+        while (!reading) std::this_thread::yield();
+        FlushTo(store, {current}, {next}, MakeHash(0xB0, height), height);
+        reader.request_stop();
+        reader.join();
+        BOOST_REQUIRE(!missing.load());
+        BOOST_REQUIRE(store.ReadNode(current));
+        current = next;
+    }
 }
 
 // A tree handed out before a flush stays readable until the store is

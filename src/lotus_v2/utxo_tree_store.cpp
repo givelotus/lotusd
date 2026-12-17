@@ -813,33 +813,41 @@ void UtxoTreeStore::Flush::Commit(const Hash &block) {
             ThrowMdbx(rc, "keep the view before the flush");
         }
     }
+    // Publish the fallback before a reader can observe the deletions.
+    // Allocate first so a successful commit cannot lose the previous view
+    // if allocating the next generation fails.
+    Views &views = *m_store.m_views;
+    std::shared_ptr<Generation> next;
+    if (before) {
+        try {
+            std::lock_guard<std::mutex> lock(views.mutex);
+            views.ended.reserve(views.ended.size() + 1);
+            next = std::make_shared<Generation>(m_store.m_views);
+            m_store.m_generation->txn = before;
+            views.ended.push_back(m_store.m_generation.get());
+        } catch (...) {
+            mdbx_txn_abort(before);
+            throw;
+        }
+    }
     // A failed commit has already ended the transaction.
     MDBX_txn *ending = std::exchange(m_txn, nullptr);
     const int rc = mdbx_txn_commit(ending);
     if (rc != MDBX_SUCCESS) {
         if (before) {
+            std::lock_guard<std::mutex> lock(views.mutex);
+            std::erase(views.ended, m_store.m_generation.get());
+            m_store.m_generation->txn = nullptr;
+            --views.next_number;
             mdbx_txn_abort(before);
         }
         ThrowMdbx(rc, "commit flush");
     }
     if (before) {
-        // The generation ends with this flush, and keeps the view before it.
-        // The one before that is let go of unless a hold keeps it, and a
-        // held one once MAX_HELD_VIEWS more generations have ended after it.
-        // A generation is released, and its view ended, outside the lock.
-        Views &views = *m_store.m_views;
-        std::shared_ptr<Generation> next;
+        // Release the previous generation outside the lock. Its destructor
+        // removes it from the list unless a reader still holds it.
         std::shared_ptr<Generation> released;
         std::unique_lock<std::mutex> lock(views.mutex);
-        try {
-            // Numbered under the lock, which guards next_number.
-            next = std::make_shared<Generation>(m_store.m_views);
-        } catch (...) {
-            mdbx_txn_abort(before);
-            throw;
-        }
-        m_store.m_generation->txn = before;
-        views.ended.push_back(m_store.m_generation.get());
         released = std::exchange(m_store.m_previous,
                                  std::exchange(m_store.m_generation, next));
         const uint64_t newest = m_store.m_previous->number;
