@@ -176,7 +176,7 @@ void MiningPoolManager::Configure(const ArgsManager &args,
     m_pool_address_arg = args.GetArg("-pooladdress", "");
     const int64_t spacing = args.GetIntArg(
         "-pooltargetspacing", DEFAULT_POOL_TARGET_SPACING_SEC);
-    m_target_spacing_sec = std::max<int64_t>(1, spacing);
+    m_target_spacing_sec = std::clamp<int64_t>(spacing, 1, 86400);
     m_config = &config;
     m_fallback_payout.reset();
     m_payout_error = "Native pool requires an explicit -pooladdress for this network";
@@ -378,7 +378,7 @@ void MiningPoolManager::StartReleasing(::node::NodeContext &node) {
 
 void MiningPoolManager::SetTargetSpacingSec(int64_t spacing_sec) {
     std::lock_guard<std::mutex> lock(m_mutex);
-    m_target_spacing_sec = std::max<int64_t>(1, spacing_sec);
+    m_target_spacing_sec = std::clamp<int64_t>(spacing_sec, 1, 86400);
     for (auto &[_, worker] : m_workers) {
         UpdateHashrateLocked(worker);
     }
