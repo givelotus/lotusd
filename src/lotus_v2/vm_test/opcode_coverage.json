@@ -1,6 +1,6 @@
 {
   "schema": "lotus/v2/native-vm-opcode-coverage/v1",
-  "spec_sha256": "669cc76fce8013706f4ab3d8659006401bafc0bdc4d6547d57f9cfbb8d5c7dbe",
+  "spec_sha256": "2f408794d961c92f824f2c1208e4dc33544784412ab9c9c340e0fe62cb046682",
   "entries": [
     {
       "byte": "00",
@@ -750,6 +750,12 @@
       "byte": "83",
       "name": "MULMOD",
       "group": "arithmetic",
+      "status": "implemented"
+    },
+    {
+      "byte": "84",
+      "name": "SHA3_256",
+      "group": "cryptography",
       "status": "implemented"
     },
     {
