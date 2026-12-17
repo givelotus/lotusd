@@ -425,6 +425,26 @@ CDBWrapper::CDBWrapper(const DBParams &params)
     int rc = mdbx_env_create(&m_env);
     dbwrapper_private::HandleError(rc, "mdbx_env_create");
 
+    struct EnvGuard {
+        MDBX_env *&env;
+        bool is_memory;
+        const fs::path &active_path;
+        bool armed{true};
+        ~EnvGuard() {
+            if (!armed) {
+                return;
+            }
+            if (env) {
+                mdbx_env_close_ex(env, is_memory);
+                env = nullptr;
+            }
+            if (is_memory && !active_path.empty()) {
+                std::error_code ec;
+                fs::remove_all(active_path, ec);
+            }
+        }
+    } env_guard{m_env, m_is_memory, m_active_path};
+
     rc = mdbx_env_set_maxreaders(m_env, 256);
     dbwrapper_private::HandleError(rc, "mdbx_env_set_maxreaders");
 
@@ -476,15 +496,8 @@ CDBWrapper::CDBWrapper(const DBParams &params)
 
     if (!m_is_memory) {
         if (!params.wipe_data) {
-            try {
-                MigrateFromLevelDBIfPresent(m_env, m_dbi, m_active_path,
-                                            params.cache_bytes);
-            } catch (...) {
-                // No destructor runs for a constructor that throws.
-                mdbx_env_close(m_env);
-                m_env = nullptr;
-                throw;
-            }
+            MigrateFromLevelDBIfPresent(m_env, m_dbi, m_active_path,
+                                        params.cache_bytes);
         }
         {
             std::ofstream lock_marker(m_active_path / "LOCK",
@@ -519,6 +532,8 @@ CDBWrapper::CDBWrapper(const DBParams &params)
                  "Using obfuscation key for {path}: {obfuscation_key}")
         .Field(BCLog::LogField::Path, fs::PathToString(params.path))
         .Field(BCLog::LogField::ObfuscationKey, BCLog::LogHex{obfuscate_key});
+
+    env_guard.armed = false;
 }
 
 CDBWrapper::~CDBWrapper() {
@@ -563,20 +578,22 @@ CDBWrapper::~CDBWrapper() {
 }
 
 MDBX_txn *CDBWrapper::AcquireReadTxn() const {
+    MDBX_txn *txn = nullptr;
     {
         std::lock_guard<std::mutex> lock(m_read_txn_mutex);
         if (!m_read_txn_pool.empty()) {
-            MDBX_txn *txn = m_read_txn_pool.back();
+            txn = m_read_txn_pool.back();
             m_read_txn_pool.pop_back();
-            int rc = mdbx_txn_renew(txn);
-            if (rc == MDBX_SUCCESS) {
-                return txn;
-            }
-            mdbx_txn_abort(txn);
-            dbwrapper_private::HandleError(rc, "mdbx_txn_renew(read)");
         }
     }
-    MDBX_txn *txn = nullptr;
+    if (txn) {
+        int rc = mdbx_txn_renew(txn);
+        if (rc == MDBX_SUCCESS) {
+            return txn;
+        }
+        mdbx_txn_abort(txn);
+        dbwrapper_private::HandleError(rc, "mdbx_txn_renew(read)");
+    }
     int rc = mdbx_txn_begin(m_env, nullptr, MDBX_TXN_RDONLY, &txn);
     dbwrapper_private::HandleError(rc, "mdbx_txn_begin(read)");
     return txn;
