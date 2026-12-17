@@ -90,6 +90,8 @@ bool PreConsensusPolicy::operator()(BlockPolicyValidationState &state) {
                 continue;
             }
             for (const CTxIn &txin : tx->vin) {
+                // Mint inputs identify tokens, not spent coins.
+                if (txin.nFlags == 3) continue;
                 finalizedDisconnectedSpends.emplace(txin.prevout, txid);
             }
             for (const COutPoint &read : tx->vread) {
@@ -112,6 +114,7 @@ bool PreConsensusPolicy::operator()(BlockPolicyValidationState &state) {
     for (const auto &tx : m_block.vtx) {
         const TxId txid = tx->GetId();
         for (const auto &txin : tx->vin) {
+            if (txin.nFlags == 3) continue;
             const CTransactionRef ptxConflicting =
                 m_mempool->GetConflictTx(txin.prevout);
 
