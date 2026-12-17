@@ -217,6 +217,14 @@ BOOST_AUTO_TEST_CASE(coinbase_cannot_include_reads) {
     BOOST_CHECK_EQUAL(error, "coinbase shape");
 }
 
+BOOST_AUTO_TEST_CASE(legacy_coin_cannot_be_read) {
+    const COutPoint read(m_coinbase_txns[0]->GetId(), 0);
+    const ::Coin coin(CTxOut(COIN, CScript() << OP_TRUE), 1, false);
+    TxValidationState state;
+    BOOST_CHECK(!Consensus::CheckReadCoin(read, coin, 2, state));
+    BOOST_CHECK_EQUAL(state.GetRejectReason(), "bad-txns-read-legacy-coin");
+}
+
 BOOST_AUTO_TEST_CASE(expired_coin_remains_readable) {
     const COutPoint read(m_coinbase_txns[0]->GetId(), 0);
     const ::Coin coin(m_coinbase_txns[0]->vout[0], 1, true, 0, 1000);
