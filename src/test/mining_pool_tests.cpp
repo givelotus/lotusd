@@ -20,6 +20,7 @@
 #include <core_io.h>
 #include <httprpc.h>
 #include <httpserver.h>
+#include <netbase.h>
 #include <key.h>
 #include <key_io.h>
 #include <lotus_v2/header.h>
@@ -353,6 +354,15 @@ BOOST_AUTO_TEST_CASE(native_payout_configuration_failclosed) {
         BOOST_CHECK_THROW(pool->GetMiningJobJSON(config, m_node, invalid_worker), std::runtime_error);
     }
     BOOST_CHECK(OutputPaysAddress(job.find_value("coinbase_outputs")[0], NativeAddress(coinbaseKey)));
+}
+
+BOOST_AUTO_TEST_CASE(pool_rate_limit_address_groups) {
+    const auto key = [](const char *ip) {
+        return PoolRateLimitKey(LookupNumeric(ip));
+    };
+    BOOST_CHECK_EQUAL(key("2001:db8:1:2::1"), key("2001:db8:1:2::2"));
+    BOOST_CHECK_NE(key("2001:db8:1:2::1"), key("2001:db8:1:3::1"));
+    BOOST_CHECK_NE(key("192.0.2.1"), key("192.0.2.2"));
 }
 
 BOOST_AUTO_TEST_CASE(pool_unsigned_fields_and_spacing) {
