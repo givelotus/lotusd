@@ -303,6 +303,17 @@ bool V2PeerProtocolHandler::CheckPeerShardRateLimit(
     return true;
 }
 
+void V2PeerProtocolHandler::AccountReplyBytes(NodeId peer_id, size_t bytes) {
+    const size_t units = AdditionalReplyUnits(bytes);
+    if (!units) return;
+    LOCK(m_mutex);
+    auto it = m_peer_shard_windows.find(peer_id);
+    if (it != m_peer_shard_windows.end()) {
+        auto &count = it->second.count;
+        count = std::min(MAX_SHARD_MESSAGES_PER_WINDOW, count + units);
+    }
+}
+
 bool V2PeerProtocolHandler::SendServedReply(CNode &pfrom, const char *msg_type,
                                             const BlockHash &block) {
     std::shared_ptr<const std::vector<uint8_t>> payload;
@@ -318,6 +329,7 @@ bool V2PeerProtocolHandler::SendServedReply(CNode &pfrom, const char *msg_type,
     if (!payload) {
         return false;
     }
+    AccountReplyBytes(pfrom.GetId(), payload->size());
     m_connman.PushMessage(&pfrom, NetMsg::Make(msg_type, Span{*payload}));
     return true;
 }
@@ -2632,6 +2644,7 @@ void V2PeerProtocolHandler::HandleGetUtxoRoots(
     const std::vector<uint8_t> payload =
         lotus::v2::EncodeUtxoRootsMessage(roots_msg);
     KeepServedReply(NetMsgType::UTXOROOTS, block_hash, payload);
+    AccountReplyBytes(pfrom.GetId(), payload.size());
     m_connman.PushMessage(&pfrom,
                           NetMsg::Make(NetMsgType::UTXOROOTS, Span{payload}));
 } catch (const V2StateCacheError &failure) {
@@ -2803,6 +2816,7 @@ void V2PeerProtocolHandler::HandleGetUtxoShard(
     if (!lotus::v2::EncodeUtxoShardMessage(shard_msg, payload, err)) {
         return;
     }
+    AccountReplyBytes(pfrom.GetId(), payload.size());
     m_connman.PushMessage(&pfrom,
                           NetMsg::Make(NetMsgType::UTXOSHARD, Span{payload}));
 } catch (const V2StateCacheError &failure) {
@@ -3068,6 +3082,7 @@ void V2PeerProtocolHandler::HandleGetBlockUndo(
         return;
     }
     KeepServedReply(NetMsgType::BLOCKUNDO, block_hash, payload);
+    AccountReplyBytes(pfrom.GetId(), payload.size());
     m_connman.PushMessage(&pfrom,
                           NetMsg::Make(NetMsgType::BLOCKUNDO, Span{payload}));
 } catch (const V2StateCacheError &failure) {
