@@ -1,3 +1,26 @@
+# Lotus 20.0.0-preview.11: before you upgrade
+
+- **SHRINCS folded into `CHECKDATASIG` / `CHECKDATAMULTISIG`**:
+  - BIP 363 v0.2.0 SHRINCS verification moves from standalone opcodes to
+    `CHECKDATASIG` (`0xbd`), `CHECKDATASIGVERIFY` (`0xc6`),
+    `CHECKDATAMULTISIG` (`0xfd`), and `CHECKDATAMULTISIGVERIFY` (`0xfe`) as
+    algorithms `7` (either), `8` (stateful only), and `9` (stateless only),
+    with the BIP 363 context string fixed to empty and arbitrary-length
+    messages up to `max_element_bytes`.
+  - Deferred verification is preserved for SHRINCS under `CHECKDATASIGVERIFY`
+    (`0xc6`) and `CHECKDATAMULTISIGVERIFY` (`0xfe`).
+  - Bytes `0xfb` and `0xfc` are unassigned again (treated like the other
+    unassigned success bytes: succeed unconditionally in blocks, refused by
+    relay).
+  - Pricing carries over with empty context (`V + ceil(5 * m / 1024)` per
+    signature; `CHECKDATAMULTISIG` multiplies by `m` using the maximum
+    signature bound across the `m` signatures). Non-constant algorithms keep
+    `CHECKDATASIG`'s fallback price (`49,400` / `41,000`).
+- **New opcode `SHA3_256` (`0x84`)**:
+  - Computes FIPS 202 SHA3-256 (`bytes -> 32-byte digest`, padding
+    `0x06..0x80`), priced identically to `KECCAK256` (`3 + 16` cost units per
+    KiB of input).
+
 # Lotus 20.0.0-preview.10: before you upgrade
 
 `preview.8` and `preview.9` were tagged but never released: `preview.8`
@@ -16,7 +39,9 @@ page.
   or older will also be disconnected during the P2P handshake (protocol
   version 70018 below).
 - New opcodes active at genesis:
-  - CHECKSHRINCS (`0xfb`) and CHECKSHRINCSVERIFY (`0xfc`), BIP 363 v0.2.0.
+  - CHECKSHRINCS (`0xfb`) and CHECKSHRINCSVERIFY (`0xfc`), BIP 363 v0.2.0
+    (superseded by preview.11's SHRINCS fold into `CHECKDATASIG` /
+    `CHECKDATAMULTISIG` algorithms 7–9).
   - CHECKDATAMULTISIG (`0xfd`) and CHECKDATAMULTISIGVERIFY (`0xfe`),
     supporting all `CHECKDATASIG` signature algorithms.
   - ML-DSA-87 as `CHECKDATASIG` / `CHECKDATASIGVERIFY` /

@@ -78,8 +78,8 @@ inline const uint8_t kTyped[] = {
     0x98, 0x99, 0x9a, 0x9b, 0x9d, 0xb3, 0xb4, 0x8b, 0x9c, 0x9e, 0x9f, 0xa0,
     0xa0, 0xa0, 0xa1, 0xa2, 0xa3, 0xa6, 0xa8, 0xa9, 0xaa, 0xab, 0xac, 0xad,
     0xae, 0xa4, 0xa5, 0xaf, 0xb0, 0xb1, 0xb2, 0x88, 0x89, 0x8a, 0x8c, 0x8d,
-    0x8e, 0x8f, 0x90, 0x91, 0x93, 0x94, 0x95, 0x96, 0x97, 0xb5, 0xb6, 0xb7, 0xb8,
-    0xb9, 0xba, 0xbe, 0x83, 0xf9, 0xfa, 0xfb, 0xfc,
+    0x8e, 0x8f, 0x90, 0x91, 0x93, 0x94, 0x95, 0x96, 0x97, 0xb5, 0xb6, 0x84, 0xb7, 0xb8,
+    0xb9, 0xba, 0xbe, 0x83, 0xf9, 0xfa,
     0xc3, 0x7a, 0x7c, 0x80, 0x7f, 0x81, 0x73, 0x74, 0x7d, 0x7e, 0x70, 0x78,
     0x7b, 0x79, 0xc0, 0xc1, 0xc7, 0xf7, 0xf8, 0xbd, 0xc6, 0xc4, 0xc5, 0xfd,
     0xfe, 0x61,
@@ -246,11 +246,6 @@ struct Generator {
                 Need({NUM, NUM, NUM}); Emit(op); stack.push_back(NUM); break;
             case 0xfa: // MODINV
                 Need({NUM, NUM}); Emit(op); stack.push_back(NUM); break;
-            case 0xfb: // CHECKSHRINCS: a bad signature pushes false
-                Need({BYTES, BYTES, BYTES, BYTES, NUM}); Emit(op);
-                stack.push_back(BOOL); break;
-            case 0xfc: // CHECKSHRINCSVERIFY
-                Need({BYTES, BYTES, BYTES, BYTES, NUM}); Emit(op); break;
             case 0xb0: case 0xb1:
                 Need({NUM, NUM, BOOL}); Emit(op); stack.push_back(NUM);
                 stack.push_back(BOOL); break;
@@ -300,7 +295,7 @@ struct Generator {
                     Emit(0x60);
                 }
                 Emit(op); stack.push_back(BYTES); break;
-            case 0xb7: case 0xb8: case 0xb9: case 0xba: case 0xbe:
+            case 0x84: case 0xb7: case 0xb8: case 0xb9: case 0xba: case 0xbe:
                 Need({BYTES}); Emit(op); stack.push_back(BYTES); break;
             case 0x97: // POPCOUNT pushes a number
                 Need({BYTES}); Emit(op); stack.push_back(NUM); break;
@@ -522,12 +517,16 @@ struct Generator {
                 Data(std::move(siblings));
                 Emit(op); stack.push_back(BYTES); break;
             }
-            case 0xbd:   // CHECKDATASIG under each of its four algorithms
+            case 0xbd:   // CHECKDATASIG under classical and SHRINCS algorithms
             case 0xc6: { // CHECKDATASIGVERIFY, which pushes nothing
-                const int algorithm = int(Pick(4));
+                static constexpr int kAlgs[] = {0, 1, 2, 3, 7, 8, 9};
+                const int algorithm = kAlgs[Pick(7)];
                 Data({});
-                Data(Bytes(32, 9));
-                Data(Bytes(algorithm == 0 || algorithm == 2 ? 32 : 33, 2));
+                Data(Bytes(algorithm >= 7 ? Pick(65) : 32, 9));
+                const size_t key_len = algorithm >= 7
+                                           ? 48
+                                           : (algorithm == 0 || algorithm == 2 ? 32 : 33);
+                Data(Bytes(key_len, 2));
                 if (Pick(3)) {
                     Emit(uint16_t(algorithm ? 0x4d + algorithm : 0));
                 } else {
@@ -563,7 +562,8 @@ struct Generator {
             }
             case 0xfd:   // CHECKDATAMULTISIG: bitfield, m signatures,
             case 0xfe: { // the message, n keys; VERIFY pushes nothing
-                const int algorithm = int(Pick(4));
+                static constexpr int kAlgs[] = {0, 1, 2, 3, 7, 8, 9};
+                const int algorithm = kAlgs[Pick(7)];
                 const size_t n = 1 + Pick(5), m = 1 + Pick(n);
                 Bytes bitfield((n + 7) / 8);
                 for (size_t k = 0; k < m; ++k)
@@ -571,9 +571,11 @@ struct Generator {
                 Data(std::move(bitfield));
                 for (size_t k = 0; k < m; ++k)
                     Data(Bytes(Pick(2) ? 64 : 0, uint8_t(rng())));
-                Data(Bytes(32, 9));
-                for (size_t k = 0; k < n; ++k)
-                    Data(Bytes(algorithm == 0 || algorithm == 2 ? 32 : 33, 2));
+                Data(Bytes(algorithm >= 7 ? Pick(65) : 32, 9));
+                const size_t key_len = algorithm >= 7
+                                           ? 48
+                                           : (algorithm == 0 || algorithm == 2 ? 32 : 33);
+                for (size_t k = 0; k < n; ++k) Data(Bytes(key_len, 2));
                 if (Pick(4)) {
                     Emit(uint16_t(0x4d + m));
                     Emit(uint16_t(0x4d + n));
