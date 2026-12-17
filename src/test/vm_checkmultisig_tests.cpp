@@ -17,6 +17,7 @@
 // gen_checkmultisig_vectors.py; src/test/data/checkmultisig_vectors.json is
 // a byte-identical copy.
 
+#include <lotus_v2/batch_randomizers.h>
 #include <lotus_v2/commitment.h>
 #include <lotus_v2/output.h>
 #include <lotus_v2/signing.h>
@@ -220,6 +221,15 @@ bool Succeeded(const VmChargedResult &result) {
 } // namespace
 
 BOOST_FIXTURE_TEST_SUITE(vm_checkmultisig_tests, BasicTestingSetup)
+
+BOOST_AUTO_TEST_CASE(ed25519_batch_zero_draw_keeps_signature) {
+    std::array<uint8_t, 16> draw{};
+    const auto zero = Ed25519BatchWeight(draw.data());
+    BOOST_CHECK(std::any_of(zero.begin(), zero.end(),
+                            [](uint8_t byte) { return byte != 0; }));
+    draw.back() = 1;
+    BOOST_CHECK(zero != Ed25519BatchWeight(draw.data()));
+}
 
 BOOST_AUTO_TEST_CASE(opcode_is_assigned) {
     BOOST_CHECK(ClassifyVmOpcode(VM_CHECKMULTISIG) == VmOpcodeClass::Assigned);
