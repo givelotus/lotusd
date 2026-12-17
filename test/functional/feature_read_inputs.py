@@ -87,6 +87,8 @@ class ReadInputsTest(BitcoinTestFramework):
         oracle, oracle_utxo = self.confirmed_coin()
         reader = self.transfer(self.wallet.get_utxo(), [oracle])
         decoded = self.node.decoderawtransaction(reader.serialize().hex())
+        simulation = self.node.simulatevmtransaction(reader.serialize().hex())
+        assert_equal(simulation["invocations"][0]["status"], "success")
         assert_equal(len(decoded["vin"]), 1)
         assert_equal(
             decoded["reads"], [{"txid": oracle_utxo["txid"], "vout": oracle_utxo["vout"]}]
