@@ -28,8 +28,9 @@ using namespace chronik::native::lotus_v2::http::test;
 
 namespace {
 
-const Anchor kParent{B32(2), 0};
-const Anchor kChild{B32(6), 1};
+const Anchor kGenesis{B32(2), 0};
+const Anchor kParent{B32(3), 1};
+const Anchor kChild{B32(6), 2};
 
 TxLocation Loc(const Bytes32 &block, uint64_t height, uint8_t id) {
     return TxLocation{H(block), height, 0, TxId{Fill(id)},
@@ -64,13 +65,15 @@ struct Fixture : RouterFixture {
         auto db =
             std::make_shared<SharedV2Db>(dir.path, TestBinding(), TestBounds());
         db->db.InitializeGenesis(CommittedBlock{
+            kGenesis, kGenesis, {}, FixtureHeader(kGenesis, kGenesis)});
+        db->db.Connect(CommittedBlock{
             kParent,
-            kParent,
-            {ConfirmedTx{Loc(B32(2), 0, 4),
+            kGenesis,
+            {ConfirmedTx{Loc(B32(3), 1, 4),
                          {TestOutputMax(), TestOutputMax()},
                          {},
                          Facts({})}},
-            FixtureHeader(kParent, kParent)});
+            FixtureHeader(kParent, kGenesis)});
         std::array<uint8_t, 16> epoch;
         epoch.fill(1);
         *state = MakeState(db, epoch);
@@ -126,7 +129,7 @@ BOOST_AUTO_TEST_CASE(actual_db_output_paging_spends_reorg_and_stale_cursor) {
     f.state->db->db.Connect(CommittedBlock{
         kChild,
         kParent,
-        {ConfirmedTx{Loc(B32(6), 1, 7), {}, {SpentInput{op, 0}}, Facts({op})}},
+        {ConfirmedTx{Loc(B32(6), 2, 7), {}, {SpentInput{op, 0}}, Facts({op})}},
         FixtureHeader(kChild, kParent)});
     f.state->node_anchor = FixedAnchor(Stamp(2, 2, kChild));
     const HttpResponse stale = Branches(r, MakeBranchReq(1, cursor), true);
@@ -377,7 +380,7 @@ BOOST_AUTO_TEST_CASE(output_records_carry_the_nodes_expiry_height) {
     f.state->db->db.Connect(CommittedBlock{
         kChild,
         kParent,
-        {ConfirmedTx{Loc(B32(6), 1, 7), {}, {SpentInput{op0, 0}}, Facts({op0})}},
+        {ConfirmedTx{Loc(B32(6), 2, 7), {}, {SpentInput{op0, 0}}, Facts({op0})}},
         FixtureHeader(kChild, kParent)});
     f.state->node_anchor = FixedAnchor(Stamp(2, 2, kChild));
     const auto history = DecodeProto<proto::BranchQueryResponse>(
@@ -784,19 +787,19 @@ BOOST_AUTO_TEST_CASE(hash_text_order_reverses_urls_and_json_not_protobuf) {
     BOOST_CHECK_EQUAL(Str(At(wire_json, "txhash")), b64(txhash.Reversed()));
     BOOST_CHECK_EQUAL(Str(At(wire_json, "wire_bytes")), b64(txf.wire));
 
-    // POST /branches/utxos in JSON takes reversed branch roots and misses raw.
+    // POST /branches/outputs in JSON takes reversed branch roots and misses raw.
     const std::string rev_body =
         "{\"any_branch\":[\"" + b64(branch_root.Reversed()) + "\"]}";
     const std::string raw_body =
         "{\"any_branch\":[\"" + b64(branch_root.b) + "\"]}";
     const JsonNode match_json = Value(Branches(
-        r, rev_body, false,
+        r, rev_body, true,
         {{"Content-Type", "application/json"}, {"Accept", "application/json"}}));
     BOOST_CHECK_EQUAL(Len(At(match_json, "items")), 1u);
     BOOST_CHECK_EQUAL(Str(At(match_json, "items", 0, "record", "txid")),
                       b64(txid.Reversed()));
     const JsonNode miss_json = Value(Branches(
-        r, raw_body, false,
+        r, raw_body, true,
         {{"Content-Type", "application/json"}, {"Accept", "application/json"}}));
     BOOST_CHECK_EQUAL(Len(At(miss_json, "items")), 0u);
 }
