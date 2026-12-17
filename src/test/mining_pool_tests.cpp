@@ -425,7 +425,6 @@ BOOST_AUTO_TEST_CASE(job_generation_nonce_prefix_and_vardiff) {
     BOOST_CHECK_EQUAL(job1.find_value("height").getInt<int>(), 101);
     BOOST_CHECK_EQUAL(job1.find_value("header_hex").get_str().size(),
                       lotus::v2::HEADER_SIZE * 2);
-    BOOST_CHECK_EQUAL(job1.find_value("body_hash").get_str().size(), 64U);
     BOOST_CHECK_EQUAL(job1.find_value("chain_id").get_str().size(), 64U);
     BOOST_CHECK_EQUAL(job1.find_value("share_target").get_str().size(), 64U);
     BOOST_CHECK_EQUAL(job1.find_value("network_target").get_str().size(), 64U);
@@ -447,6 +446,8 @@ BOOST_AUTO_TEST_CASE(job_generation_nonce_prefix_and_vardiff) {
     CBlockHeader hdr1;
     BOOST_REQUIRE(
         DecodeHexBlockHeader(hdr1, job1.find_value("header_hex").get_str()));
+    const auto body = lotus::v2::BodyHash(GetActiveV2ChainId(), hdr1.ToV2Header());
+    BOOST_CHECK_EQUAL(job1.find_value("body_hash").get_str(), HexStr(body));
     BOOST_CHECK_EQUAL(hdr1.nNonce, static_cast<uint64_t>(prefix1) << 40);
 
     // 3. Test automatic vardiff tightening on rapid share arrivals (< target_spacing)
