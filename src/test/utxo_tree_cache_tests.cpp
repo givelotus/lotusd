@@ -957,4 +957,65 @@ BOOST_AUTO_TEST_CASE(a_hold_outlives_its_store) {
     held.reset();
 }
 
+// A stale held reader whose view was dropped must not mask a genuine missing
+// node on a current held or unheld tree read as UtxoTreeStaleReadError.
+BOOST_AUTO_TEST_CASE(stale_held_reader_does_not_mask_live_tip_corruption) {
+    using lotus::v2::UtxoTreeStaleReadError;
+    using lotus::v2::UtxoTreeStore;
+    FastRandomContext rng{uint256{33}};
+    TreeOnDisk disk(m_args.GetDataDirBase() / "tree_stale_vs_corrupt");
+    CoinMap coins;
+    SmtNodePtr root;
+    Apply(root, RandomChange(rng, coins, 0, 200), 0);
+    SmtNodePtr live = disk.Flush(root);
+
+    // Keep an old held view alive past MAX_HELD_VIEWS deleting flushes.
+    SmtNodePtr old_held = lotus::v2::SmtHeld(live);
+    for (size_t flush = 0; flush < 2 + UtxoTreeStore::MAX_HELD_VIEWS; ++flush) {
+        Apply(live, RandomChange(rng, coins, 40, 40), 0);
+        BlockStateFlushResult flushed;
+        live = disk.Flush(live, &flushed);
+        BOOST_REQUIRE_GT(flushed.nodes_deleted, 0U);
+        lotus::v2::SetSmtNodeCacheBytesForTest(
+            lotus::v2::SMT_NODE_CACHE_BYTES);
+    }
+
+    const auto is_stale = [](const UtxoTreeStoreError &e) {
+        return dynamic_cast<const UtxoTreeStaleReadError *>(&e) != nullptr;
+    };
+    const auto is_not_stale = [&](const UtxoTreeStoreError &e) {
+        return !is_stale(e);
+    };
+
+    // The stale reader itself fails with UtxoTreeStaleReadError.
+    BOOST_CHECK_EXCEPTION(ReadWholeTree(old_held), UtxoTreeStoreError, is_stale);
+
+    // Build a synthetic live root referencing a missing node digest while
+    // `old_held` is still alive.
+    auto missing_root = std::make_shared<lotus::v2::SmtNode>();
+    missing_root->digest[0] = 0xDE;
+    missing_root->digest[31] = 0xAD;
+    missing_root->depth = lotus::v2::UTXO_LEAF_DEPTH;
+    missing_root->count = 1;
+    SmtNodePtr current_held = lotus::v2::SmtHeld(missing_root);
+
+    // A current held reader hitting a missing node must fail as corruption
+    // (UtxoTreeStoreError, not UtxoTreeStaleReadError).
+    BOOST_CHECK_EXCEPTION(ReadWholeTree(current_held), UtxoTreeStoreError,
+                          is_not_stale);
+    BOOST_CHECK_EXCEPTION(
+        lotus::v2::SmtFind(current_held, lotus::v2::Outpoint{}),
+        UtxoTreeStoreError, is_not_stale);
+
+    // An unheld reader hitting a missing node must also fail as corruption.
+    BOOST_CHECK_EXCEPTION(ReadWholeTree(missing_root), UtxoTreeStoreError,
+                          is_not_stale);
+    BOOST_CHECK_EXCEPTION(
+        lotus::v2::SmtFind(missing_root, lotus::v2::Outpoint{}),
+        UtxoTreeStoreError, is_not_stale);
+
+    // The stale reader still reports stale until released.
+    BOOST_CHECK_EXCEPTION(ReadWholeTree(old_held), UtxoTreeStoreError, is_stale);
+}
+
 BOOST_AUTO_TEST_SUITE_END()
