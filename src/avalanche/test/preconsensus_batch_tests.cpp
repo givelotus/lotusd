@@ -680,7 +680,8 @@ BOOST_FIXTURE_TEST_CASE(
             PreConsensusPolicy policy(*m_node.avalanche, index, candidate,
                                       pool, &disconnected);
             ParkingPolicy &policy_ref = policy;
-            BOOST_CHECK_EQUAL(policy_ref(state), expected);
+            const bool accepted = policy_ref(state);
+            BOOST_CHECK_MESSAGE(accepted == expected, state.GetRejectReason());
             if (!expected) {
                 BOOST_CHECK_EQUAL(state.GetRejectReason(), "finalized-tx-conflict");
             }
@@ -692,6 +693,35 @@ BOOST_FIXTURE_TEST_CASE(
         disconnected.addForBlock({reader}, pool);
         candidate.vtx.pop_back();
         check(false);
+        disconnected.clear();
+        pool.clear(/*include_finalized_txs=*/true);
+
+        // A disconnected finalized mint protects its funding coin, but
+        // another mint of the same token can spend a different coin.
+        const COutPoint token(TxId(GetRandHash()), 0);
+        const auto mint = [&](const COutPoint &funding, Amount value) {
+            CMutableTransaction tx;
+            tx.nVersion = 7;
+            tx.vin.emplace_back(funding);
+            tx.vin[0].nFlags = 1;
+            tx.vin[0].vWitnesses = {witness};
+            tx.vin.emplace_back(token);
+            tx.vin[1].nFlags = 3;
+            tx.vin[1].vWitnesses = {witness};
+            tx.vout = {OpTrueOutput(value)};
+            return MakeTransactionRef(std::move(tx));
+        };
+        const auto finalized = mint(tx1->vin.front().prevout, COIN);
+        TestMemPoolEntryHelper mint_helper;
+        auto entry = mint_helper.Fee(1000 * SATOSHI).FromTx(finalized);
+        pool.addUnchecked(entry);
+        BOOST_REQUIRE(pool.finalizedTxs.insert(entry));
+        pool.clear(/*include_finalized_txs=*/false);
+        disconnected.addForBlock({finalized}, pool);
+        candidate.vtx = {mint(tx1->vin.front().prevout, 2 * COIN)};
+        check(false);
+        candidate.vtx = {mint(tx2->vin.front().prevout, 2 * COIN)};
+        check(true);
         disconnected.clear();
         pool.clear(/*include_finalized_txs=*/true);
     }
