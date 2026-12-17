@@ -39,7 +39,9 @@ page.
   or older will also be disconnected during the P2P handshake (protocol
   version 70018 below).
 - New opcodes active at genesis:
-  - CHECKSHRINCS (`0xfb`) and CHECKSHRINCSVERIFY (`0xfc`), BIP 363 v0.2.0.
+  - CHECKSHRINCS (`0xfb`) and CHECKSHRINCSVERIFY (`0xfc`), BIP 363 v0.2.0
+    (superseded by preview.11's SHRINCS fold into `CHECKDATASIG` /
+    `CHECKDATAMULTISIG` algorithms 7–9).
   - CHECKDATAMULTISIG (`0xfd`) and CHECKDATAMULTISIGVERIFY (`0xfe`),
     supporting all `CHECKDATASIG` signature algorithms.
   - ML-DSA-87 as `CHECKDATASIG` / `CHECKDATASIGVERIFY` /

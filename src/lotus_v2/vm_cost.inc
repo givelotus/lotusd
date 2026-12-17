@@ -690,23 +690,10 @@ constexpr VmCostUnits APPROVED_SIG_MLDSA87_VERIFY = APPROVED_SIG_MLDSA87;
 constexpr VmCostUnits RollDepthCost(size_t depth) {
     return VmCostUnits(depth / 32);
 }
-// CHECKSHRINCS (fb) and CHECKSHRINCSVERIFY (fc), BIP 363. One formula for
-// both forms (a VERIFY check deferred alone costs what an inline one does):
-//   cost = V + ceil(APPROVED_SHRINCS_MESSAGE_PER_KIB * (m + min(c, 255)) / 1024)
-// with m, c the message and context bounds, and V the verification:
-//   APPROVED_SHRINCS_STATELESS when the mode can be 0 or 2 (a constant
-//     pushed just before the opcode, any mode when it is not a constant) and
-//     the signature bound L is at least SHRINCS_SL_SIG_SIZE;
-//   otherwise APPROVED_SHRINCS_STATEFUL + APPROVED_SHRINCS_LEVEL * D, where
-//     D = min(255, (L - 532) / 16) for L >= 532 and 0 below: the deepest
-//     stateful signature L bytes can hold (1 + 16 + 1 + 2 + 512 + 16 D).
-// test_vm_cost_work shrincs, the shared vectors with their operands as
-// arguments, each form 64 times, three runs (load average 12, the ratio
-// taken against the hash timed beside each row, 114 to 130 ns): stateless
-// 2,292 to 3,190, projected to the worst digits (5 x 510 chain steps) 4,336
-// to 6,035; stateful depth 255 785 to 937; depth 8 with an 8,192-byte
-// message and a 255-byte context 623 to 636 (priced 858). The worst case
-// is about 2,800 SHA-256 compressions stateless and 510 + depth stateful.
+// SHRINCS verification pricing constants for CHECKDATASIG(VERIFY) and
+// CHECKDATAMULTISIG(VERIFY) algorithms 7..9 (BIP 363, empty context).
+// Calibrated with test_vm_cost_work shrincs (stateless 2,292..3,190,
+// projected worst digits 4,336..6,035; stateful depth 255 785..937).
 constexpr VmCostUnits APPROVED_SHRINCS_STATELESS = 8'000;
 constexpr VmCostUnits APPROVED_SHRINCS_STATEFUL = 800;
 constexpr VmCostUnits APPROVED_SHRINCS_LEVEL = 2;

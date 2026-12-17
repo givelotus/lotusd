@@ -236,7 +236,8 @@ public:
     // is checked by the same `verifier`.
     void AddDeferred(const DeferredSigItem &item, DeferredSigVerifier verifier);
 
-    // Records a SHRINCS signature (CHECKSHRINCSVERIFY) for parallel VerifyAll.
+    // Records a SHRINCS signature (CHECKDATASIGVERIFY / CHECKDATAMULTISIGVERIFY
+    // algorithms 7..9) for parallel VerifyAll.
     void AddShrincsDeferred(DeferredShrincsItem item,
                             DeferredShrincsVerifier verifier);
 

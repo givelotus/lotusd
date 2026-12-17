@@ -2593,11 +2593,10 @@ FastSyncSwarmStatus V2PeerProtocolHandler::GetFastSyncSwarmStatus() const {
 void StopServingOnTreeStoreFailure(kernel::Notifications &notifications,
                                    const V2StateCacheError &failure,
                                    const char *request) {
-    // A stale read (UtxoTreeStaleReadError) is no exception here: the
-    // request read its tree under g_v2_utxo_mutex, so no flush ran while
-    // it read, and it read no held tree. A node missing from that tree is a
-    // damaged store, named stale only because some other reader's held view
-    // has been let go of.
+    // A stale read (UtxoTreeStaleReadError) is no exception here: serving
+    // reads acquire a fresh SmtHeld view before releasing g_v2_utxo_mutex, so
+    // a single request cannot outlive MAX_HELD_VIEWS subsequent deleting
+    // flushes. Any missing node during serving indicates store damage.
     LogError("%s not answered: %s\n", request, failure.what());
     StopOnTreeStoreFailure(notifications, failure);
 }
