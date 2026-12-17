@@ -1022,7 +1022,10 @@ namespace {
         if (key.size() != SHRINCS_PUBKEY_SIZE)
             throw VmFailure("CHECKDATASIG SHRINCS key encoding");
     }
-    size_t DataSignatureBytes(uint8_t algorithm) {
+    // Signature length for the fixed-size profiles (0..6). Variable-size
+    // SHRINCS profiles (7..9) are verified and returned before this helper.
+    size_t FixedSizeDataSignatureBytes(uint8_t algorithm) {
+        assert(algorithm <= 6);
         return algorithm >= 4 ? MlDsaSignatureBytes(MlDsaProfile(algorithm))
                               : 64;
     }
@@ -1968,7 +1971,8 @@ namespace {
                     CheckMlDsaKey(algorithm, key);
                     break;
             }
-            if (signature.size() != DataSignatureBytes(algorithm)) return false;
+            if (signature.size() != FixedSizeDataSignatureBytes(algorithm))
+                return false;
             if (simulation && simulation->AssumeSignatures()) {
                 Hash digest;
                 std::copy(message.begin(), message.end(), digest.begin());
