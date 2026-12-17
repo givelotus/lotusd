@@ -16,6 +16,7 @@
 #include <key.h>
 #include <lotus_v2/signing.h>
 #include <lotus_v2/vm.h>
+#include <policy/reader_budget.h>
 #include <timedata.h>
 #include <txmempool.h>
 #include <validation.h>
@@ -191,6 +192,17 @@ std::vector<uint8_t> PriceScript(Amount price) {
 } // namespace
 
 BOOST_FIXTURE_TEST_SUITE(read_inputs_tests, ReadInputsSetup)
+
+BOOST_AUTO_TEST_CASE(package_reader_budget) {
+    PackageReaderBudget budget;
+    const COutPoint a(m_coinbase_txns[0]->GetId(), 0);
+    const COutPoint b(m_coinbase_txns[1]->GetId(), 0);
+    const size_t waiting = MAX_MEMPOOL_READERS_PER_COIN - 1;
+    BOOST_CHECK(budget.Reserve(a, waiting));
+    BOOST_CHECK(!budget.Reserve(a, waiting));
+    BOOST_CHECK(budget.Reserve(b, waiting));
+    BOOST_CHECK(!budget.Reserve(b, MAX_MEMPOOL_READERS_PER_COIN));
+}
 
 BOOST_AUTO_TEST_CASE(coinbase_cannot_include_reads) {
     auto tx = m_coinbase_txns[0]->ToV2Transaction();

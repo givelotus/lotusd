@@ -43,6 +43,7 @@
 #include <policy/block/stakingrewards.h>
 #include <policy/block/treasury.h>
 #include <policy/policy.h>
+#include <policy/reader_budget.h>
 #include <policy/settings.h>
 #include <pow/pow.h>
 #include <primitives/block.h>
@@ -1677,6 +1678,17 @@ private:
         const PrecomputedAdmissionChecks *m_precomputed{nullptr};
     };
 
+    bool ReserveReaders(Workspace &ws, PackageReaderBudget &budget)
+        EXCLUSIVE_LOCKS_REQUIRED(m_pool.cs) {
+        for (const auto &coin : ws.m_ptx->vread) {
+            if (!budget.Reserve(coin, m_pool.CountReaders(coin))) {
+                return ws.m_state.Invalid(TxValidationResult::TX_MEMPOOL_POLICY,
+                                          "too-many-readers");
+            }
+        }
+        return true;
+    }
+
     // Run the policy checks on a given transaction, excluding any script
     // checks. Looks up inputs, calculates feerate, considers replacement,
     // evaluates package limits, etc. As this function can be invoked for "free"
@@ -2838,8 +2850,9 @@ PackageMempoolAcceptResult MemPoolAccept::AcceptMultipleTransactions(
     // Do all PreChecks first and fail fast to avoid running expensive script
     // checks when unnecessary.
     std::vector<TxId> valid_txids;
+    PackageReaderBudget readers;
     for (Workspace &ws : workspaces) {
-        if (!PreChecks(args, ws)) {
+        if (!PreChecks(args, ws) || !ReserveReaders(ws, readers)) {
             package_state.Invalid(PackageValidationResult::PCKG_TX,
                                   "transaction failed");
             // Exit early to avoid doing pointless work. Update the failed tx
@@ -3093,10 +3106,12 @@ PackageMempoolAcceptResult MemPoolAccept::AcceptRawTxBatch(
     const bool mempool_nonempty = !m_pool.mapTx.empty();
 
     // Pass 1: Single-wave UTXO dependency resolution & fast policy/input checks.
+    PackageReaderBudget readers;
     for (size_t ws_idx = 0; ws_idx < workspaces.size(); ++ws_idx) {
         Workspace &ws = workspaces[ws_idx];
         if (!PreChecksBatch(args, ws, ws_idx, txns, txid_table, txid_mask,
-                            mempool_nonempty)) {
+                            mempool_nonempty) ||
+            !ReserveReaders(ws, readers)) {
             package_state.Invalid(PackageValidationResult::PCKG_TX,
                                   "transaction failed");
             results.emplace(ws.m_ptx->GetId(),
