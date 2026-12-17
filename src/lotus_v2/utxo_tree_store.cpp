@@ -583,20 +583,22 @@ void UtxoTreeStore::Close() noexcept {
 }
 
 MDBX_txn *UtxoTreeStore::AcquireReadTxn() const {
+    MDBX_txn *txn = nullptr;
     {
         std::lock_guard<std::mutex> lock(m_read_txn_mutex);
         if (!m_read_txn_pool.empty()) {
-            MDBX_txn *txn = m_read_txn_pool.back();
+            txn = m_read_txn_pool.back();
             m_read_txn_pool.pop_back();
-            const int rc = mdbx_txn_renew(txn);
-            if (rc == MDBX_SUCCESS) {
-                return txn;
-            }
-            mdbx_txn_abort(txn);
-            ThrowMdbx(rc, "renew read transaction");
         }
     }
-    MDBX_txn *txn = nullptr;
+    if (txn) {
+        const int rc = mdbx_txn_renew(txn);
+        if (rc == MDBX_SUCCESS) {
+            return txn;
+        }
+        mdbx_txn_abort(txn);
+        ThrowMdbx(rc, "renew read transaction");
+    }
     Check(mdbx_txn_begin(m_env, nullptr, MDBX_TXN_RDONLY, &txn),
           "begin read transaction");
     return txn;
