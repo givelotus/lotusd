@@ -251,6 +251,16 @@ int H3Session::FeedH3(QuicConnection &conn, int64_t stream_id,
             nghttp3_err_infer_quic_app_error_code(static_cast<int>(nread)));
         return 0;
     }
+    // Stop before feeding another QUIC buffer. Calling shutdown inside
+    // the header callback would cancel an in-progress QPACK decode.
+    const auto request = m_requests.find(stream_id);
+    if (m_opts.server && request != m_requests.end() &&
+        request->second.field_section_too_large) {
+        ServerHandleRequest(stream_id, false);
+        if (nghttp3_conn_shutdown_stream_read(m_h3, stream_id) != 0) {
+            return NGTCP2_ERR_CALLBACK_FAILURE;
+        }
+    }
     conn.ExtendCredit(stream_id, static_cast<uint64_t>(nread));
     return 0;
 }
@@ -732,11 +742,13 @@ int H3Session::OnBeginHeaders(int64_t stream_id) {
 int H3Session::OnHeader(int64_t stream_id, std::string_view name,
                         std::string_view value) {
     WtRequest &r{m_requests[stream_id]};
+    // Ignore the rest of this buffer until FeedH3 can stop the stream.
+    if (r.field_section_too_large) return 0;
     r.field_section_size += name.size() + value.size() + 32;
     if (r.field_section_size > H3MaxFieldSectionSize()) {
         r.field_section_too_large = true;
+        return m_opts.server ? 0 : NGHTTP3_ERR_CALLBACK_FAILURE;
     }
-    if (r.field_section_too_large) return 0;
     const std::string v{value};
     if (name == ":method") {
         r.method = v;
@@ -806,6 +818,7 @@ void H3Session::ServerHandleRequest(int64_t stream_id, bool fin) {
     }};
     if (r.field_section_too_large) {
         reject(431, "header section too large");
+        m_requests.erase(stream_id);
         return;
     }
     if (r.method != "CONNECT" ||
