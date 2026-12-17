@@ -4071,8 +4071,8 @@ BOOST_AUTO_TEST_CASE(block_relay_tracker) {
 }
 
 // Any tree store failure met while serving a peer stops the node, a stale
-// read included: serving reads hold the lock that flushes take and never
-// read a held tree, so a node gone from the store is damage there.
+// read included: serving acquires a fresh SmtHeld view per request, so a
+// missing node during serving indicates store damage rather than an aged view.
 BOOST_AUTO_TEST_CASE(a_tree_store_failure_while_serving_stops_the_node) {
     m_node.notifications->m_shutdown_on_fatal_error = false;
     lotus::v2::net::StopServingOnTreeStoreFailure(
