@@ -13,3 +13,9 @@ class ProtocolDocumentation(unittest.TestCase):
         self.assertIn("-publicbind", overview)
         for route in ("jobs", "submit", "stats"):
             self.assertIn("/pool/" + route, overview)
+
+    def test_signature_price(self):
+        prices = (ROOT / "src/lotus_v2/vm_cost.inc").read_text()
+        price = prices.split("APPROVED_SIG_BIP340 = ")[1].split(";")[0]
+        budget = (ROOT / "src/consensus/consensus.h").read_text()
+        self.assertIn(f"BIP340 signature check costs {price} units", budget)
