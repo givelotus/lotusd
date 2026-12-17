@@ -1403,6 +1403,13 @@ int main(int argc, char **argv) {
             hasher.Finalize(Span<uint8_t>{out, 32});
             sink = sink + out[0];
         });
+        per_kib("SHA3_256", [&] {
+            uint8_t out[32];
+            SHA3_256 hasher;
+            hasher.Write(Span<const uint8_t>{input.data(), input.size()});
+            hasher.Finalize(Span<uint8_t>{out, 32});
+            sink = sink + out[0];
+        });
         per_kib("POPCOUNT", [&] {
             uint64_t count = 0;
             const uint8_t *p = input.data();
@@ -1440,6 +1447,7 @@ int main(int argc, char **argv) {
                                 Hasher{"BLAKE3 of 8,192 bytes", 0xba},
                                 Hasher{"LEAFHASH of 8,192 bytes", 0xbe},
                                 Hasher{"KECCAK256 of 8,192 bytes", 0xb7},
+                                Hasher{"SHA3_256 of 8,192 bytes", 0x84},
                                 Hasher{"POPCOUNT of 8,192 bytes", 0x97}}) {
             Script s;
             s.Push(Filled(8192, 9));
@@ -1454,6 +1462,7 @@ int main(int argc, char **argv) {
         // dispatch, not the bytes, is the work.
         for (const Hasher &h : {Hasher{"SHA256 of 1 byte", 0xb8},
                                 Hasher{"KECCAK256 of 1 byte", 0xb7},
+                                Hasher{"SHA3_256 of 1 byte", 0x84},
                                 Hasher{"POPCOUNT of 1 byte", 0x97}}) {
             Script s;
             s.Push(Filled(1, 9));
