@@ -161,10 +161,23 @@ uint64_t FindHighHashNonce(CBlockHeader header, uint32_t nonce_prefix,
 
 namespace lotus::v2::node {
 struct PoolDifficultyTest {
-    static void Adjust(MiningPoolManager &pool, PoolWorker &worker,
-                       int64_t now_ms, const Consensus::Params &params) {
+    static void RecordWork(MiningPoolManager &pool, PoolWorker &worker,
+                           const uint256 &job_share_target, int64_t now_ms) {
         std::lock_guard<std::mutex> lock(pool.m_mutex);
-        pool.UpdateVarDiffLocked(worker, now_ms, params);
+        pool.RecordShareWorkLocked(worker, job_share_target, now_ms);
+    }
+    static void Adjust(MiningPoolManager &pool, PoolWorker &worker,
+                       const uint256 &job_share_target,
+                       const uint256 &network_target, int64_t now_ms,
+                       const Consensus::Params &params) {
+        std::lock_guard<std::mutex> lock(pool.m_mutex);
+        pool.UpdateVarDiffLocked(worker, job_share_target, network_target,
+                                 now_ms, params);
+    }
+    static double EstimateHashrate(MiningPoolManager &pool,
+                                   const PoolWorker &worker) {
+        std::lock_guard<std::mutex> lock(pool.m_mutex);
+        return pool.EstimateWorkerHashrateLocked(worker);
     }
 };
 } // namespace lotus::v2::node
@@ -388,15 +401,98 @@ BOOST_AUTO_TEST_CASE(rapid_share_target_floors) {
         params.fPowNoRetargeting = regtest;
         lotus::v2::node::PoolWorker worker;
         worker.share_target = ArithToUint256(start);
-        PoolDifficultyTest::Adjust(*pool, worker, 1000, params);
+        PoolDifficultyTest::Adjust(*pool, worker, worker.share_target,
+                                   uint256::ONE, 1000, params);
         BOOST_CHECK(UintToArith256(worker.share_target) == start);
         const uint32_t percent = regtest ? 85 : 25;
-        PoolDifficultyTest::Adjust(*pool, worker, 1001, params);
+        PoolDifficultyTest::Adjust(*pool, worker, worker.share_target,
+                                   uint256::ONE, 1001, params);
         BOOST_CHECK(UintToArith256(worker.share_target) == start / 100 * percent);
-        PoolDifficultyTest::Adjust(*pool, worker, 1002, params);
+        PoolDifficultyTest::Adjust(*pool, worker, worker.share_target,
+                                   uint256::ONE, 1002, params);
         BOOST_CHECK(UintToArith256(worker.share_target) ==
                     start / 10000 * percent * percent);
     }
+}
+
+BOOST_AUTO_TEST_CASE(stale_job_shares_do_not_compound_or_pass_network_target) {
+    using lotus::v2::node::PoolDifficultyTest;
+    const auto main_chain = CreateChainParams(ArgsManager{}, ChainType::MAIN);
+    const Consensus::Params &params = main_chain->GetConsensus();
+    arith_uint256 bn_network_target;
+    bn_network_target.SetCompact(main_chain->GenesisBlock().nBits);
+    const uint256 network_target = ArithToUint256(bn_network_target);
+
+    auto pool = node::GetMiningPool(m_node);
+    pool->SetTargetSpacingSec(5);
+
+    lotus::v2::node::PoolWorker worker;
+    worker.share_target = params.powLimit;
+
+    // 1. 17 rapid shares submitted against Job #1 (share_target == powLimit)
+    // must not compound beyond one 4x step and must never pass network_target.
+    for (int i = 0; i < 17; ++i) {
+        ++worker.accepted_shares;
+        PoolDifficultyTest::Adjust(*pool, worker, params.powLimit,
+                                   network_target, 1000 + i, params);
+    }
+    const arith_uint256 expected_one_step =
+        (UintToArith256(params.powLimit) / 100) * 25;
+    BOOST_CHECK(UintToArith256(worker.share_target) >= bn_network_target);
+    BOOST_CHECK(UintToArith256(worker.share_target) == expected_one_step);
+    BOOST_CHECK(worker.recent_share_intervals_ms.empty());
+
+    // 2. After tightening, a slow share at the new difficulty loosens cleanly
+    // because stale fast intervals were cleared when share_target changed.
+    PoolDifficultyTest::Adjust(*pool, worker, worker.share_target,
+                               network_target, 1000 + 16 + 15000, params);
+    BOOST_CHECK(UintToArith256(worker.share_target) > expected_one_step);
+    BOOST_CHECK(worker.recent_share_intervals_ms.empty());
+
+    // 3. Even when every share is mined at the worker's updated share_target,
+    // vardiff floors at network_target (never harder than a block).
+    for (int i = 0; i < 32; ++i) {
+        ++worker.accepted_shares;
+        PoolDifficultyTest::Adjust(*pool, worker, worker.share_target,
+                                   network_target, 20000 + i, params);
+    }
+    BOOST_CHECK(UintToArith256(worker.share_target) == bn_network_target);
+}
+
+BOOST_AUTO_TEST_CASE(rapid_easy_shares_cannot_spoof_hashrate) {
+    using lotus::v2::node::PoolDifficultyTest;
+    const auto main_chain = CreateChainParams(ArgsManager{}, ChainType::MAIN);
+    const Consensus::Params &params = main_chain->GetConsensus();
+    arith_uint256 bn_network_target;
+    bn_network_target.SetCompact(main_chain->GenesisBlock().nBits);
+    const uint256 network_target = ArithToUint256(bn_network_target);
+
+    auto pool = node::GetMiningPool(m_node);
+    pool->SetTargetSpacingSec(5);
+
+    lotus::v2::node::PoolWorker worker;
+    worker.share_target = params.powLimit;
+
+    // 17 offline shares mined at powLimit (~4.295 GH each, ~73 GH total)
+    // submitted in 17 ms must not spoof ZH/s hashrate.
+    for (int i = 0; i < 17; ++i) {
+        ++worker.accepted_shares;
+        PoolDifficultyTest::RecordWork(*pool, worker, params.powLimit, 1000 + i);
+        PoolDifficultyTest::Adjust(*pool, worker, params.powLimit,
+                                   network_target, 1000 + i, params);
+    }
+    const double hashrate = PoolDifficultyTest::EstimateHashrate(*pool, worker);
+    const double pow_limit_hashes =
+        std::ldexp(1.0, 256) / UintToArith256(params.powLimit).getdouble();
+    // 17 shares at powLimit over at least the 5s minimum window = ~14.6 GH/s.
+    BOOST_CHECK_GT(hashrate, 0.0);
+    BOOST_CHECK_LE(hashrate, (17.0 * pow_limit_hashes) / 5.0 * 1.01);
+
+    // Even if worker.share_target is forced to network_target, hashrate remains
+    // grounded in the actual credited job.share_target work.
+    worker.share_target = network_target;
+    BOOST_CHECK_CLOSE(PoolDifficultyTest::EstimateHashrate(*pool, worker),
+                      hashrate, 1e-9);
 }
 
 BOOST_AUTO_TEST_CASE(job_generation_nonce_prefix_and_vardiff) {
@@ -478,6 +574,7 @@ BOOST_AUTO_TEST_CASE(job_generation_nonce_prefix_and_vardiff) {
     const uint256 tightened_target = current_target;
 
     // 4. Advance mocktime by +30s (> 5s target spacing) and verify vardiff loosens
+    // on a job issued at the worker's current (tightened) share_target.
     for (int i = 0; i < 4; ++i) {
         SetMockTime(GetTime() + 30);
         // Ensure current_target is above net_target or find any valid share
@@ -487,11 +584,17 @@ BOOST_AUTO_TEST_CASE(job_generation_nonce_prefix_and_vardiff) {
             pool.SetWorkerShareTarget("worker_alpha", initial_target, config);
             current_target = initial_target;
         }
+        const UniValue slow_job = tableRPC.execute(config, req1);
+        const uint64_t slow_job_id =
+            slow_job.find_value("job_id_num").getInt<uint64_t>();
+        CBlockHeader slow_hdr;
+        BOOST_REQUIRE(DecodeHexBlockHeader(
+            slow_hdr, slow_job.find_value("header_hex").get_str()));
         const uint64_t slow_nonce =
-            FindShareNonce(hdr1, prefix1, current_target, net_target,
+            FindShareNonce(slow_hdr, prefix1, current_target, net_target,
                            /*require_above_network_target=*/true, local_cursor);
         local_cursor = (slow_nonce & 0xFFFFFFFFFFULL) + 1;
-        auto res = pool.SubmitShare(config, m_node, job1_id, "worker_alpha",
+        auto res = pool.SubmitShare(config, m_node, slow_job_id, "worker_alpha",
                                     std::nullopt, slow_nonce);
         BOOST_CHECK(res.accepted);
         current_target = res.share_target;
