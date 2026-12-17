@@ -114,6 +114,10 @@ static constexpr size_t POOL_MAX_SUBMIT_BODY = 4096;
 static constexpr uint64_t POOL_SHARE_WEIGHT_UNIT = 65536;
 /** Unpaid shares are written to disk no more often than this. */
 static constexpr int64_t POOL_UNPAID_SAVE_INTERVAL_MS = 30'000;
+/** Rolling window over which a worker's hash rate is measured. */
+static constexpr int64_t POOL_HASHRATE_WINDOW_MS = 60'000;
+/** Maximum number of recent share work samples retained per worker. */
+static constexpr size_t POOL_HASHRATE_MAX_SAMPLES = 256;
 
 /**
  * A job the pool has handed out to one worker, kept as POOL_RECENT_MS and
@@ -172,6 +176,12 @@ struct PoolWorker {
     //! When its last share was accepted; 0 before its first.
     int64_t last_share_time_ms{0};
     std::deque<int64_t> recent_share_intervals_ms;
+    //! Credited expected hashes of accepted shares in the rolling window.
+    struct HashrateSample {
+        int64_t time_ms{0};
+        double expected_hashes{0.0};
+    };
+    std::deque<HashrateSample> recent_shares;
     //! Its hash rate as last estimated, a part of the pool's.
     double hashrate{0.0};
     //! Its kept jobs, oldest first.
@@ -510,7 +520,12 @@ private:
     static uint64_t ShareWeight(const uint256 &share_target,
                                 const uint256 &pow_limit);
     friend struct PoolDifficultyTest;
-    void UpdateVarDiffLocked(PoolWorker &worker, int64_t now_ms,
+    void RecordShareWorkLocked(PoolWorker &worker,
+                               const uint256 &job_share_target,
+                               int64_t now_ms);
+    void UpdateVarDiffLocked(PoolWorker &worker,
+                             const uint256 &job_share_target,
+                             const uint256 &network_target, int64_t now_ms,
                              const Consensus::Params &params);
     double EstimateWorkerHashrateLocked(const PoolWorker &worker) const;
     PoolRateLimiter m_http_rate_limiter;
