@@ -11,6 +11,7 @@
 #include <chain.h>
 #include <consensus/consensus.h>
 #include <consensus/tx_check.h>
+#include <consensus/tx_verify.h>
 #include <consensus/validation.h>
 #include <key.h>
 #include <lotus_v2/signing.h>
@@ -197,6 +198,18 @@ BOOST_AUTO_TEST_CASE(coinbase_cannot_include_reads) {
     tx.reads.push_back(read);
     BOOST_CHECK(!EncodeTransaction(tx, DefaultTxProfile, wire, error));
     BOOST_CHECK_EQUAL(error, "coinbase shape");
+}
+
+BOOST_AUTO_TEST_CASE(expired_coin_remains_readable) {
+    const COutPoint read(m_coinbase_txns[0]->GetId(), 0);
+    const ::Coin coin(m_coinbase_txns[0]->vout[0], 1, true, 0, 1000);
+    BOOST_REQUIRE(!coin.IsExpired(999));
+    BOOST_REQUIRE(coin.IsExpired(1000));
+    for (int height : {999, 1000, 1001}) {
+        TxValidationState state;
+        BOOST_CHECK_MESSAGE(Consensus::CheckReadCoin(read, coin, height, state),
+                            state.ToString());
+    }
 }
 
 BOOST_AUTO_TEST_CASE(a_read_coin_stays_in_the_coin_set) {
