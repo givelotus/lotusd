@@ -81,6 +81,10 @@ int mdbx_batch_dup_apply(MDBX_txn *txn, MDBX_dbi dbi,
       }
     } else {
       /* Prefix-12 delete for variable or >12-byte duplicate entries. */
+      if (ops[i].op_kind != 2 || !ops[i].val_ptr || ops[i].val_len < 12) {
+        mdbx_cursor_close(cursor);
+        return MDBX_EINVAL;
+      }
       uint8_t search_buf[32];
       memset(search_buf, 0, sizeof(search_buf));
       memcpy(search_buf, ops[i].val_ptr, 12);
