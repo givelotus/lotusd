@@ -186,6 +186,19 @@ std::vector<uint8_t> PriceScript(Amount price) {
 
 BOOST_FIXTURE_TEST_SUITE(read_inputs_tests, ReadInputsSetup)
 
+BOOST_AUTO_TEST_CASE(coinbase_cannot_include_reads) {
+    auto tx = m_coinbase_txns[0]->ToV2Transaction();
+    std::string error;
+    std::vector<uint8_t> wire;
+    BOOST_REQUIRE(EncodeTransaction(tx, DefaultTxProfile, wire, error));
+    ReadInput read;
+    read.prev_txid.fill(0x42);
+    read.prev_index = 0;
+    tx.reads.push_back(read);
+    BOOST_CHECK(!EncodeTransaction(tx, DefaultTxProfile, wire, error));
+    BOOST_CHECK_EQUAL(error, "coinbase shape");
+}
+
 BOOST_AUTO_TEST_CASE(a_read_coin_stays_in_the_coin_set) {
     const COutPoint read(m_coinbase_txns[1]->GetId(), 0);
     const auto reader =
