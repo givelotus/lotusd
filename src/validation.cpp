@@ -4320,6 +4320,8 @@ void VerifyNativeSignatureBatch(
         checks[indices[0]].native.reset();
         return;
     }
+    // Bisection needs the original collectors, but not the combined copy.
+    combined = {};
     const size_t half{indices.size() / 2};
     VerifyNativeSignatureBatch(indices.first(half), tx_sigs, checks,
                                signature_cache);
@@ -8073,12 +8075,12 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
 
         if (state.IsValid()) {
             lotus::v2::BatchSigCollector combined_sigs;
-            for (const auto &wc : worker_collectors) {
-                combined_sigs.Merge(wc);
+            for (auto &wc : worker_collectors) {
+                combined_sigs.Merge(std::move(wc));
             }
-            for (const auto &per_tx : queued_collectors) {
-                for (const auto &c : per_tx) {
-                    combined_sigs.Merge(c);
+            for (auto &per_tx : queued_collectors) {
+                for (auto &c : per_tx) {
+                    combined_sigs.Merge(std::move(c));
                 }
             }
             if (!combined_sigs.Empty() && !combined_sigs.VerifyAll()) {
