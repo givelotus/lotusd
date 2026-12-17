@@ -77,14 +77,11 @@ struct SimSigningRequest {
     uint8_t mode = 0;
     VmBytes key;
     // The message the signature must cover. For a transaction signature it
-    // is provisional whenever drafts were appended.
+    // is provisional whenever drafts were appended. For variable-length data
+    // signatures (SHRINCS, algorithms 7 to 9), `raw_message` holds the full
+    // message bytes and `message` is unused.
     Hash message{};
-    // CHECKSHRINCS or CHECKSHRINCSVERIFY (then `data` is false, `mode` is
-    // the SHRINCS mode and `message` is unused): the BIP 363 message and
-    // context, of any length the operands allow.
-    bool shrincs = false;
-    VmBytes shrincs_message;
-    VmBytes shrincs_context;
+    std::optional<VmBytes> raw_message;
 };
 
 struct SimInvocation {
@@ -135,9 +132,8 @@ namespace detail {
         virtual void SigningRequest(bool data, uint8_t mode,
                                     const VmBytes &key,
                                     const Hash &message) = 0;
-        virtual void ShrincsSigningRequest(uint8_t mode, const VmBytes &key,
-                                           const VmBytes &message,
-                                           const VmBytes &context) = 0;
+        virtual void DataSigningRequest(uint8_t algorithm, const VmBytes &key,
+                                        const VmBytes &message) = 0;
         // Appends `output` to the transaction the context refers to and
         // returns its index.
         virtual size_t AppendDraft(Output output, VmBytes template_bytes,
