@@ -175,6 +175,8 @@ struct PoolWorker {
     double newsletter_credits_usd_cents{0.0};
     //! When its last share was accepted; 0 before its first.
     int64_t last_share_time_ms{0};
+    //! When its last current-target share was accepted for vardiff timing.
+    int64_t last_vardiff_share_time_ms{0};
     std::deque<int64_t> recent_share_intervals_ms;
     //! Credited expected hashes of accepted shares in the rolling window.
     struct HashrateSample {
