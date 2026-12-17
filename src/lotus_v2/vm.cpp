@@ -57,6 +57,17 @@ namespace {
         VmFailure(const char *message, VmStatus kind)
             : std::runtime_error(message), status(kind) {}
     };
+    size_t CheckArgumentBytes(const std::vector<VmBytes> &arguments,
+                              const VmProfile &profile) {
+        size_t bytes = 0;
+        for (const auto &arg : arguments) {
+            if (arg.size() > profile.max_element_bytes ||
+                arg.size() > profile.max_vm_bytes - bytes)
+                throw VmFailure("argument byte limit");
+            bytes += arg.size();
+        }
+        return bytes;
+    }
     struct Instruction {
         VmOpcode op;
         VmBytes data;
@@ -1393,14 +1404,15 @@ namespace {
     // Profile 2 signatures checked together. Each one first passes every
     // check of Ed25519Prepare on its own, exactly as when it is checked
     // alone; only the equations are combined. With weights z_i (z_0 = 1,
-    // the others 128-bit values drawn after the batch is fixed) the batch
+    // the others drawn in [1, 2^128] after the batch is fixed) the batch
     // holds when
     //     [sum z_i S_i mod L] B = sum [z_i] R_i + sum [z_i h_i mod L] A_i.
     // Every point is then in the prime-order subgroup, a cyclic group of
     // prime order L > 2^252, so each E_i = [S_i]B - R_i - [h_i]A_i is a
     // multiple of B. If every E_i is the identity (every signature verifies
-    // alone) the sum is too: a valid batch is never refused. If some E_j is
-    // not, then for any fixed choice of the other weights at most one value
+    // alone) the sum is too: a valid batch is never refused. One bad
+    // signature cannot cancel alone. For multiple failures choose a
+    // nonidentity E_j with j > 0. Fixing the other weights, at most one value
     // of z_j mod L makes the sum the identity, and the 2^128 values z_j is
     // drawn from are distinct mod L, so an invalid batch passes with
     // probability at most 2^-128. This is the bound of BIP340 batch
@@ -1435,8 +1447,8 @@ namespace {
             if (i == 0) {
                 curve.Require(BN_one(weight.n) == 1);
             } else {
-                curve.Require(BN_bin2bn(weights.data() + 32 * i, 16,
-                                        weight.n) != nullptr);
+                const auto z = Ed25519BatchWeight(weights.data() + 32 * i);
+                curve.Require(BN_bin2bn(z.data(), z.size(), weight.n) != nullptr);
             }
             EdBn zs, zh;
             curve.Require(BN_mod_mul(zs.n, weight.n, prepared.scalar.n,
@@ -4213,13 +4225,7 @@ VmResult EvaluateVmImpl(std::span<const uint8_t> script,
         if (script.size() > profile.max_script_bytes ||
             arguments.size() > profile.max_arguments)
             throw VmFailure("invocation framing limit");
-        size_t bytes = 0;
-        for (const auto &arg : arguments) {
-            if (arg.size() > profile.max_element_bytes ||
-                arg.size() > profile.max_vm_bytes - bytes)
-                throw VmFailure("argument byte limit");
-            bytes += arg.size();
-        }
+        const size_t bytes = CheckArgumentBytes(arguments, profile);
         if (arguments.size() > profile.max_stack_items)
             throw VmFailure("argument count exceeds stack cap");
 
@@ -4527,6 +4533,7 @@ bool TransactionStaticInvocationCost(const Transaction &tx,
                     if (witness.arguments.size() + (input.flags == 3) >
                         profile.max_stack_items)
                         throw VmFailure("argument count exceeds stack cap");
+                    CheckArgumentBytes(witness.arguments, profile);
                     std::vector<Instruction> code;
                     if (!Scan(witness.script, profile, code, false, false)) {
                         Structure(code, profile);
