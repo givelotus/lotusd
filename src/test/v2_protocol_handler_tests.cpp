@@ -173,6 +173,14 @@ void FundTxInputInCoinsTip(ChainstateManager &chainman,
 
 BOOST_FIXTURE_TEST_SUITE(v2_protocol_handler_tests, RegTestingSetup)
 
+BOOST_AUTO_TEST_CASE(undo_requires_retained_active_parent) {
+    constexpr int tip = BLOCK_STATE_RETENTION + 10;
+    BOOST_CHECK(CanServeUndo(true, tip, 11));
+    BOOST_CHECK(!CanServeUndo(true, tip, 10));
+    BOOST_CHECK(!CanServeUndo(false, tip, 11));
+    BOOST_CHECK(!CanServeUndo(true, tip, 0));
+}
+
 BOOST_AUTO_TEST_CASE(shorttx_parallel_decode_matches_serial_wire) {
     ShortTxResponse response;
     response.context_id = uint256::ONE;
