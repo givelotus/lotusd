@@ -597,6 +597,19 @@ void cut_cases() {
         const auto late = c::select(stuck, {}, {}, {}, std::set<o::Key>{inc2.key});
         CHECK(late.visit.size() == 4 && late.visit[0] == other2.key && late.visit[1] == r2.key);
         CHECK(c::postconditions_hold(stuck, {}, late));
+        // Never released because its parent is not selected (active_out): incumbent stays deferred
+        // and its rival waits until after every other body (I14).
+        const auto win_p = body(40, {confirmed(40)}, 1);
+        const auto lose_p = body(41, {confirmed(40)}, 2);
+        const auto inc_unreleased = body(42, {confirmed(41), output_of(lose_p)}, 3);
+        const auto held_rival = body(43, {confirmed(41), confirmed(42)}, 4);
+        const auto late_comp = body(44, {confirmed(42)}, 90);
+        const std::vector<o::Body> unselect_parent{win_p, lose_p, inc_unreleased, held_rival, late_comp};
+        const auto i14 = c::select(unselect_parent, {}, {}, {}, std::set<o::Key>{inc_unreleased.key});
+        CHECK((i14.selected == std::vector<o::Key>{win_p.key, late_comp.key}));
+        CHECK((i14.active_out == std::vector<o::Key>{lose_p.key, held_rival.key}));
+        CHECK((i14.deferred == std::vector<o::Key>{inc_unreleased.key}));
+        CHECK(c::postconditions_hold(unselect_parent, {}, i14));
     }
     // Conflict with the prefix, and parent in the prefix.
     const std::vector<o::Body> prefix{a};
