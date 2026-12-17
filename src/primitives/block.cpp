@@ -1467,6 +1467,7 @@ V2TemplateBaseState BuildV2TemplateBaseState(
     // Keep the parent readable through the unlocked lookups and all tree
     // updates. Updating the root replaces its pointer, so the hold must
     // live separately and must not become part of a cached block state.
+    std::shared_ptr<const SmtNode> parent_root;
     std::shared_ptr<const SmtNode> held_parent;
     {
         std::optional<ParentHistory> parent_frontier;
@@ -1475,8 +1476,8 @@ V2TemplateBaseState BuildV2TemplateBaseState(
             if (V2BlockStateSnapshot *parent =
                     BlockStateAtHandLocked(lock, hashPrevBlock)) {
                 // The parent's coinbase coins enter with this block.
-                base.utxo_root = ChildBaseOf(*parent);
-                held_parent = lotus::v2::SmtHeld(base.utxo_root);
+                parent_root = ChildBaseOf(*parent);
+                held_parent = lotus::v2::SmtHeld(parent_root);
                 base.mon_state = parent->mon_state;
                 parent_frontier = ParentHistoryOf(*parent);
             }
@@ -1489,6 +1490,8 @@ V2TemplateBaseState BuildV2TemplateBaseState(
         }
         base.history_frontier = *next_frontier;
     }
+    base.utxo_root = held_parent;
+    lotus::v2::SmtReadScope read_scope(held_parent);
 
     std::unordered_set<lotus::v2::Outpoint, lotus::v2::OutpointHasher>
         block_spent;
@@ -1567,6 +1570,9 @@ V2TemplateBaseState BuildV2TemplateBaseState(
         for (const auto &coin : base.inserted_coins) {
             SmtInsert(base.utxo_root, coin);
         }
+    }
+    if (base.utxo_root == held_parent) {
+        base.utxo_root = std::move(parent_root);
     }
     return base;
 }
