@@ -945,6 +945,16 @@ BOOST_AUTO_TEST_CASE(webtransport_session_establishment) {
     BOOST_CHECK_EQUAL(r->status, 400);
 }
 
+BOOST_AUTO_TEST_CASE(response_header_budget_stops_the_decoder) {
+    H3Options opts;
+    opts.server = false;
+    H3Session session{opts, nullptr};
+    BOOST_REQUIRE_EQUAL(session.OnBeginHeaders(0), 0);
+    const std::string value(H3MaxFieldSectionSize() - 33, 'v');
+    BOOST_CHECK_EQUAL(session.OnHeader(0, "x", value), 0);
+    BOOST_CHECK_EQUAL(session.OnHeader(0, "y", ""), NGHTTP3_ERR_CALLBACK_FAILURE);
+}
+
 BOOST_AUTO_TEST_CASE(webtransport_request_header_section_is_bounded) {
     // HTTP/3 request headers have the bound HTTP/2's have, counted as RFC
     // 9114 counts them (name + value + 32 bytes per field): past it the
