@@ -2198,16 +2198,18 @@ bool V2PeerProtocolHandler::RequestNextReversePeelBlockLocked(
                                        Span{payload})) {
             if (m_swarm.need_peel_block) {
                 std::vector<CInv> vGetData{CInv(MSG_BLOCK, target_hash)};
-                m_connman.ForNode(peer_id, [&](CNode *pnode) {
+                const bool sent = m_connman.ForNode(peer_id, [&](CNode *pnode) {
                     m_connman.PushMessage(
                         pnode, NetMsg::Make(NetMsgType::GETDATA, vGetData));
                     return true;
                 });
-                auto it = m_peer_nodes.find(peer_id);
-                if (it != m_peer_nodes.end() && it->second != nullptr) {
-                    m_connman.PushMessage(
-                        it->second,
-                        NetMsg::Make(NetMsgType::GETDATA, vGetData));
+                if (!sent) {
+                    auto it = m_peer_nodes.find(peer_id);
+                    if (it != m_peer_nodes.end() && it->second != nullptr) {
+                        m_connman.PushMessage(
+                            it->second,
+                            NetMsg::Make(NetMsgType::GETDATA, vGetData));
+                    }
                 }
             }
             m_swarm.pending_undo_for_block.reset();
