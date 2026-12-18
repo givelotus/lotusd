@@ -77,6 +77,10 @@ P2P_V2_MESSAGE_TYPES = [
     "minedheader",
     "sealedheader",
     "sealedblock",
+    # IDs 47 through 49 are reserved.
+    None,
+    None,
+    None,
     "getshorttx",
     "shorttx",
     "getutxoroots",
@@ -89,7 +93,9 @@ P2P_V2_MESSAGE_TYPES = [
     "invshort",
     "netsize",
 ]
-P2P_V2_IDS = {name.encode(): i + 1 for i, name in enumerate(P2P_V2_MESSAGE_TYPES)}
+P2P_V2_IDS = {
+    name.encode(): i + 1 for i, name in enumerate(P2P_V2_MESSAGE_TYPES) if name is not None
+}
 P2P_ZSTD_DICT_VERSION = 2
 RSV1 = 0x40
 RSV2 = 0x20
@@ -177,6 +183,8 @@ class P2PV2Converter:
             name = body[2 : 2 + body[1]]
             payload = body[2 + body[1] :]
         else:
+            if msg_id > len(P2P_V2_MESSAGE_TYPES) or P2P_V2_MESSAGE_TYPES[msg_id - 1] is None:
+                raise ValueError("p2p-lotus: unknown numeric message ID")
             name = P2P_V2_MESSAGE_TYPES[msg_id - 1].encode()
             payload = body[1:]
         checksum = hashlib.sha256(hashlib.sha256(payload).digest()).digest()[:4]
