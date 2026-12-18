@@ -40,8 +40,7 @@ JSON object:
   median, p90 and worst over transactions;
 - `bytes_per_node_per_tx`: bytes sent, divided by nodes and transactions,
   by kind: `announce` (inv, invshort), `request` (getdata, getshorttx,
-  notfound), `body` (tx, shorttx), `recon` (merklixsync, getmerklixbuck,
-  merklixbuck), `other` (pings, blocks...); `floor_bytes` is the mean
+  notfound), `body` (tx, shorttx), `other` (pings, blocks...); `floor_bytes` is the mean
   transaction size plus a 36-byte request;
 - `duplicate_bodies_metric` / `bodies_received_metric`: from the nodes'
   `fullnode_txrelay_body_*` metrics (null for builds without them), and

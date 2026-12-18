@@ -368,8 +368,8 @@ service hints retain WT preference. Explicit `wt://` URLs and `dial=only`
 override this bulk preference; proxy and `-onlynet` restrictions still apply.
 No CPU gate has been measured, so this does not recommend changing the default.
 
-Current Nucleation names `sendinvshort` and `invshort` share TX_ANNOUNCE with
-continuous Merklix summaries/buckets. `getshorttx`/`shorttx` remain TX_BODY.
+Short-ID relay messages `sendinvshort` and `invshort` use TX_ANNOUNCE.
+`getshorttx` and `shorttx` use TX_BODY.
 Capability messages travel on the same stream as the feature they gate;
 unknown message names remain CONTROL. The coverage inventory compares the
 current relay owner's message table with this branch and pins its two added
