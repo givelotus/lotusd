@@ -46,12 +46,7 @@ BOOST_AUTO_TEST_CASE(bulk_policy_retains_explicit_and_interactive_peers) {
 }
 
 BOOST_AUTO_TEST_CASE(current_nucleation_messages_keep_their_stream_class) {
-    // Current relay owner 81386ab04d633164a3bf679894906b704b5155ae appends
-    // sendinvshort/invshort to getAllNetMessageTypes(). Merklix and short-body
-    // names already exist in this base. This pins the union without adding a
-    // private wire version or pretending the whole relay stack is merged.
-    for (const auto name : {"sendinvshort", "invshort", "merklixsync",
-                            "getmerklixbuck", "merklixbuck"}) {
+    for (const auto name : {"sendinvshort", "invshort"}) {
         BOOST_CHECK(HasExplicitStreamClass(name));
         BOOST_CHECK(ClassifyMessage(name, {}) == StreamClass::TX_ANNOUNCE);
     }
@@ -146,7 +141,6 @@ BOOST_AUTO_TEST_CASE(request_response_pairs_share_a_class) {
         {"getblocktxn", "blocktxn"},
         {"avapoll", "avaresponse"},
         {"getavaproofs", "avaproofs"},
-        {"getmerklixbuck", "merklixbuck"},
         {"getshorttx", "shorttx"},
         {"getutxoshard", "utxoshard"},
         {"getblockundo", "blockundo"},

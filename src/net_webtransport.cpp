@@ -38,8 +38,8 @@ namespace {
 /**
  * Classes of the message types that do not carry inventory vectors.
  * Request/response pairs whose order matters share a class: getheaders/
- * headers, getblocktxn/blocktxn, avapoll/avaresponse, getmerklixbuck/
- * merklixbuck, getshorttx/shorttx; version/verack come first on CONTROL.
+ * headers, getblocktxn/blocktxn, avapoll/avaresponse,
+ * getshorttx/shorttx; version/verack come first on CONTROL.
  * Feature negotiation that gates how a later message is read travels with
  * that message (sendinvshort with invshort). Unknown types are CONTROL.
  */
@@ -72,9 +72,6 @@ const std::unordered_map<std::string_view, StreamClass> &MessageClasses() {
         {"avatreasury", StreamClass::AVALANCHE},
         {"avabatch", StreamClass::AVALANCHE},
         // Transaction announcement and reconciliation.
-        {"merklixsync", StreamClass::TX_ANNOUNCE},
-        {"getmerklixbuck", StreamClass::TX_ANNOUNCE},
-        {"merklixbuck", StreamClass::TX_ANNOUNCE},
         {"sendinvshort", StreamClass::TX_ANNOUNCE},
         {"invshort", StreamClass::TX_ANNOUNCE},
         {"snowstorm", StreamClass::TX_ANNOUNCE},

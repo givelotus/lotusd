@@ -109,7 +109,6 @@ add_executable(fuzz EXCLUDE_FROM_ALL
 	txrequest.cpp
 	util.cpp
 	v2_fast_sync.cpp
-	v2_merklix_sync.cpp
 	v2_sealedheader.cpp
 	v2_vm_and_tx.cpp
 	validation_load_mempool.cpp
