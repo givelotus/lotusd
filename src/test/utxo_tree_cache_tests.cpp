@@ -2,10 +2,13 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include <kernel/notifications_interface.h>
+#include <lotus_v2/fast_sync_serve.h>
 #include <lotus_v2/utxo_tree_cache.h>
 #include <lotus_v2/utxo_tree_store.h>
 
 #include <mdbx.h>
+#include <net/v2_protocol_handler.h>
 #include <primitives/block.h>
 #include <primitives/block_state_store.h>
 #include <script/script.h>
@@ -955,6 +958,47 @@ BOOST_AUTO_TEST_CASE(a_hold_outlives_its_store) {
         live = disk.Flush(live);
     }
     held.reset();
+}
+
+BOOST_AUTO_TEST_CASE(expired_shard_export_abandons_only_the_request) {
+    struct Notifications : kernel::Notifications {
+        bool fatal{false};
+        void fatalError(const std::string &, const bilingual_str &) override {
+            fatal = true;
+        }
+    } notifications;
+    FastRandomContext rng{uint256{33}};
+    TreeOnDisk disk(m_args.GetDataDirBase() / "tree_stale_shard");
+    CoinMap coins;
+    SmtNodePtr live;
+    Apply(live, RandomChange(rng, coins, 0, 200), 0);
+    live = disk.Flush(live);
+
+    // Suspend the request after taking the hold and before its first
+    // tree walk. Resume the callback once deleting flushes evict the view.
+    const auto serve = [held = lotus::v2::SmtHeld(live), &notifications] {
+        lotus::v2::SmtReadScope scope(held);
+        lotus::v2::UtxoShardMessage shard;
+        std::string error;
+        try {
+            lotus::v2::ExportUtxoShardFromTree(held, BlockId(1), 8, 0, shard, error);
+            BOOST_FAIL("expected the serving view to expire");
+        } catch (const V2StateCacheError &failure) {
+            BOOST_REQUIRE(dynamic_cast<const lotus::v2::UtxoTreeStaleReadError *>(
+                &failure));
+            lotus::v2::net::StopServingOnTreeStoreFailure(
+                notifications, failure, "getutxoshard");
+        }
+    };
+    for (size_t i = 0; i < 2 + lotus::v2::UtxoTreeStore::MAX_HELD_VIEWS; ++i) {
+        Apply(live, RandomChange(rng, coins, 40, 40), 0);
+        BlockStateFlushResult flushed;
+        live = disk.Flush(live, &flushed);
+        BOOST_REQUIRE_GT(flushed.nodes_deleted, 0U);
+    }
+    lotus::v2::SetSmtNodeCacheBytesForTest(lotus::v2::SMT_NODE_CACHE_BYTES);
+    serve();
+    BOOST_CHECK(!notifications.fatal);
 }
 
 // A stale held reader whose view was dropped must not mask a genuine missing
