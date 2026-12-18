@@ -53,13 +53,9 @@ constexpr bool CanServeUndo(bool active, int tip, int height) {
 
 /**
  * A failure of the tree store met while answering a peer's getutxoroots,
- * getutxoshard or getblockundo (`request`). A state that is not held is no
- * failure: it is answered by not answering, and never comes here. Every
- * failure that comes here stops the node (StopOnTreeStoreFailure), which
- * cannot go on with a store it cannot read, a stale read
- * (UtxoTreeStaleReadError) included: these requests read their tree under
- * the lock that flushes take and never read a held tree, so for them a node
- * gone from the store is damage, not age. The peer did nothing wrong.
+ * getutxoshard or getblockundo (`request`). An expired held view
+ * abandons only this request. Other store errors stop the node.
+ * Neither failure is the peer's fault.
  */
 void StopServingOnTreeStoreFailure(kernel::Notifications &notifications,
                                    const V2StateCacheError &failure,
@@ -730,7 +726,7 @@ private:
             size_t units_used{0};
             size_t estimated_shard_units{1};
             size_t max_in_flight{SWARM_SHARDS_IN_FLIGHT_PER_PEER};
-            bool made_progress{false};
+            std::chrono::microseconds retry_after{0};
         };
         std::map<NodeId, PeerShardPacing> peer_pacing;
         std::map<NodeId, std::chrono::microseconds> request_deadlines;
@@ -739,7 +735,11 @@ private:
         lotus::v2::UtxoRootsMessage verified_roots{};
         size_t total_non_empty_shards{0};
         std::deque<ShardKey> pending_shards;
-        std::map<ShardKey, NodeId> in_flight_shards;
+        struct ShardRequest {
+            NodeId peer;
+            std::chrono::microseconds deadline;
+        };
+        std::map<ShardKey, ShardRequest> in_flight_shards;
         std::map<ShardKey, lotus::v2::UtxoShardMessage> verified_shards;
         uint64_t coins_imported{0};
         uint64_t blocks_peeled{0};
