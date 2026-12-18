@@ -1784,11 +1784,14 @@ class SizePass {
                 i = ins.end;
                 previous = nullptr;
             } else if (op == 0x69) {
-                // ENUMERATE consumes a numeric count. Even an unknown
-                // stack slot cannot supply a wider valid number.
+                // Keep the numeric minimum even for an empty item in
+                // an untaken arm. The approved price includes one KiB
+                // unit for the count, as it did with a fixed 16 bytes.
                 const size_t count_size =
                     starting.known && !starting.main.empty()
-                        ? std::min<size_t>(starting.main.Back(), VM_MAX_NUMERIC_BYTES)
+                        ? std::clamp<size_t>(starting.main.Back(),
+                                             VM_MIN_NUMERIC_BYTES,
+                                             VM_MAX_NUMERIC_BYTES)
                         : VM_MAX_NUMERIC_BYTES;
                 SizeState entry = std::move(starting);
                 if (entry.known && !entry.main.empty())
