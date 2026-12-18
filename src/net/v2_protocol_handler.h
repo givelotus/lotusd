@@ -730,7 +730,7 @@ private:
             size_t units_used{0};
             size_t estimated_shard_units{1};
             size_t max_in_flight{SWARM_SHARDS_IN_FLIGHT_PER_PEER};
-            bool made_progress{false};
+            std::chrono::microseconds retry_after{0};
         };
         std::map<NodeId, PeerShardPacing> peer_pacing;
         std::map<NodeId, std::chrono::microseconds> request_deadlines;
@@ -739,7 +739,11 @@ private:
         lotus::v2::UtxoRootsMessage verified_roots{};
         size_t total_non_empty_shards{0};
         std::deque<ShardKey> pending_shards;
-        std::map<ShardKey, NodeId> in_flight_shards;
+        struct ShardRequest {
+            NodeId peer;
+            std::chrono::microseconds deadline;
+        };
+        std::map<ShardKey, ShardRequest> in_flight_shards;
         std::map<ShardKey, lotus::v2::UtxoShardMessage> verified_shards;
         uint64_t coins_imported{0};
         uint64_t blocks_peeled{0};
