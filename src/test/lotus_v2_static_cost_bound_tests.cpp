@@ -260,6 +260,13 @@ BOOST_AUTO_TEST_CASE(witness_over_the_byte_cap_pays_its_bytes) {
     BOOST_CHECK_EQUAL(price(), 2U); // 65536 bytes fit.
     witness.arguments.push_back({1});
     BOOST_CHECK_EQUAL(price(), 1U); // Only the script byte remains.
+
+    tx.inputs.front().flags = 3;
+    witness.arguments.pop_back();
+    witness.arguments.back().resize(8192 - 16);
+    BOOST_CHECK_EQUAL(price(), 2U); // 65,520 bytes plus the mint amount.
+    witness.arguments.back().push_back(1);
+    BOOST_CHECK_EQUAL(price(), 1U); // 65,521 bytes leave too little room.
 }
 
 // A witness with more arguments than the stack holds never runs, so it is

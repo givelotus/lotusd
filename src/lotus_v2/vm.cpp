@@ -4537,7 +4537,12 @@ bool TransactionStaticInvocationCost(const Transaction &tx,
                     if (witness.arguments.size() + (input.flags == 3) >
                         profile.max_stack_items)
                         throw VmFailure("argument count exceeds stack cap");
-                    CheckArgumentBytes(witness.arguments, profile);
+                    const size_t bytes =
+                        CheckArgumentBytes(witness.arguments, profile);
+                    if (input.flags == 3 &&
+                        (profile.max_element_bytes < 16 ||
+                         profile.max_vm_bytes - bytes < 16))
+                        throw VmFailure("mint initial stack bound");
                     std::vector<Instruction> code;
                     if (!Scan(witness.script, profile, code, false, false)) {
                         Structure(code, profile);
