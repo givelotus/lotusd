@@ -14,7 +14,6 @@
 #include <lotus_v2/incremental_utxo.h>
 #include <lotus_v2/mempool_overlay.h>
 #include <lotus_v2/monetary.h>
-#include <lotus_v2/set_reconciliation.h>
 #include <lotus_v2/signing.h>
 #include <lotus_v2/sparse_state.h>
 #include <lotus_v2/tagged_hash.h>
@@ -1525,109 +1524,6 @@ BOOST_FIXTURE_TEST_CASE(v2_kernel_throughput_benchmark, TestChain100Setup) {
     BOOST_CHECK(!utxo_digest.empty());
 
     // =========================================================================
-    // 3. GF(2^64) BCH Syndrome Computation & Root Solving
-    // =========================================================================
-    constexpr size_t kSyndromeTxCount = 1000000;
-    const auto [k0, k1] = lotus::v2::DeriveEpochSipHashKey(base_tip, 1);
-    lotus::v2::BucketSyndrome syn_sc{};
-    const auto syn_sc_t0 = std::chrono::steady_clock::now();
-    for (uint32_t i = 0; i < kSyndromeTxCount; ++i) {
-        lotus::v2::Hash txid{};
-        std::memcpy(txid.data(), &i, sizeof(i));
-        const uint64_t sid = lotus::v2::ComputeShortTxId(k0, k1, txid);
-        syn_sc.Add(sid);
-    }
-    const auto syn_sc_t1 = std::chrono::steady_clock::now();
-    const double syn_sc_sec =
-        std::chrono::duration<double>(syn_sc_t1 - syn_sc_t0).count();
-    const double syn_sc_tps =
-        static_cast<double>(kSyndromeTxCount) / syn_sc_sec;
-
-    // Multi-core syndrome accumulation
-    const auto syn_mc_t0 = std::chrono::steady_clock::now();
-    {
-        std::vector<std::thread> workers;
-        workers.reserve(hw_threads);
-        for (unsigned int tid = 0; tid < hw_threads; ++tid) {
-            workers.emplace_back([&, tid]() {
-                lotus::v2::BucketSyndrome local_syn{};
-                for (uint32_t i = 0; i < kSyndromeTxCount; ++i) {
-                    lotus::v2::Hash txid{};
-                    txid[8] = static_cast<uint8_t>(tid);
-                    std::memcpy(txid.data(), &i, sizeof(i));
-                    const uint64_t sid =
-                        lotus::v2::ComputeShortTxId(k0, k1, txid);
-                    local_syn.Add(sid);
-                }
-                if (local_syn.s1 == 1ULL) {
-                    std::atomic_signal_fence(std::memory_order_seq_cst);
-                }
-            });
-        }
-        for (auto &w : workers) {
-            w.join();
-        }
-    }
-    const auto syn_mc_t1 = std::chrono::steady_clock::now();
-    const double syn_mc_sec =
-        std::chrono::duration<double>(syn_mc_t1 - syn_mc_t0).count();
-    const double syn_mc_tps =
-        static_cast<double>(kSyndromeTxCount * hw_threads) / syn_mc_sec;
-
-    // Degree-2 BCH root solving in GF(2^64)
-    constexpr size_t kDecodeIters = 100000;
-    std::vector<lotus::v2::BucketSyndrome> deg2_syndromes(kDecodeIters);
-    for (size_t i = 0; i < kDecodeIters; ++i) {
-        const uint64_t r1 = (uint64_t(i + 1) * 0x9e3779b97f4a7c15ULL) | 1ULL;
-        const uint64_t r2 = (uint64_t(i + 1) * 0xbf58476d1ce4e5b9ULL) | 2ULL;
-        deg2_syndromes[i].Add(r1);
-        deg2_syndromes[i].Add(r2);
-    }
-    size_t decoded_roots_total = 0;
-    const auto bch_sc_t0 = std::chrono::steady_clock::now();
-    for (size_t i = 0; i < kDecodeIters; ++i) {
-        auto res = lotus::v2::DecodeBucketSyndrome(deg2_syndromes[i]);
-        decoded_roots_total += res.roots.size();
-    }
-    const auto bch_sc_t1 = std::chrono::steady_clock::now();
-    BOOST_CHECK_EQUAL(decoded_roots_total, kDecodeIters * 2);
-    const double bch_sc_sec =
-        std::chrono::duration<double>(bch_sc_t1 - bch_sc_t0).count();
-    const double bch_sc_buckets_ps =
-        static_cast<double>(kDecodeIters) / bch_sc_sec;
-    const double bch_sc_roots_ps =
-        static_cast<double>(decoded_roots_total) / bch_sc_sec;
-
-    const auto bch_mc_t0 = std::chrono::steady_clock::now();
-    {
-        std::vector<std::thread> workers;
-        workers.reserve(hw_threads);
-        for (unsigned int tid = 0; tid < hw_threads; ++tid) {
-            workers.emplace_back([&]() {
-                size_t local_roots = 0;
-                for (size_t i = 0; i < kDecodeIters; ++i) {
-                    auto res =
-                        lotus::v2::DecodeBucketSyndrome(deg2_syndromes[i]);
-                    local_roots += res.roots.size();
-                }
-                if (local_roots == 0) {
-                    std::atomic_signal_fence(std::memory_order_seq_cst);
-                }
-            });
-        }
-        for (auto &w : workers) {
-            w.join();
-        }
-    }
-    const auto bch_mc_t1 = std::chrono::steady_clock::now();
-    const double bch_mc_sec =
-        std::chrono::duration<double>(bch_mc_t1 - bch_mc_t0).count();
-    const double bch_mc_buckets_ps =
-        static_cast<double>(kDecodeIters * hw_threads) / bch_mc_sec;
-    const double bch_mc_roots_ps =
-        static_cast<double>(decoded_roots_total * hw_threads) / bch_mc_sec;
-
-    // =========================================================================
     // 4. CheckTxInputs + Script/Signature Verification + ConnectBlock Throughput
     // =========================================================================
     constexpr size_t kValTxCount = 2000;
@@ -1773,12 +1669,6 @@ BOOST_FIXTURE_TEST_CASE(v2_kernel_throughput_benchmark, TestChain100Setup) {
               << "TX_OVERLAY_ARENA_INSERT_TPS=" << arena_tps << "\n"
               << "MERKLIX_OVERLAY_MGR_ADD_TX_TPS=" << ovl_tps << "\n"
               << "MERKLIX_FREEZE_EPOCH_US=" << freeze_us << "\n"
-              << "GF64_SYNDROME_ACCUM_SC_TPS=" << syn_sc_tps
-              << " GF64_SYNDROME_ACCUM_MC_TPS=" << syn_mc_tps << "\n"
-              << "GF64_BCH_DEG2_SOLVE_SC_BUCKETS_PS=" << bch_sc_buckets_ps
-              << " GF64_BCH_DEG2_SOLVE_SC_ROOTS_PS=" << bch_sc_roots_ps << "\n"
-              << "GF64_BCH_DEG2_SOLVE_MC_BUCKETS_PS=" << bch_mc_buckets_ps
-              << " GF64_BCH_DEG2_SOLVE_MC_ROOTS_PS=" << bch_mc_roots_ps << "\n"
               << "CHECK_TX_INPUTS_SC_TPS=" << check_inputs_tps << "\n"
               << "VERIFY_SCRIPT_SIG_SC_TPS=" << vs_sc_tps
               << " VERIFY_SCRIPT_SIG_MC_TPS=" << vs_mc_tps << "\n"

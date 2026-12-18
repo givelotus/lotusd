@@ -242,7 +242,6 @@ work, under this naming scheme; they are not listed here.
 | `fullnode_block_relay_block_bytes_total` | counter | `source` (8) | 8 | The declared sizes of those blocks: `block_relay_received_bytes_sum` over this is the share of a block that its relay cost. |
 | `fullnode_block_rebuild_fallback_fetches_total` | counter | `fetched` (`compact_block`, `missing_transactions`, `full_block`, `none`) | 4 | Fallback blocks at their connection, by the most received for them. |
 | `fullnode_block_rebuild_missing_transactions` | histogram | | 1 | Per fallback block: transactions asked for by `getblocktxn`. |
-| `fullnode_merklix_rounds_total` | counter | `round` (`summary`, `bucket`), `result` (`matched`, `differences`) | 4 | Merklix reconciliation rounds received (merklixsync, merklixbuck). |
 | `fullnode_merklix_difference_size` | histogram | `round` (2) | 2 | Short ids found missing per round that decoded some. |
 | `fullnode_merklix_overflows_total` | counter | | 1 | Sub-buckets with more differences than their sketch decodes. |
 | `fullnode_snapshot_publications_total` | counter | `kind` (`chain_tip`, `best_header`, `mempool`) | 3 | Chain/mempool snapshots published for lock-free RPC reads. |

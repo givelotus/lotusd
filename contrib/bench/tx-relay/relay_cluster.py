@@ -15,7 +15,7 @@ transaction, and prints one JSON object:
   logs, microsecond timestamps, one machine so one clock);
 - bytes sent per node per transaction, by kind: announcements (inv,
   invshort), requests (getdata, getshorttx, notfound), bodies (tx, shorttx),
-  reconciliation (merklixsync, getmerklixbuck, merklixbuck), other;
+  and other;
 - duplicate bodies (bodies received for a transaction the node already had);
 - node CPU seconds per transaction (all bitcoind processes).
 
@@ -57,7 +57,7 @@ KINDS = {
     "announce": ("inv", "invshort"),
     "request": ("getdata", "getshorttx", "notfound"),
     "body": ("tx", "shorttx"),
-    "recon": ("merklixsync", "getmerklixbuck", "merklixbuck"),
+    "recon": (),  # Retain the historical result column for comparison.
 }
 
 
