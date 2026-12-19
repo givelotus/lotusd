@@ -64,7 +64,9 @@ public:
 
     /**
      * Decode complete frames from `in`. P2P bytes are appended to `plain`,
-     * frames to send back (pong, close reply) to `reply`.
+     * a close reply to `reply`. A ping replaces the previously owed pong.
+     * A complete frame can remain in `in` when one message's worth of
+     * decoded bytes is ready.
      */
     DecodeResult Decode(Span<const uint8_t> in, std::vector<uint8_t> &plain,
                         std::vector<uint8_t> &reply);
