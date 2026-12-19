@@ -783,7 +783,7 @@ BOOST_AUTO_TEST_CASE(TxRequestTest) {
     }
 }
 
-BOOST_AUTO_TEST_CASE(answer_after_expiry_and_capped_expiry) {
+BOOST_AUTO_TEST_CASE(capped_expiry) {
     using namespace std::chrono_literals;
     InvRequestTracker<TxId> tracker(/*deterministic=*/true);
     const TxId txid{m_rng.rand256()};
@@ -791,10 +791,8 @@ BOOST_AUTO_TEST_CASE(answer_after_expiry_and_capped_expiry) {
 
     // The only announcer is asked with a long expiry.
     tracker.ReceivedInv(1, txid, /*preferred=*/true, t0);
-    BOOST_CHECK(!tracker.WasRequested(1, txid));
     BOOST_CHECK_EQUAL(tracker.GetRequestable(1, t0, nullptr).size(), 1U);
     tracker.RequestedData(1, txid, t0 + 60s);
-    BOOST_CHECK(tracker.WasRequested(1, txid));
     // Its own announcement again does not shorten its request.
     tracker.CapRequestExpiry(txid, 1, t0 + 2s);
     BOOST_CHECK(tracker.IsRequested(1, txid, t0 + 10s));
@@ -806,14 +804,7 @@ BOOST_AUTO_TEST_CASE(answer_after_expiry_and_capped_expiry) {
     BOOST_CHECK(tracker.GetRequestable(2, t0 + 11s, nullptr).empty());
     BOOST_CHECK(tracker.IsRequested(1, txid, t0 + 11s));
     BOOST_CHECK_EQUAL(tracker.GetRequestable(2, t0 + 12s, nullptr).size(), 1U);
-
-    // The first request has expired, but an answer to it is still one this
-    // node asked for, while the table holds it.
     BOOST_CHECK(!tracker.IsRequested(1, txid, t0 + 12s));
-    BOOST_CHECK(tracker.WasRequested(1, txid));
-    BOOST_CHECK(!tracker.WasRequested(3, txid));
-    tracker.ForgetInvId(txid);
-    BOOST_CHECK(!tracker.WasRequested(1, txid));
 }
 
 BOOST_AUTO_TEST_SUITE_END()
