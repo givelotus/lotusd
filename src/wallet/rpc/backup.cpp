@@ -706,6 +706,10 @@ RPCHelpMan importwallet() {
 
             int64_t nTimeBegin = 0;
             bool fGood = true;
+            // Lines that are neither a key nor a script: each may be a key
+            // the dump was meant to restore.
+            size_t unreadable = 0;
+            bool read_failed = false;
             {
                 LOCK(pwallet->cs_wallet);
 
@@ -753,6 +757,7 @@ RPCHelpMan importwallet() {
 
                     std::vector<std::string> vstr = SplitString(line, ' ');
                     if (vstr.size() < 2) {
+                        ++unreadable;
                         continue;
                     }
                     CKey key = DecodeSecret(vstr[0]);
@@ -790,8 +795,11 @@ RPCHelpMan importwallet() {
                         }
                         scripts.push_back(
                             std::pair<CScript, int64_t>(script, birth_time));
+                    } else {
+                        ++unreadable;
                     }
                 }
+                read_failed = file.bad();
                 file.close();
                 EnsureBlockDataFromTime(*pwallet, nTimeBegin);
                 // We now know whether we are importing private keys, so we can
@@ -869,6 +877,21 @@ RPCHelpMan importwallet() {
             if (!fGood) {
                 throw JSONRPCError(RPC_WALLET_ERROR,
                                    "Error adding some keys/scripts to wallet");
+            }
+            if (read_failed) {
+                throw JSONRPCError(RPC_WALLET_ERROR,
+                                   "The wallet dump file could not be read to "
+                                   "its end; what was read was imported");
+            }
+            if (unreadable) {
+                throw JSONRPCError(
+                    RPC_WALLET_ERROR,
+                    strprintf("%u line%s of the wallet dump %s neither a key "
+                              "nor a script and %s not imported; the rest "
+                              "was imported",
+                              unreadable, unreadable == 1 ? "" : "s",
+                              unreadable == 1 ? "is" : "are",
+                              unreadable == 1 ? "was" : "were"));
             }
 
             return NullUniValue;
@@ -1100,6 +1123,15 @@ RPCHelpMan dumpwallet() {
             file << "\n";
             file << "# End of dump\n";
             file.close();
+            // A dump cut short (a full disk) must not pass for a whole one.
+            if (file.fail()) {
+                std::error_code ec;
+                fs::remove(filepath, ec);
+                throw JSONRPCError(RPC_WALLET_ERROR,
+                                   "Wallet dump file could not be written: " +
+                                       filepath.u8string() +
+                                       " (the partial file was removed)");
+            }
 
             UniValue reply(UniValue::VOBJ);
             reply.pushKV("filename", filepath.u8string());
