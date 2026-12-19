@@ -16,6 +16,7 @@
 #include <kernel/chain.h>
 #include <logging.h>
 #include <node/context.h>
+#include <node/metrics.h>
 #include <primitives/block.h>
 #include <shutdown.h>
 #include <txmempool.h>
@@ -55,7 +56,8 @@ public:
                             "Restart to resync Chronik from block files.\n");
                   StartShutdown();
               },
-              BoundedTaskQueue::Overflow::BLOCK) {}
+              BoundedTaskQueue::Overflow::BLOCK, /*thread_name=*/{},
+              &node::ChronikQueueStats()) {}
 
     ~NativeChronikValidationInterface() { StopWorker(); }
 
