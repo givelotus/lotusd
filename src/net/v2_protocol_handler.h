@@ -105,6 +105,12 @@ struct ShortTxResponse {
     }
 };
 
+/**
+ * Make bounded SHORTTX replies with the existing transaction wire encoding.
+ */
+std::vector<ShortTxResponse> SplitShortTxReply(
+    uint8_t scope, const uint256 &context_id, std::vector<CTransactionRef> txs);
+
 /** Decode bounded SHORTTX bodies in wire order, warming transaction caches.
  * Leaves any trailing message bytes unread, like ShortTxResponse deserialization.
  */
@@ -186,7 +192,7 @@ public:
     virtual uint64_t RelayShortIdMask() const = 0;
     /** The mempool transactions with these short ids in this epoch */
     virtual std::vector<CTransactionRef>
-    ResolveRelayShortIds(const uint256 &context_id,
+    ResolveRelayShortIds(NodeId peer_id, const uint256 &context_id,
                          const std::vector<uint64_t> &short_ids) const = 0;
     /** Whether we have a transaction with this short id in this epoch */
     virtual bool HaveRelayShortId(const uint256 &context_id,
@@ -352,7 +358,8 @@ public:
     std::vector<CTransactionRef>
     ResolveShortIds(ReconScope scope, const uint256 &context_id,
                     uint64_t salt_k0, uint64_t salt_k1,
-                    const std::vector<uint64_t> &short_ids) const
+                    const std::vector<uint64_t> &short_ids,
+                    bool include_mempool = true) const
         EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
 
     /**
@@ -371,6 +378,9 @@ public:
     /**
      * Clean up all per-peer state when a peer disconnects.
      */
+    //! Drain a peer's pending SHORTTX replies while its send buffer has room.
+    bool SendPendingShortTx(CNode &pfrom) EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
+
     void RemovePeer(NodeId peer_id) EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
     void RemovePeer(CNode &pnode) EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
 
@@ -431,10 +441,17 @@ private:
 
     bool PeerSupportsUtxoShardsLocked(NodeId peer_id) const
         EXCLUSIVE_LOCKS_REQUIRED(m_mutex);
+    void QueueShortTxReplies(CNode &pfrom,
+                             std::vector<ShortTxResponse> replies)
+        EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
+    std::unordered_map<NodeId, std::deque<ShortTxResponse>>
+        m_shorttx_replies GUARDED_BY(m_mutex);
+
     void GetScopedTransactionsAndRoot(ReconScope scope,
                                       const uint256 &context_id,
                                       std::vector<CTransactionRef> &out_txs,
-                                      uint256 *out_root) const
+                                      uint256 *out_root,
+                                      bool include_mempool = true) const
         EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
     bool SendRawPayloadToPeerLocked(NodeId peer_id, const char *msg_type,
                                     Span<const uint8_t> payload)
