@@ -176,6 +176,44 @@ class WalletSendVersion7Test(BitcoinTestFramework):
         )
         assert_equal(node.getrawmempool(), [])
 
+        self.log.info("A funded wallet reports when a payment needs too many coins")
+        node.createwallet("fragmented")
+        fragmented = node.get_wallet_rpc("fragmented")
+        coinbase_address = fragmented.getnewaddress("small coins", "native")
+        node.rpc.generatetoaddress(360, coinbase_address)
+        coins = sorted((coin["amount"] for coin in fragmented.listunspent()), reverse=True)
+        assert len(coins) > 256
+        gross = sum(coins[:256])
+        request = gross + Decimal("1")
+        assert request < sum(coins)
+
+        # Price an exact no-change spend independently by taking its fee from
+        # the recipient, then verify the net amount also funds without that option.
+        funded = fragmented.walletcreatefundednativepsbt([{dest: gross}], [0])
+        assert_equal(len(node.decodepsbt(funded["psbt"])["inputs"]), 256)
+        maximum = gross - funded["fee"]
+        exact = fragmented.walletcreatefundednativepsbt([{dest: maximum}])
+        assert_equal(exact["changepos"], -1)
+        assert_equal(exact["fee"], funded["fee"])
+        whole, fractional = f"{maximum:.6f}".split(".")
+        formatted = whole + "." + fractional.rstrip("0").ljust(2, "0")
+        message = (
+            "This payment needs more than 256 coins. "
+            f"The most you can send in one payment now is {formatted} XPI. "
+            "Send less or combine coins first."
+        )
+        for call, args in (
+            (fragmented.walletcreatefundednativepsbt, ([{dest: request}],)),
+            (fragmented.sendtoaddress, (dest, request)),
+            (fragmented.sendmany, ("", {dest: request - 1, a: 1})),
+        ):
+            assert_raises_rpc_error(-6, message, call, *args)
+        assert_raises_rpc_error(
+            -6, "insufficient confirmed native spendable funds",
+            fragmented.walletcreatefundednativepsbt, [{dest: sum(coins) + 1}],
+        )
+        assert_equal(node.getrawmempool(), [])
+
         self.log.info("The setting is refused outside regtest")
         self.stop_node(0)
         for version in (2, 7):

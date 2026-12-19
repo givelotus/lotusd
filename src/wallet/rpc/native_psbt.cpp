@@ -19,6 +19,7 @@
 #include <rpc/server.h>
 #include <rpc/util.h>
 #include <support/cleanse.h>
+#include <util/moneystr.h>
 #include <validation.h>
 #include <wallet/rpc/util.h>
 #include <wallet/scriptpubkeyman.h>
@@ -486,6 +487,34 @@ FundNativePayment(const JSONRPCRequest &request, CWallet &wallet,
         break;
     }
     if (!funded) {
+        if (selected.size() == context.profile.transaction.max_inputs &&
+            selected.size() < candidates.size()) {
+            uint64_t covered = std::min(input_total, total);
+            for (size_t i = selected.size(); i < candidates.size() &&
+                                             covered < total; ++i) {
+                covered += std::min(candidates[i].coin.output.value,
+                                    total - covered);
+            }
+            if (covered == total) {
+                // Quote the amount delivered by one output, after the fee and
+                // without change, using the same coins and pricing as funding.
+                tx.outputs.assign(1, recipients.front());
+                tx.outputs.front().value = input_total;
+                const auto fee_for_one =
+                    SignedFee(wallet, tx, selected, context).fee;
+                const auto maximum = input_total >= fee_for_one + dust
+                                         ? input_total - fee_for_one
+                                         : 0;
+                throw JSONRPCError(
+                    RPC_WALLET_INSUFFICIENT_FUNDS,
+                    strprintf("This payment needs more than %u coins. The "
+                              "most you can send in one payment now is %s %s. "
+                              "Send less or combine coins first.",
+                              context.profile.transaction.max_inputs,
+                              FormatMoney(int64_t(maximum) * SATOSHI),
+                              Currency::getTicker()));
+            }
+        }
         throw JSONRPCError(RPC_WALLET_INSUFFICIENT_FUNDS,
                            spend_own_unconfirmed
                                ? "insufficient native spendable funds"
