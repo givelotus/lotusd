@@ -140,8 +140,10 @@ void DecompressP2PIndependent(Span<const uint8_t> frame,
             const size_t out_before{output.pos};
             remaining =
                 Check(ZSTD_decompressStream(ctx.get(), &output, &input));
+            // The decoder may produce buffered output after reading the
+            // last input byte. Only no progress or a full output ends it.
             if (remaining &&
-                (input.pos == input.size || output.pos == output.size ||
+                (output.pos == output.size ||
                  (input.pos == in_before && output.pos == out_before))) {
                 throw std::runtime_error("incomplete independent frame");
             }
