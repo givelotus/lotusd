@@ -26,6 +26,7 @@
 #include <config.h>
 #include <consensus/amount.h>
 #include <consensus/validation.h>
+#include <crypto/common.h>
 #include <hash.h>
 #include <headerssync.h>
 #include <index/blockfilterindex.h>
@@ -72,6 +73,7 @@
 #include <boost/multi_index_container.hpp>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <functional>
@@ -92,6 +94,8 @@
 static constexpr auto UNCONDITIONAL_RELAY_DELAY = 2min;
 /** Most transactions the admission thread takes into one staged batch. */
 static constexpr size_t TX_ADMISSION_MAX_BATCH{256};
+// A relay offer follows verack, so allow time for its reply.
+static constexpr auto TXRELAY_FEATURES_WAIT{2s};
 /** How long the idle admission thread waits before checking for shutdown. */
 static constexpr auto TX_ADMISSION_IDLE_WAIT{100ms};
 static constexpr auto MAX_BLOCK_SYNC_DEFERRAL{1s};
@@ -176,6 +180,13 @@ static constexpr DataRequestParameters SHORTID_REQUEST_PARAMS{
     .getdata_interval = 2s,
     .bypass_request_limits_permissions = NetPermissionFlags::Relay,
 };
+/**
+ * How long a short-id request to a transaction's only announcer stays valid.
+ * The short getdata_interval above only decides when another announcer may be
+ * asked; with none, the request waits as long as a getdata for a transaction.
+ */
+static constexpr auto SHORTID_SOLE_ANNOUNCER_INTERVAL{
+    node::TX_REQUEST_PARAMS.getdata_interval};
 
 static constexpr DataRequestParameters PROOF_REQUEST_PARAMS{
     .max_peer_request_in_flight = 100,
@@ -410,6 +421,7 @@ struct Peer {
      * sendinvshort that we also support: we may use them towards it.
      */
     std::atomic<uint64_t> m_txrelay_features{0};
+    std::atomic<std::chrono::microseconds> m_txrelay_features_wait_until{0us};
     /** Whether the Snowstorm host has been told about this peer */
     std::atomic<bool> m_snowstorm_announced{false};
     /** What this peer last said in ssstate */
@@ -1542,6 +1554,20 @@ private:
     /** Negotiated relay epoch keys only. Full transaction IDs stay in the download manager. */
     Mutex m_shortid_request_mutex;
     InvRequestTracker<uint256> m_shortid_request GUARDED_BY(m_shortid_request_mutex);
+    /**
+     * Requests made, by peer and key. The tracker forgets a request when the
+     * last one for its key expires; a reply after that is still one this
+     * node asked for.
+     */
+    CRollingBloomFilter m_shortid_requested GUARDED_BY(m_shortid_request_mutex){
+        120'000, 0.000'001};
+    static std::array<uint8_t, 8 + uint256::size()>
+    ShortIdRequestedKey(NodeId peer, const uint256 &request_key) {
+        std::array<uint8_t, 8 + uint256::size()> key;
+        WriteLE64(key.data(), uint64_t(peer));
+        std::copy(request_key.begin(), request_key.end(), key.begin() + 8);
+        return key;
+    }
 
     Mutex cs_proofrequest;
     InvRequestTracker<avalanche::ProofId>
@@ -2651,6 +2677,11 @@ void PeerManagerImpl::AddShortIdAnnouncement(
         preferred, bypass_limits);
     m_shortid_request.ReceivedInv(node.GetId(), request_key, preferred,
                                   request_time);
+    // Another announcer now exists: a request made to the only announcer
+    // waits for its answer at most the short interval from here.
+    m_shortid_request.CapRequestExpiry(
+        request_key, node.GetId(),
+        current_time + SHORTID_REQUEST_PARAMS.getdata_interval);
 }
 
 void PeerManagerImpl::AddProofAnnouncement(
@@ -3994,14 +4025,16 @@ std::vector<CTransactionRef> PeerManagerImpl::FilterRequestedShortTxResponse(
         return selected;
     }
     selected.reserve(txs.size());
-    // A wire response is bounded to 4096 bodies by the handler. Lookup is
-    // O(log(requests)) per body; no growing request/window scan or copy.
+    // A wire response is bounded to 4096 bodies by the handler.
+    // A body this peer was asked for is taken whether or not its request
+    // has expired: expiry only lets another announcer be asked. The tracker
+    // drops a key once every request for it has expired, so ask the record
+    // of requests made, not the tracker.
     LOCK(m_shortid_request_mutex);
-    const auto now{GetTime<std::chrono::microseconds>()};
     for (const auto &tx : txs) {
         const auto short_id{m_txrelay_index.ShortId(*epoch, tx->GetId())};
-        if (m_shortid_request.IsRequested(
-                peer_id, txrelay::ShortIdRequestKey(epoch_id, short_id), now)) {
+        if (m_shortid_requested.contains(ShortIdRequestedKey(
+                peer_id, txrelay::ShortIdRequestKey(epoch_id, short_id)))) {
             selected.push_back(tx);
         }
     }
@@ -6937,6 +6970,8 @@ void PeerManagerImpl::ProcessMessage(
         if (OurTxRelayFeatures() != 0 && peer->GetTxRelay() &&
             !pfrom.IsBlockOnlyConn() &&
             (peer->m_their_services & NODE_TXRELAY_SHORTIDS)) {
+            peer->m_txrelay_features_wait_until =
+                RelayTickNow() + TXRELAY_FEATURES_WAIT;
             MakeAndPushMessage(pfrom, NetMsgType::SENDINVSHORT,
                                txrelay::SENDINVSHORT_VERSION,
                                OurTxRelayFeatures());
@@ -7172,6 +7207,7 @@ void PeerManagerImpl::ProcessMessage(
             peer->GetTxRelay() && !pfrom.IsBlockOnlyConn()
                 ? flags & OurTxRelayFeatures()
                 : 0;
+        peer->m_txrelay_features_wait_until = 0us;
         MaybeAnnounceSnowstormPeer(pfrom, *peer);
         LogEvent(BCLog::NET, "peer_sendinvshort_received",
                  "sendinvshort version={version} flags={flags} peer={peer_id}")
@@ -11140,7 +11176,9 @@ bool PeerManagerImpl::SendMessages(const Config &config, CNode *pto) {
                 tx_relay->m_next_tx_tick =
                     NextRelayTick(tick_now, m_opts.txrelay_tick);
             }
-            const bool fSendTrickle = tick_now >= tx_relay->m_next_tx_tick;
+            const auto features_wait{peer->m_txrelay_features_wait_until.load()};
+            const bool fSendTrickle = tick_now >= tx_relay->m_next_tx_tick &&
+                                      tick_now >= features_wait;
             if (fSendTrickle) {
                 tx_relay->m_next_tx_tick =
                     NextRelayTick(tick_now, m_opts.txrelay_tick);
@@ -11577,6 +11615,7 @@ bool PeerManagerImpl::SendMessages(const Config &config, CNode *pto) {
     std::vector<std::pair<txrelay::EpochKey, std::vector<uint64_t>>> short_requests;
     {
         LOCK(m_shortid_request_mutex);
+        std::vector<NodeId> announcers;
         for (const uint256 &key : m_shortid_request.GetRequestable(
                  pto->GetId(), current_time, nullptr)) {
             std::optional<uint64_t> short_id;
@@ -11609,9 +11648,15 @@ bool PeerManagerImpl::SendMessages(const Config &config, CNode *pto) {
                                                std::vector<uint64_t>{});
             }
             group->second.push_back(*short_id);
+            // The short interval when another announcer can be asked.
+            announcers.clear();
+            m_shortid_request.GetCandidatePeers(key, announcers);
+            m_shortid_requested.insert(ShortIdRequestedKey(pto->GetId(), key));
             m_shortid_request.RequestedData(
                 pto->GetId(), key,
-                current_time + SHORTID_REQUEST_PARAMS.getdata_interval);
+                current_time + (announcers.size() > 1
+                                    ? SHORTID_REQUEST_PARAMS.getdata_interval
+                                    : SHORTID_SOLE_ANNOUNCER_INTERVAL));
         }
 
     }

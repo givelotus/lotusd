@@ -1775,7 +1775,7 @@ BOOST_AUTO_TEST_CASE(relay_epoch_responses_use_authoritative_requests) {
     auto requested_tx{MakeNonCoinbaseTx(rng, 0x71)};
     BOOST_REQUIRE(requested_tx);
     const auto sid{short_id(requested_tx)};
-    CTransactionRef colliding_tx, unrequested_tx, expired_tx;
+    CTransactionRef colliding_tx, unrequested_tx, late_tx;
     for (unsigned attempt = 0; attempt < 1024 && !colliding_tx; ++attempt) {
         const auto tx{MakeNonCoinbaseTx(rng, 0x74)};
         BOOST_REQUIRE(tx);
@@ -1787,20 +1787,20 @@ BOOST_AUTO_TEST_CASE(relay_epoch_responses_use_authoritative_requests) {
         if (short_id(tx) != sid) unrequested_tx = tx;
     }
     BOOST_REQUIRE(colliding_tx && unrequested_tx);
-    for (unsigned attempt = 0; attempt < 1024 && !expired_tx; ++attempt) {
+    for (unsigned attempt = 0; attempt < 1024 && !late_tx; ++attempt) {
         const auto tx{MakeNonCoinbaseTx(rng, 0x73)};
         BOOST_REQUIRE(tx);
         if (short_id(tx) != sid && short_id(tx) != short_id(unrequested_tx)) {
-            expired_tx = tx;
+            late_tx = tx;
         }
     }
-    BOOST_REQUIRE(expired_tx);
-    for (const auto &tx : {requested_tx, colliding_tx, unrequested_tx, expired_tx}) {
+    BOOST_REQUIRE(late_tx);
+    for (const auto &tx : {requested_tx, colliding_tx, unrequested_tx, late_tx}) {
         FundTxInputInCoinsTip(chainman, *tx);
     }
     std::vector<uint64_t> ids;
     for (uint64_t i = 1; ids.size() < 4999; ++i) {
-        if (i != sid && i != short_id(unrequested_tx) && i != short_id(expired_tx)) {
+        if (i != sid && i != short_id(unrequested_tx) && i != short_id(late_tx)) {
             ids.push_back(i);
         }
     }
@@ -1870,17 +1870,16 @@ BOOST_AUTO_TEST_CASE(relay_epoch_responses_use_authoritative_requests) {
     }
     BOOST_CHECK(m_node.mempool->exists(requested_tx->GetId()));
     BOOST_CHECK(m_node.mempool->exists(colliding_tx->GetId()));
-    const auto expired_sid{short_id(expired_tx)};
-    announce({expired_sid});
+    const auto late_sid{short_id(late_tx)};
+    announce({late_sid});
     BOOST_REQUIRE_EQUAL(send_requests().size(), 1U);
     SetMockTime(1'700'000'003);
     tick.Set(12'003'000ms);
-    // A response cannot satisfy an expired request before the next send sweep.
-    respond(*peers[0], epoch.epoch_id, expired_tx);
-    BOOST_CHECK(!m_node.mempool->exists(expired_tx->GetId()));
+    // Past the short interval, but the only announcer's request has not
+    // expired, and a request answered late is still answered.
     send_requests();
-    respond(*peers[0], epoch.epoch_id, expired_tx);
-    BOOST_CHECK(!m_node.mempool->exists(expired_tx->GetId()));
+    respond(*peers[0], epoch.epoch_id, late_tx);
+    BOOST_CHECK(m_node.mempool->exists(late_tx->GetId()));
     for (CNode *peer : peers) {
         peerman->FinalizeNode(config, *peer);
     }

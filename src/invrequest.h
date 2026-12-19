@@ -148,7 +148,6 @@ public:
     virtual void ReceivedResponse(NodeId peer, const uint256 &invid) = 0;
     virtual bool IsRequested(NodeId peer, const uint256 &invid,
                              std::chrono::microseconds now) const = 0;
-    virtual bool WasRequested(NodeId peer, const uint256 &invid) const = 0;
     virtual void CapRequestExpiry(const uint256 &invid, NodeId other_peer,
                                   std::chrono::microseconds latest) = 0;
     virtual size_t CountInFlight(NodeId peer) const = 0;
@@ -304,16 +303,6 @@ public:
     bool IsRequested(NodeId peer, const InvId &invid,
                      std::chrono::microseconds now) const {
         return m_impl->IsRequested(peer, invid, now);
-    }
-
-    /**
-     * Whether this peer was asked for this inventory and the table still
-     * holds that request: outstanding, expired or answered (REQUESTED or
-     * COMPLETED). A reply that arrives after its expiry is still one the
-     * node asked for. Read-only O(log(Size())).
-     */
-    bool WasRequested(NodeId peer, const InvId &invid) const {
-        return m_impl->WasRequested(peer, invid);
     }
 
     /**
