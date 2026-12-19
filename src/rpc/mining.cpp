@@ -1279,19 +1279,25 @@ static RPCHelpMan getblocktemplate() {
                     DEFAULT_AVALANCHE_MINING_PRECONSENSUS) &&
                 node.avalanche->isPreconsensusActivated(nullptr);
 
+            const BlockHash best_block{WITH_LOCK(
+                g_best_block_mutex, return g_best_block
+                                               ? g_best_block->GetBlockHash()
+                                               : BlockHash{})};
             auto snap = node::GetGlobalSnapshotPublisher().Load();
             if ((!snap || !snap->chain_valid ||
                  snap->chainman_ptr != &chainman ||
-                 !snap->GetMiningTemplate().template_valid) &&
+                 !snap->GetMiningTemplate().template_valid ||
+                 (!best_block.IsNull() && snap->best_block_hash != best_block)) &&
                 !avalanche_preconsensus_mining) {
                 LOCK(cs_main);
                 node::PublishChainTipSnapshot(chainman, &mempool);
                 snap = node::GetGlobalSnapshotPublisher().Load();
             }
 
-            if (snap && snap->chain_valid && snap->chainman_ptr == &chainman &&
-                snap->GetMiningTemplate().template_valid &&
-                !avalanche_preconsensus_mining) {
+            int stale_templates{0};
+            while (snap && snap->chain_valid && snap->chainman_ptr == &chainman &&
+                   snap->GetMiningTemplate().template_valid &&
+                   !avalanche_preconsensus_mining) {
                 snap->EnsureMiningTemplate();
                 const auto &tmpl = snap->GetMiningTemplate();
                 nTransactionsUpdatedLast.store(snap->transactions_updated,
@@ -1429,6 +1435,7 @@ static RPCHelpMan getblocktemplate() {
                 // parent UTXO/script context once. Overlay membership and a
                 // Merkle match are not validation provenance. Warm reads take
                 // only this cache-local mutex, never cs_main or mempool.cs.
+                bool parent_changed{false};
                 {
                     std::lock_guard<std::mutex> lock(snap->mining->validation_mutex);
                     if (!snap->mining->validated) {
@@ -1441,18 +1448,29 @@ static RPCHelpMan getblocktemplate() {
                         auto &chainstate = chainman.ActiveChainstate();
                         auto *tip = chainstate.m_chain.Tip();
                         if (!tip || tip->GetBlockHash() != tmpl.prev_block_hash) {
-                            throw JSONRPCError(RPC_VERIFY_ERROR,
-                                               "Template parent changed during assembly; retry");
+                            parent_changed = true;
+                        } else {
+                            BlockValidationState state;
+                            if (!TestBlockValidity(
+                                    state, chainparams, chainstate, candidate,
+                                    tip, GetAdjustedTime,
+                                    BlockValidationOptions(config).withCheckPoW(false)
+                                                                  .withCheckMerkleRoot(true))) {
+                                throw std::runtime_error("getblocktemplate: " + state.ToString());
+                            }
+                            snap->mining->validated = true;
                         }
-                        BlockValidationState state;
-                        if (!TestBlockValidity(state, chainparams, chainstate, candidate,
-                                tip, GetAdjustedTime,
-                                BlockValidationOptions(config).withCheckPoW(false)
-                                                              .withCheckMerkleRoot(true))) {
-                            throw std::runtime_error("getblocktemplate: " + state.ToString());
-                        }
-                        snap->mining->validated = true;
                     }
+                }
+                if (parent_changed) {
+                    if (++stale_templates > 3) {
+                        throw JSONRPCError(RPC_VERIFY_ERROR,
+                                           "Template parent changed during assembly; retry");
+                    }
+                    LOCK(cs_main);
+                    node::PublishChainTipSnapshot(chainman, &mempool);
+                    snap = node::GetGlobalSnapshotPublisher().Load();
+                    continue;
                 }
 
                 DataStream ss_hdr{};
