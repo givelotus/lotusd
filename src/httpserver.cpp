@@ -1860,6 +1860,15 @@ static asio::awaitable<void> ServeHTTP(Stream &stream,
         auto [hdr_ec, hdr_n] = co_await http::async_read_header(
             stream, buffer, parser, asio::as_tuple(asio::use_awaitable));
         if (hdr_ec) {
+            if (hdr_ec == http::error::body_limit) {
+                // A declared length can exceed the body limit before any
+                // bytes arrive. Use the same response as for a chunked body.
+                BeastResponse res{MakeSimpleResponse(
+                    413 /* Payload Too Large */, parser.get().version())};
+                res.keep_alive(false);
+                co_await WriteResponse(stream, res);
+                co_return;
+            }
             if (hdr_ec == http::error::end_of_stream ||
                 hdr_ec == asio::error::eof || hdr_ec == beast::error::timeout ||
                 hdr_ec == asio::error::operation_aborted ||
