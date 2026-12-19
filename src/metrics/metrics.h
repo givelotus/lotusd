@@ -111,18 +111,24 @@ private:
     std::atomic<uint64_t> *m_cells;
 };
 
-/** A counter kept elsewhere, read through a function when scraped */
+/**
+ * A counter kept elsewhere, read through a function when scraped. The value is
+ * shown divided by divisor (e.g. 1e9 for a count of nanoseconds shown in
+ * seconds); with the default 1 it is shown as an integer.
+ */
 class FunctionCounter final : public Metric {
 public:
     FunctionCounter(std::string name, std::string help,
-                    std::function<uint64_t()> value)
+                    std::function<uint64_t()> value, double divisor = 1)
         : Metric{std::move(name), std::move(help), {}},
-          m_value{std::move(value)} {}
+          m_value{std::move(value)}, m_divisor{divisor} {}
     MetricType Type() const override { return MetricType::COUNTER; }
     uint64_t Value() const { return m_value(); }
+    double Divisor() const { return m_divisor; }
 
 private:
     const std::function<uint64_t()> m_value;
+    const double m_divisor;
 };
 
 /** Values set where they change; read at scrape time */
