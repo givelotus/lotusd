@@ -830,14 +830,6 @@ public:
                it->GetState() == State::REQUESTED && it->m_time > now;
     }
 
-    bool WasRequested(NodeId peer, const uint256 &invid) const override {
-        const auto it = m_index.get<ByPeer>().find(
-            ByPeerView{peer, false, invid});
-        return it != m_index.get<ByPeer>().end() &&
-               (it->GetState() == State::REQUESTED ||
-                it->GetState() == State::COMPLETED);
-    }
-
     void CapRequestExpiry(const uint256 &invid, NodeId other_peer,
                           std::chrono::microseconds latest) override {
         // At most one REQUESTED announcement exists per invid.
