@@ -8885,6 +8885,11 @@ void PeerManagerImpl::ProcessMessage(
                     logVoteUpdate(u, "tx", txid);
                 }
 
+                // Conflicting txs moved into the mempool below. Their orphan
+                // children are reconsidered once the locks are released, as
+                // for any transaction entering the mempool.
+                std::vector<CTransactionRef> entered_mempool;
+
                 switch (status) {
                     case avalanche::VoteStatus::Invalid: // Fallthrough
                     case avalanche::VoteStatus::Rejected: {
@@ -8928,7 +8933,10 @@ void PeerManagerImpl::ProcessMessage(
                                 // they can be re-downloaded if needed.
                                 auto result = m_chainman.ProcessTransaction(
                                     conflictingTxs[0]);
-                                if (!result.m_state.IsValid()) {
+                                if (result.m_state.IsValid()) {
+                                    entered_mempool.push_back(
+                                        conflictingTxs[0]);
+                                } else {
                                     LogDebug(
                                         BCLog::AVALANCHE,
                                         "Attempting to pull a now invalid "
@@ -9006,6 +9014,7 @@ void PeerManagerImpl::ProcessMessage(
                                              result.m_state.ToString());
                                     break;
                                 }
+                                entered_mempool.push_back(tx);
 
                                 m_mempool.withConflicting(
                                     [&txid, &mempool_conflicting_txs](
@@ -9127,6 +9136,13 @@ void PeerManagerImpl::ProcessMessage(
                         AddToCompactExtraTransactions(tx);
 
                         break;
+                    }
+                }
+
+                if (!entered_mempool.empty()) {
+                    LOCK(m_tx_download_mutex);
+                    for (const CTransactionRef &entered : entered_mempool) {
+                        m_txdownloadman.MempoolAcceptedTx(entered);
                     }
                 }
             }
