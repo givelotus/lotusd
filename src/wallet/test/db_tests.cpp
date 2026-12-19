@@ -6,7 +6,9 @@
 
 #include <util/fs.h>
 
+#include <test/util/file_size_limit.h>
 #include <test/util/setup_common.h>
+#include <wallet/sqlite.h>
 
 #include <boost/test/unit_test.hpp>
 
@@ -75,5 +77,42 @@ BOOST_AUTO_TEST_CASE(getwalletenv_g_dbenvs_free_instance) {
     BOOST_CHECK(env_1_a != env_1_b);
     BOOST_CHECK(env_2_a == env_2_b);
 }
+
+#ifndef WIN32
+// A backup that fails leaves no file at its destination that could be taken
+// for a backup, and leaves alone a file that was there before.
+BOOST_AUTO_TEST_CASE(sqlite_failed_backup_leaves_no_file) {
+    const auto path = gArgs.GetDataDirNet() / "sqlite-large";
+    DatabaseOptions options;
+    options.require_create = true;
+    DatabaseStatus status;
+    bilingual_str error;
+    auto db = MakeSQLiteDatabase(path, options, status, error);
+    BOOST_REQUIRE_MESSAGE(db, error.original);
+    {
+        auto batch = db->MakeBatch();
+        for (int i = 0; i < 200; ++i) {
+            BOOST_REQUIRE(batch->Write(std::string("record") + std::to_string(i),
+                                       std::string(1000, 'x')));
+        }
+    }
+    const auto target = gArgs.GetDataDirNet() / "sqlite-short-backup";
+    {
+        // Room for a few pages, not for the database.
+        FileSizeLimit limit(16 * 1024);
+        BOOST_REQUIRE(limit.Active());
+        BOOST_CHECK(!db->Backup(fs::PathToString(target)));
+    }
+    BOOST_CHECK(!fs::exists(target));
+    BOOST_CHECK(!fs::exists(fs::PathFromString(fs::PathToString(target) +
+                                               "-journal")));
+
+    // A file that was there is not removed by a backup that fails.
+    const auto existing = gArgs.GetDataDirNet() / "sqlite-existing";
+    { std::ofstream(existing) << "not a database"; }
+    BOOST_CHECK(!db->Backup(fs::PathToString(existing)));
+    BOOST_CHECK(fs::exists(existing));
+}
+#endif
 
 BOOST_AUTO_TEST_SUITE_END()

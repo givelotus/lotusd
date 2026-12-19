@@ -297,11 +297,25 @@ bool SQLiteDatabase::Rewrite(const char *skip) {
 }
 
 bool SQLiteDatabase::Backup(const std::string &dest) const {
-    sqlite3 *db_copy;
+    const auto target{fs::PathFromString(dest)};
+    std::error_code ec;
+    if (fs::equivalent(fs::PathFromString(m_file_path), target, ec)) {
+        return false;
+    }
+    const bool existed{std::filesystem::exists(target, ec) || ec};
+    const auto discard_failed_copy = [&]() {
+        if (!existed) {
+            std::error_code ignored;
+            fs::remove(target, ignored);
+            fs::remove(fs::PathFromString(dest + "-journal"), ignored);
+        }
+        return false;
+    };
+    sqlite3 *db_copy{nullptr};
     int res = sqlite3_open(dest.c_str(), &db_copy);
     if (res != SQLITE_OK) {
         sqlite3_close(db_copy);
-        return false;
+        return discard_failed_copy();
     }
     sqlite3_backup *backup = sqlite3_backup_init(db_copy, "main", m_db, "main");
     if (!backup) {
@@ -310,7 +324,7 @@ bool SQLiteDatabase::Backup(const std::string &dest) const {
             .Field(BCLog::LogField::Name, __func__)
             .Field(BCLog::LogField::Error, sqlite3_errmsg(m_db));
         sqlite3_close(db_copy);
-        return false;
+        return discard_failed_copy();
     }
     // Specifying -1 will copy all of the pages
     res = sqlite3_backup_step(backup, -1);
@@ -321,11 +335,11 @@ bool SQLiteDatabase::Backup(const std::string &dest) const {
             .Field(BCLog::LogField::Error, sqlite3_errstr(res));
         sqlite3_backup_finish(backup);
         sqlite3_close(db_copy);
-        return false;
+        return discard_failed_copy();
     }
     res = sqlite3_backup_finish(backup);
     sqlite3_close(db_copy);
-    return res == SQLITE_OK;
+    return res == SQLITE_OK || discard_failed_copy();
 }
 
 void SQLiteDatabase::Close() {
