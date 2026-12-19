@@ -3083,16 +3083,40 @@ BOOST_AUTO_TEST_CASE(stake_contenders) {
     }
     BOOST_CHECK_EQUAL(winners.size(), numAccepted);
 
+    // Whether a proof's contender ranks first at a block among it and the
+    // flaky proofs' contenders. Rank is a draw weighted by score, so even a
+    // proof with ~164 times the score of each other proof ranks first only
+    // ~95% of the time: the checks below make sure it does.
+    const auto ranksFirst = [&](const BlockHash &blockhash,
+                                const ProofRef &candidate) {
+        const StakeContenderId candidateId(blockhash, candidate->getId());
+        const double candidateRank =
+            candidateId.ComputeProofRewardRank(candidate->getScore());
+        for (const auto &other : proofs) {
+            const StakeContenderId otherId(blockhash, other->getId());
+            if (RewardRankComparator()(
+                    otherId, otherId.ComputeProofRewardRank(other->getScore()),
+                    other->getId(), candidateId, candidateRank,
+                    candidate->getId())) {
+                return false;
+            }
+        }
+        return true;
+    };
+
     // Check that a highest ranking contender that was not selected as local
     // winner is still accepted.
     block = CreateAndProcessBlock({}, CScript());
     chaintip =
         WITH_LOCK(cs_main, return Assert(m_node.chainman)
                                ->m_blockman.LookupBlockIndex(block.GetHash()));
-    auto bestproof = buildRandomProof(
-        active_chainstate,
-        // Subtract some score so totalPeersScore doesn't overflow
-        std::numeric_limits<uint32_t>::max() - MIN_VALID_PROOF_SCORE * 8);
+    ProofRef bestproof;
+    do {
+        bestproof = buildRandomProof(
+            active_chainstate,
+            // Subtract some score so totalPeersScore doesn't overflow
+            std::numeric_limits<uint32_t>::max() - MIN_VALID_PROOF_SCORE * 8);
+    } while (!ranksFirst(chaintip->GetBlockHash(), bestproof));
     m_node.avalanche->withPeerManager(
         [&](avalanche::PeerManager &pm) { pm.addStakeContender(bestproof); });
     AvalancheTest::updatedBlockTip(*m_node.avalanche);
@@ -3123,13 +3147,20 @@ BOOST_AUTO_TEST_CASE(stake_contenders) {
         pm.saveRemoteProof(bestproof->getId(), 1, false);
     });
 
-    block = CreateAndProcessBlock({}, CScript());
-    chaintip =
-        WITH_LOCK(cs_main, return Assert(m_node.chainman)
-                               ->m_blockman.LookupBlockIndex(block.GetHash()));
-    AvalancheTest::updatedBlockTip(*m_node.avalanche);
-    AvalancheTest::setFinalizationTip(*m_node.avalanche, chaintip);
-    m_node.avalanche->cleanupStakingRewards(chaintip->nHeight);
+    // Mine until bestproof's contender ranks first at the new tip
+    for (int attempt = 0; attempt < 10; attempt++) {
+        block = CreateAndProcessBlock({}, CScript());
+        chaintip = WITH_LOCK(
+            cs_main, return Assert(m_node.chainman)
+                         ->m_blockman.LookupBlockIndex(block.GetHash()));
+        AvalancheTest::updatedBlockTip(*m_node.avalanche);
+        AvalancheTest::setFinalizationTip(*m_node.avalanche, chaintip);
+        m_node.avalanche->cleanupStakingRewards(chaintip->nHeight);
+        if (ranksFirst(chaintip->GetBlockHash(), bestproof)) {
+            break;
+        }
+    }
+    BOOST_REQUIRE(ranksFirst(chaintip->GetBlockHash(), bestproof));
 
     // Make bestproof dangling since it has no nodes attached
     now += 15min + 1s;
