@@ -296,13 +296,11 @@ bool WebSocketSock::FillLocked() const {
     // Read what the OS socket (or TLS layer) has, then decode.
     uint8_t buf[64 * 1024];
     m_read_waits_send = false;
-    while (!m_eof) {
+    const uint64_t wire_limit{m_codec.MaxWireMessageSize() + 16};
+    while (!m_eof && m_rx_wire.size() <= wire_limit) {
         const ssize_t n{m_layer->Read(m_socket, buf, sizeof(buf))};
         if (n > 0) {
             m_rx_wire.insert(m_rx_wire.end(), buf, buf + n);
-            if (m_rx_wire.size() > m_codec.MaxWireMessageSize() + 16) {
-                break; // Decode before reading more.
-            }
             continue;
         }
         if (n == 0) {
