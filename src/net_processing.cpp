@@ -543,9 +543,18 @@ struct Peer {
         /**
          * A rolling bloom filter of all announced Proofs CInvs to this peer.
          */
-        CRollingBloomFilter m_recently_announced_proofs GUARDED_BY(
-            NetEventsInterface::g_msgproc_mutex){INVENTORY_MAX_RECENT_RELAY,
-                                                 0.000001};
+        std::unique_ptr<CRollingBloomFilter> m_recently_announced_proofs
+            GUARDED_BY(NetEventsInterface::g_msgproc_mutex);
+
+        void AddRecentlyAnnouncedProof(const avalanche::ProofId &proofid)
+            EXCLUSIVE_LOCKS_REQUIRED(NetEventsInterface::g_msgproc_mutex) {
+            if (!m_recently_announced_proofs) {
+                m_recently_announced_proofs =
+                    std::make_unique<CRollingBloomFilter>(
+                        INVENTORY_MAX_RECENT_RELAY, 0.000001);
+            }
+            m_recently_announced_proofs->insert(proofid);
+        }
         std::chrono::microseconds m_next_inv_send_time{0};
 
         /**
@@ -4174,6 +4183,11 @@ void PeerManagerImpl::DrainRelayQueue() {
     if (batch.empty()) {
         return;
     }
+    std::unordered_set<TxId, SaltedTxIdHasher> seen;
+    seen.reserve(batch.size());
+    std::erase_if(batch, [&](const RelayQueueEntry &entry) {
+        return !seen.insert(entry.txid).second;
+    });
     if (m_opts.txrelay_shortids && !m_txrelay_index.Current()) {
         UpdateRelayEpoch();
     }
@@ -4872,7 +4886,8 @@ PeerManagerImpl::FindProofForGetData(const Peer &peer,
     }
 
     // Otherwise, the proofs must have been announced recently.
-    if (peer.m_proof_relay->m_recently_announced_proofs.contains(proofid)) {
+    if (peer.m_proof_relay->m_recently_announced_proofs &&
+        peer.m_proof_relay->m_recently_announced_proofs->contains(proofid)) {
         return proof;
     }
 
@@ -6994,7 +7009,7 @@ void PeerManagerImpl::ProcessMessage(
                     // Add our proof id to the list or the recently announced
                     // proof INVs to this peer. This is used for filtering which
                     // INV can be requested for download.
-                    peer->m_proof_relay->m_recently_announced_proofs.insert(
+                    peer->m_proof_relay->AddRecentlyAnnouncedProof(
                         localProof->getId());
                 }
             }
@@ -11170,7 +11185,7 @@ bool PeerManagerImpl::SendMessages(const Config &config, CNode *pto) {
                     peer->m_proof_relay->m_proof_inventory_known_filter.insert(
                         proofid);
                     addInvAndMaybeFlush(MSG_AVA_PROOF, proofid);
-                    peer->m_proof_relay->m_recently_announced_proofs.insert(
+                    peer->m_proof_relay->AddRecentlyAnnouncedProof(
                         proofid);
                 }
             }
@@ -11186,6 +11201,13 @@ bool PeerManagerImpl::SendMessages(const Config &config, CNode *pto) {
                 // First send after the handshake: from now on transactions
                 // may be queued for this peer (see RelayTransaction).
                 tx_relay->m_relay_ready = true;
+                // Offer transactions that were accepted without a peer
+                // as soon as this one becomes ready for relay.
+                if (m_mempool.GetUnbroadcastTxCount() > 0) {
+                    for (const TxId &txid : m_mempool.GetUnbroadcastTxs()) {
+                        RelayTransaction(txid);
+                    }
+                }
                 if (node::GetSnowstorm()) ++m_relay_peers_ready;
                 tx_relay->m_next_tx_tick =
                     NextRelayTick(tick_now, m_opts.txrelay_tick);
