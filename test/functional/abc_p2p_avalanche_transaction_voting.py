@@ -49,6 +49,8 @@ class AvalancheTransactionVotingTest(BitcoinTestFramework):
     noban_tx_relay = True
     extra_args = [
         [
+            "-snowstorm=0",
+            "-avalanchepreconsensus=1",
             "-avacooldown=0",
             "-avaproofstakeutxoconfirmations=1",
             # Low enough for coinbase transactions to be staked in valid proofs
@@ -56,6 +58,10 @@ class AvalancheTransactionVotingTest(BitcoinTestFramework):
             "-avaminquorumstake=0",
             "-avaminavaproofsnodecount=0",
             "-avastalevotethreshold=256",
+            # The re-download test checks every quorum peer for an INV.
+            # Include its separate peer and the peer offering the transaction.
+            f"-txrelayfanoutmin={QUORUM_NODE_COUNT + 2}",
+            f"-txrelayfanoutmax={QUORUM_NODE_COUNT + 2}",
         ]
     ]
 
