@@ -250,7 +250,10 @@ class H2WebSocket:
         b = self.buf
         if len(b) < 2:
             return None
-        fin, opcode = b[0] & 0x80, b[0] & 0x0F
+        from websocket import ABNF
+
+        fin, rsv1, rsv2, rsv3 = ((b[0] >> bit) & 1 for bit in (7, 6, 5, 4))
+        opcode = b[0] & 0x0F
         assert not b[1] & 0x80, "the server must not mask"
         n, pos = b[1] & 0x7F, 2
         if n == 126:
@@ -264,34 +267,51 @@ class H2WebSocket:
         if len(b) < pos + n:
             return None
         self.buf = b[pos + n :]
-        return fin, opcode, b[pos : pos + n]
+        return ABNF(fin, rsv1, rsv2, rsv3, opcode, 0, b[pos : pos + n])
 
-    def recv(self):
-        """The next binary message; b"" once the server closed."""
+    def send_frame(self, frame):
+        self.client.send_body(self.sid, frame.format(), end_stream=False)
+
+    def recv_data_frame(self, control_frame=False):
+        from websocket import ABNF
+
         while True:
             frame = self._frame()
             if frame is None:
-                r = self.client.responses.get(self.sid)
-                if r is not None and r.body:
-                    self.buf += r.body
-                    r.body = b""
+                response = self.client.responses.get(self.sid)
+                if response is not None and response.body:
+                    self.buf += response.body
+                    response.body = b""
                     continue
-                if self.closed or (r is not None and (r.ended or r.reset)):
-                    return b""
+                if self.closed or (response and (response.ended or response.reset)):
+                    return ABNF.OPCODE_CLOSE, ABNF(opcode=ABNF.OPCODE_CLOSE)
                 if not self.client.pump():
-                    return b""
+                    return ABNF.OPCODE_CLOSE, ABNF(opcode=ABNF.OPCODE_CLOSE)
                 continue
-            fin, opcode, payload = frame
-            if opcode == 0x9:  # ping
-                self._send_frame(0xA, payload)
-            elif opcode == 0x8:  # close
+            opcode = frame.opcode
+            if opcode == ABNF.OPCODE_PING:
+                self._send_frame(ABNF.OPCODE_PONG, frame.data)
+                if control_frame:
+                    return opcode, frame
+            elif opcode == ABNF.OPCODE_PONG:
+                if control_frame:
+                    return opcode, frame
+            elif opcode == ABNF.OPCODE_CLOSE:
                 self.closed = True
-                return b""
-            elif opcode in (0x0, 0x1, 0x2):
-                self.message += payload
-                if fin:
-                    msg, self.message = self.message, b""
-                    return msg
+                return opcode, frame
+            elif opcode in (ABNF.OPCODE_CONT, ABNF.OPCODE_TEXT, ABNF.OPCODE_BINARY):
+                if opcode != ABNF.OPCODE_CONT:
+                    self.message_opcode = opcode
+                self.message += frame.data
+                if frame.fin:
+                    frame.data, self.message = self.message, b""
+                    return self.message_opcode, frame
+
+    def recv(self):
+        from websocket import ABNF
+
+        opcode, frame = self.recv_data_frame()
+        return b"" if opcode == ABNF.OPCODE_CLOSE else frame.data
 
     def close(self):
         if not self.closed:

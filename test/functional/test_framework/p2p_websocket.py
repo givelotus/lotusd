@@ -155,7 +155,8 @@ class P2PWebSocketClient:
             )
         self.subprotocol = self.ws.getsubprotocol()
         self.frames = self.subprotocol in ZSTD_SUBPROTOCOLS
-        self.ws.frame_buffer = _frames_frame_buffer(self.ws, self.frames)
+        if hasattr(self.ws, "frame_buffer"):
+            self.ws.frame_buffer = _frames_frame_buffer(self.ws, self.frames)
         self.magic = NET_MAGIC_BYTES[net]
         self.recvbuf = b""
         self.wire_bytes_sent = 0
