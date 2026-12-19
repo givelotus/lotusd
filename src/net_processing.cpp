@@ -891,7 +891,7 @@ public:
         return bits >= 64 ? ~uint64_t{0} : (uint64_t{1} << bits) - 1;
     }
     std::vector<CTransactionRef>
-    ResolveRelayShortIds(const uint256 &context_id,
+    ResolveRelayShortIds(NodeId peer_id, const uint256 &context_id,
                          const std::vector<uint64_t> &short_ids) const override;
     void AddRelayShortIdAnnouncements(
         const CNode &node, const uint256 &epoch_id,
@@ -3984,8 +3984,30 @@ uint64_t PeerManagerImpl::ShortIdFor(const Peer &peer, const TxId &txid,
     return m_txrelay_index.ShortId(epoch, txid);
 }
 
+
+// The mempool part of getdata eligibility, shared by full and short IDs.
+static bool CanFetchMempoolTx(const Peer::TxRelay &relay, const TxId &txid,
+                              const TxMempoolInfo &txinfo,
+                              std::chrono::seconds mempool_req,
+                              std::chrono::seconds now)
+    EXCLUSIVE_LOCKS_REQUIRED(NetEventsInterface::g_msgproc_mutex) {
+    return txinfo.tx &&
+           ((mempool_req.count() && txinfo.m_time <= mempool_req) ||
+            txinfo.m_time <= now - UNCONDITIONAL_RELAY_DELAY ||
+            relay.m_recently_announced_invs.contains(txid));
+}
+
 std::vector<CTransactionRef> PeerManagerImpl::ResolveRelayShortIds(
-    const uint256 &context_id, const std::vector<uint64_t> &short_ids) const {
+    NodeId peer_id, const uint256 &context_id,
+    const std::vector<uint64_t> &short_ids) const {
+    AssertLockHeld(g_msgproc_mutex);
+    const PeerRef peer{GetPeerRef(peer_id)};
+    const auto *relay{peer ? peer->GetTxRelay() : nullptr};
+    if (!relay) {
+        return {};
+    }
+    const auto mempool_req{relay->m_last_mempool_req.load()};
+    const auto now{GetTime<std::chrono::seconds>()};
     std::vector<TxId> txids;
     txids.reserve(short_ids.size());
     for (const uint64_t short_id : short_ids) {
@@ -3993,12 +4015,10 @@ std::vector<CTransactionRef> PeerManagerImpl::ResolveRelayShortIds(
     }
     std::vector<CTransactionRef> txs;
     txs.reserve(txids.size());
-    {
-        RCULock lock;
-        for (const TxId &txid : txids) {
-            m_mempool.withEntry(txid, [&](const CTxMemPoolEntry &entry) {
-                txs.push_back(entry.GetSharedTx());
-            });
+    for (const TxId &txid : txids) {
+        auto txinfo{m_mempool.info(txid)};
+        if (CanFetchMempoolTx(*relay, txid, txinfo, mempool_req, now)) {
+            txs.push_back(std::move(txinfo.tx));
         }
     }
     // A peer fetched them: they have been broadcast (as for getdata).
@@ -4781,25 +4801,13 @@ PeerManagerImpl::FindTxForGetData(const Peer &peer, const TxId &txid,
                                   const std::chrono::seconds mempool_req,
                                   const std::chrono::seconds now) {
     auto txinfo = m_mempool.info(txid);
-    if (txinfo.tx) {
-        // If a TX could have been INVed in reply to a MEMPOOL request,
-        // or is older than UNCONDITIONAL_RELAY_DELAY, permit the request
-        // unconditionally.
-        if ((mempool_req.count() && txinfo.m_time <= mempool_req) ||
-            txinfo.m_time <= now - UNCONDITIONAL_RELAY_DELAY) {
-            return std::move(txinfo.tx);
-        }
+    if (CanFetchMempoolTx(*Assume(peer.GetTxRelay()), txid, txinfo,
+                         mempool_req, now)) {
+        return std::move(txinfo.tx);
     }
 
     {
         LOCK(cs_main);
-
-        // Otherwise, the transaction might have been announced recently.
-        bool recent =
-            Assume(peer.GetTxRelay())->m_recently_announced_invs.contains(txid);
-        if (recent && txinfo.tx) {
-            return std::move(txinfo.tx);
-        }
 
         // Or it might be from the most recent block
         {
@@ -9924,6 +9932,8 @@ bool PeerManagerImpl::ProcessMessages(const Config &config, CNode *pfrom,
         }
     }
 
+    const bool shorttx_owed{m_v2_protocol_handler.SendPendingShortTx(*pfrom)};
+
     // Verdicts from the admission thread come first: serially they would
     // have been handled before anything that follows.
     const bool parallel_admission = m_tx_admission_running.load();
@@ -9947,6 +9957,10 @@ bool PeerManagerImpl::ProcessMessages(const Config &config, CNode *pfrom,
         if (!peer->m_getdata_requests.empty()) {
             return true;
         }
+    }
+
+    if (shorttx_owed) {
+        return admission_progress;
     }
 
     // Don't bother if send buffer is too full to respond anyway
