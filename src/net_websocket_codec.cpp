@@ -202,7 +202,9 @@ WebSocketCodec::DecodeResult
 WebSocketCodec::Decode(Span<const uint8_t> in, std::vector<uint8_t> &plain,
                        std::vector<uint8_t> &reply) {
     DecodeResult result;
-    while (!m_peer_closed) {
+    const size_t plain_start{plain.size()};
+    const auto plain_limit{GetP2PWebSocketMessageSizeLimit()};
+    while (!m_peer_closed && plain.size() - plain_start < plain_limit) {
         const Span<const uint8_t> rest{in.subspan(result.consumed)};
         const auto h{ParseHeader(rest)};
         if (!h) {
