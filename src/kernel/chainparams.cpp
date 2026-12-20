@@ -43,15 +43,12 @@ static std::vector<uint8_t> MessageBytes(const char *message) {
  * nonce is the best one found by the launch deadline, the one that gives the
  * lowest id, and the id need not meet the block's own target: nothing checks
  * a genesis block's proof of work. Its target still sets block 1's difficulty
- * and the work anchor.
- *
- * UNSET: mainnet's nonce and id, chosen last, once everything else the block
- * commits to is final. lotus_v2_genesis_tests/mainnet_genesis_work prints
- * what a grinder needs and the id a nonce gives. Mainnet does not start until
- * the block built with the nonce has the id.
+ * and the work anchor. lotus_v2_genesis_tests/mainnet_genesis_work prints
+ * what a grinder needs and the id a nonce gives.
  */
-static constexpr uint64_t MAINNET_GENESIS_NONCE = 0;
-static constexpr const char *MAINNET_GENESIS_ID = "";
+static constexpr uint64_t MAINNET_GENESIS_NONCE = 17503505717181416971ULL;
+static constexpr const char *MAINNET_GENESIS_ID =
+    "00000000000079514549e150a0954d6345c16f71b8ce6989332eec5e3601d324";
 static constexpr uint64_t TESTNET_GENESIS_NONCE = 901469460;
 static constexpr uint64_t REGTEST_GENESIS_NONCE = 1;
 
@@ -311,11 +308,8 @@ public:
                 MAINNET_GENESIS_NONCE, /*nBits=*/0x1a280830,
                 {MakeTransactionRef(std::move(returnToSender))});
             consensus.hashGenesisBlock = genesis.GetHash();
-            if (consensus.hashGenesisBlock !=
-                BlockHash(uint256S(MAINNET_GENESIS_ID))) {
-                m_unset_launch_constants.push_back(
-                    "the genesis block's nonce and id");
-            }
+            assert(consensus.hashGenesisBlock ==
+                   BlockHash(uint256S(MAINNET_GENESIS_ID)));
         }
         CheckGenesisTargetIsTheWorkAnchor(genesis, m_monetary_network);
 
