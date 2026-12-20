@@ -4308,7 +4308,10 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
         prevheights.resize(tx.vin.size());
         bool inputs_ok = true;
         for (size_t j = 0; j < tx.vin.size(); j++) {
-            if (!view.SpendCoin(tx.vin[j].prevout, &txundo.vprevout[j])) {
+            // A cached spent entry can be present without holding a coin.
+            // Record only unspent inputs for direct-tip rollback.
+            if (!view.SpendCoin(tx.vin[j].prevout, &txundo.vprevout[j]) ||
+                txundo.vprevout[j].IsSpent()) {
                 spent_partial_in_count = j;
                 state.Invalid(BlockValidationResult::BLOCK_CONSENSUS,
                               "bad-txns-inputs-missingorspent",
