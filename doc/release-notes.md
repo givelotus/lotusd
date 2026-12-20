@@ -1,5 +1,9 @@
 # Lotus 20.0.0-preview.11: before you upgrade
 
+- **Mainnet genesis is set.** Nonce `17503505717181416971`, id
+  `00000000000079514549e150a0954d6345c16f71b8ce6989332eec5e3601d324`, time
+  2026-12-21T20:50:00Z. A node now starts on mainnet; earlier previews
+  refused to.
 - macOS builds require macOS 13.3 or later.
 - **SHRINCS folded into `CHECKDATASIG` / `CHECKDATAMULTISIG`**:
   - BIP 363 v0.2.0 SHRINCS verification moves from standalone opcodes to
