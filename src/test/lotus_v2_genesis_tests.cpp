@@ -137,14 +137,14 @@ BOOST_AUTO_TEST_CASE(chain_ids_are_derived_from_the_network_names) {
     }
 }
 
-BOOST_AUTO_TEST_CASE(mainnet_genesis_is_not_final) {
+BOOST_AUTO_TEST_CASE(mainnet_genesis) {
     CheckGenesisShape(ChainType::MAIN);
     const auto params = CreateChainParams(ArgsManager{}, ChainType::MAIN);
     BOOST_CHECK_EQUAL(params->GenesisBlock().nBits, 0x1a280830U);
-    // Start-up refuses mainnet for the one constant still unset.
-    BOOST_REQUIRE_EQUAL(params->UnsetLaunchConstants().size(), 1U);
-    BOOST_CHECK_EQUAL(params->UnsetLaunchConstants()[0],
-                      "the genesis block's nonce and id");
+    BOOST_CHECK_EQUAL(params->GenesisBlock().nNonce, 17503505717181416971ULL);
+    BOOST_CHECK_EQUAL(
+        params->GetConsensus().hashGenesisBlock.ToString(),
+        "00000000000079514549e150a0954d6345c16f71b8ce6989332eec5e3601d324");
     // 2026-12-21T20:50:00Z
     BOOST_CHECK_EQUAL(params->GenesisBlock().GetBlockTime(), 1797886200);
 }
@@ -297,16 +297,12 @@ BOOST_AUTO_TEST_CASE(testnet_genesis) {
     const auto params = CreateChainParams(ArgsManager{}, ChainType::TESTNET);
     BOOST_CHECK_EQUAL(params->GenesisBlock().nBits, 0x1d050000U);
     BOOST_CHECK(!params->GetConsensus().allowLegacyTransactions);
-    BOOST_CHECK(params->UnsetLaunchConstants().empty());
     BOOST_CHECK(!params->GetConsensus().defaultPoolFeeScript.empty());
 }
 
 BOOST_AUTO_TEST_CASE(regtest_genesis) {
     CheckGenesisShape(ChainType::REGTEST);
     BOOST_CHECK(GenesisHasProofOfWork(ChainType::REGTEST));
-    BOOST_CHECK(CreateChainParams(ArgsManager{}, ChainType::REGTEST)
-                    ->UnsetLaunchConstants()
-                    .empty());
 }
 
 // The bytes of the chain parameters, written here as raw bytes and compared

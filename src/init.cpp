@@ -2707,16 +2707,6 @@ bool AppInitParameterInteraction(Config &config, const ArgsManager &args) {
                               section.m_file, section.m_line, section.m_name);
     }
 
-    // The one launch refusal: a network that still lacks a launch constant
-    // does not start, and says everything it lacks at once.
-    if (const auto &unset = chainparams.UnsetLaunchConstants();
-        !unset.empty()) {
-        return InitError(Untranslated(strprintf(
-            "Lotus %snet has not launched, so this node does not start on "
-            "it. Not yet set: %s. Use -testnet for the public test network "
-            "or -regtest for local testing.",
-            chainparams.GetChainTypeString(), Join(unset, "; "))));
-    }
     for (const char *arg :
          {"-regtestblocksizefloor", "-regtestblocksizewindow"}) {
         if (!args.IsArgSet(arg)) {
