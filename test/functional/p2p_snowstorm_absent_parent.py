@@ -130,7 +130,6 @@ class SnowstormAbsentParentTest(SnowstormMesh, BitcoinTestFramework):
         # How long each delayed node has had absent members, without a break
         since = {i: None for i in DELAYED}
         longest = {i: 0.0 for i in DELAYED}
-        txids = set()
 
         def watch():
             now = time.time()
@@ -148,11 +147,8 @@ class SnowstormAbsentParentTest(SnowstormMesh, BitcoinTestFramework):
             return (sum(f["absent"] for f in frozen),
                     sum(f.get("absent_parent_waits", 0) for f in frozen))
 
-        # Whether an epoch freezes before the delayed nodes admit depends on
-        # where the burst falls in the rounds, so a burst that brought no
-        # absent child waiting for its parent is followed by another.
-        for _ in range(BURSTS):
-            txids |= self.burst()
+        for attempt in range(BURSTS):
+            txids = self.burst()
             started = time.time()
             self.log.info("Every node freezes every transaction; the delayed nodes "
                           "fill their absent members within a fetch timeout")
@@ -166,12 +162,20 @@ class SnowstormAbsentParentTest(SnowstormMesh, BitcoinTestFramework):
             finally:
                 self.report(txids)
             absent, waits = delayed_counts()
-            self.log.info("Complete after %.1fs; absent members held for at most %s; "
+            self.log.info("Burst %d complete after %.1fs; absent members held for at most %s; "
                           "delayed nodes: %d absent members, %d parent waits",
-                          time.time() - started,
+                          attempt + 1, time.time() - started,
                           {i: round(t, 1) for i, t in longest.items()}, absent, waits)
             if waits:
                 break
+            if attempt + 1 < BURSTS:
+                # A completed burst is mineable on every node. Clear it before
+                # trying again so earlier attempts do not fill the small test
+                # mempools.
+                self.generate(self.wallet, 1, sync_fun=self.sync_blocks)
+                self.wait_until(lambda: all(
+                    node.getmempoolinfo()["size"] == 0 for node in self.nodes
+                ))
 
         infos = [self.info(n) for n in self.nodes]
         assert_equal(len({i["frozen"]["overlay_root"] for i in infos}), 1)
