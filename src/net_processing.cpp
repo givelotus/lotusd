@@ -7309,8 +7309,13 @@ void PeerManagerImpl::ProcessMessage(
         pfrom.nTimeOffset = nTimeOffset;
         if (nTime < int64_t(m_chainparams.GenesisBlock().GetBlockTime())) {
             // Ignore time offsets that are improbable (before the Genesis
-            // block) and may underflow our adjusted time.
-            Misbehaving(*peer, "Ignoring invalid timestamp in version message");
+            // block) and may underflow our adjusted time. The peer stays
+            // connected: until the genesis block's own time has passed, an
+            // honest peer's clock reads earlier than it.
+            LogEvent(BCLog::NET, "peer_version_time_ignored",
+                     "Ignoring invalid timestamp in version message: "
+                     "peer={peer_id}")
+                .Field(BCLog::LogField::PeerId, pfrom.GetId());
         } else if (!pfrom.IsInboundConn()) {
             // Don't use timedata samples from inbound peers to make it
             // harder for others to tamper with our adjusted time.

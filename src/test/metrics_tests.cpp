@@ -589,7 +589,6 @@ BOOST_AUTO_TEST_CASE(misbehavior_reasons) {
     using R = node::MisbehaviorReason;
     // Every fixed message net_processing passes to Misbehaving()
     const std::vector<std::pair<std::string, R>> cases{
-        {"Ignoring invalid timestamp in version message", R::HANDSHAKE},
         {"non-version message before version handshake", R::HANDSHAKE},
         {"non-verack message before version handshake", R::HANDSHAKE},
         {"addr message size = 1001", R::OVERSIZED_MESSAGE},
