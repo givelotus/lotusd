@@ -1,3 +1,14 @@
+# Lotus 20.0.1: before you upgrade
+
+- **A node started before the mainnet launch time now keeps its peers.**
+  20.0.0 treated a peer whose clock read earlier than the genesis block's
+  time (2026-12-21T20:50:00Z) as misbehaving. Until that time, that was every
+  peer: a node started early disconnected from the seed, did not dial it
+  again, and stayed without peers after launch until it was restarted. A
+  20.0.0 node started after the launch time is not affected.
+- **The Windows build compiles again.** The Lotus index service created its
+  directory with a POSIX-only call.
+
 # Lotus 20.0.0-preview.11: before you upgrade
 
 - **Mainnet genesis is set.** Nonce `17503505717181416971`, id
