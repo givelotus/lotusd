@@ -121,6 +121,11 @@ connection, serving `/p2p/ws` (and the other public endpoints) to anyone:
   `ws://` for onion and private addresses (Tor encrypts already; a private
   network is the operator's). DNS seeds, address gossip and `-addnode` /
   `-connect` addresses keep their usual form.
+- A seed that is a node's name with no port (`mainnet.lotus.net`) is dialed
+  at `wss://<name>:443/p2p/ws` first, then on the P2P port. Port 443 is where
+  a web server or CDN in front of the seed answers. The second dial is
+  skipped when the first connected. A seed that names a port is dialed there
+  only.
 - `/p2p/ws` is public on every listener, the RPC port included. If `-rpcbind`
   and `-bind` name the same address and port, one listener serves both: P2P
   to anyone, RPC to `-rpcallowip` clients. That is one port for P2P, RPC,

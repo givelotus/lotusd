@@ -2222,35 +2222,45 @@ BOOST_AUTO_TEST_CASE(p2p_websocket_negotiation) {
 
 BOOST_AUTO_TEST_CASE(seed_node_service) {
     // A seed name with no seeder records is the node it names, dialed over
-    // WebSocket on the network's port unless the name gives one.
-    const auto seed{SeedNodeService("Testnet.Lotus.net", 11605)};
-    BOOST_REQUIRE(seed);
-    BOOST_CHECK(seed->IsDialableWSS());
-    BOOST_CHECK(seed->IsRoutable());
-    BOOST_CHECK_EQUAL(WebSocketURLForAddress(*seed),
+    // WebSocket: on the HTTPS port first, then on the network's port.
+    const auto seed{SeedNodeServices("Testnet.Lotus.net", 11605)};
+    BOOST_REQUIRE_EQUAL(seed.size(), 2U);
+    for (const CService &endpoint : seed) {
+        BOOST_CHECK(endpoint.IsDialableWSS());
+        BOOST_CHECK(endpoint.IsRoutable());
+    }
+    BOOST_CHECK_EQUAL(WebSocketURLForAddress(seed[0]),
+                      "wss://testnet.lotus.net:443/p2p/ws");
+    BOOST_CHECK_EQUAL(WebSocketURLForAddress(seed[1]),
                       "wss://testnet.lotus.net:11605/p2p/ws");
-    const auto ported{SeedNodeService("localhost:20001", 11605)};
-    BOOST_REQUIRE(ported);
-    BOOST_CHECK_EQUAL(ported->ToStringAddrPort(), "localhost:20001");
+    // Both endpoints are one network group, so the second is not dialed
+    // while the first is connected.
+    BOOST_CHECK(seed[0].GetGroup({}) == seed[1].GetGroup({}));
+    // A network whose port is the HTTPS port has one endpoint.
+    BOOST_CHECK_EQUAL(SeedNodeServices("node.example.com", 443).size(), 1U);
+    // A name that gives a port is dialed there only.
+    const auto ported{SeedNodeServices("localhost:20001", 11605)};
+    BOOST_REQUIRE_EQUAL(ported.size(), 1U);
+    BOOST_CHECK_EQUAL(ported[0].ToStringAddrPort(), "localhost:20001");
 
     for (const char *bad : {"", "a b", "node.example.com:99999", "x.y/z"}) {
-        BOOST_CHECK_MESSAGE(!SeedNodeService(bad, 11605), bad);
+        BOOST_CHECK_MESSAGE(SeedNodeServices(bad, 11605).empty(), bad);
     }
 
-    // A seed given as an address is the node at that address, by the same
-    // rule, when the address book can keep it.
-    const auto literal{SeedNodeService("1.2.3.4:20001", 11605)};
-    BOOST_REQUIRE(literal);
-    BOOST_CHECK(literal->IsIPv4());
-    BOOST_CHECK_EQUAL(literal->ToStringAddrPort(), "1.2.3.4:20001");
-    const auto literal6{SeedNodeService("[2a00:1450::7]", 11605)};
-    BOOST_REQUIRE(literal6);
-    BOOST_CHECK(literal6->IsIPv6());
-    BOOST_CHECK_EQUAL(literal6->GetPort(), 11605);
+    // A seed given as an address is the node at that address, on the
+    // network's port unless one is given, when the address book can keep it.
+    const auto literal{SeedNodeServices("1.2.3.4:20001", 11605)};
+    BOOST_REQUIRE_EQUAL(literal.size(), 1U);
+    BOOST_CHECK(literal[0].IsIPv4());
+    BOOST_CHECK_EQUAL(literal[0].ToStringAddrPort(), "1.2.3.4:20001");
+    const auto literal6{SeedNodeServices("[2a00:1450::7]", 11605)};
+    BOOST_REQUIRE_EQUAL(literal6.size(), 1U);
+    BOOST_CHECK(literal6[0].IsIPv6());
+    BOOST_CHECK_EQUAL(literal6[0].GetPort(), 11605);
     // One it can't keep (loopback, a private network) stays an address
     // fetch.
     for (const char *unkept : {"127.0.0.1:20001", "10.0.0.1", "[::1]:20001"}) {
-        BOOST_CHECK_MESSAGE(!SeedNodeService(unkept, 11605), unkept);
+        BOOST_CHECK_MESSAGE(SeedNodeServices(unkept, 11605).empty(), unkept);
     }
 }
 

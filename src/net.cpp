@@ -208,19 +208,25 @@ bool GetLocal(CService &addr, const CNetAddr *paddrPeer) {
     return nBestScore >= 0;
 }
 
-std::optional<CService> SeedNodeService(const std::string &seed,
-                                        uint16_t default_port) {
-    uint16_t port{default_port};
+std::vector<CService> SeedNodeServices(const std::string &seed,
+                                       uint16_t default_port) {
+    // Port 0 is not a port a seed can give, so it marks "none given".
+    uint16_t port{0};
     std::string host;
-    if (!SplitHostPort(seed, port, host)) return std::nullopt;
+    if (!SplitHostPort(seed, port, host)) return {};
     // An address is the node at it, when the address book can keep it.
     if (const auto ip{LookupHost(host, /*fAllowLookup=*/false)}) {
-        if (!ip->IsRoutable()) return std::nullopt;
-        return CService{*ip, port};
+        if (!ip->IsRoutable()) return {};
+        return {CService{*ip, port ? port : default_port}};
     }
     CNetAddr domain;
-    if (!domain.SetWSSDomain(host)) return std::nullopt;
-    return CService{domain, port};
+    if (!domain.SetWSSDomain(host)) return {};
+    if (port) return {CService{domain, port}};
+    std::vector<CService> services{CService{domain, SEED_NODE_HTTPS_PORT}};
+    if (default_port != SEED_NODE_HTTPS_PORT) {
+        services.emplace_back(domain, default_port);
+    }
+    return services;
 }
 
 //! Convert the pnSeed6 array into usable address objects.
@@ -3415,18 +3421,32 @@ void CConnman::ThreadDNSAddressSeed() {
                     found++;
                 }
                 addrman.Add(vAdd, resolveSource);
-            } else if (const auto node{SeedNodeService(
-                           seed, config->GetChainParams().GetDefaultPort())}) {
+            } else if (const auto nodes{SeedNodeServices(
+                           seed, config->GetChainParams().GetDefaultPort())};
+                       !nodes.empty()) {
                 // No seeder records: the name or address is a node, as the
                 // testnet's seed is. Keep it as an address, so it is dialed as an
                 // ordinary outbound peer, which syncs from it and asks it for
                 // addresses. An address fetch would leave without syncing,
                 // and on a network that has only the seed would never be
                 // followed by a peer.
-                CAddress addr(*node, requiredServiceBits);
-                addr.nTime = rng.rand_uniform_delay(
-                    Now<NodeSeconds>() - 3 * 24h, -4 * 24h);
-                addrman.Add({addr}, resolveSource);
+                //
+                // A name without a port has two endpoints. They are queued
+                // to be dialed in order, ahead of the address book, which
+                // would pick between them at random.
+                std::vector<CAddress> endpoints;
+                for (const CService &node : nodes) {
+                    CAddress addr(node, requiredServiceBits);
+                    addr.nTime = rng.rand_uniform_delay(
+                        Now<NodeSeconds>() - 3 * 24h, -4 * 24h);
+                    endpoints.push_back(addr);
+                }
+                {
+                    LOCK(m_seed_nodes_mutex);
+                    m_seed_nodes.insert(m_seed_nodes.end(), endpoints.begin(),
+                                        endpoints.end());
+                }
+                addrman.Add(endpoints, resolveSource);
                 found++;
             } else {
                 AddAddrFetch(seed);
@@ -3754,6 +3774,32 @@ void CConnman::ThreadOpenConnections(
                     .Field(BCLog::LogField::Addr,
                            addrConnect.ToStringAddrPort());
                 break;
+            }
+            if (!fFeeler) {
+                std::optional<CAddress> seed_node;
+                {
+                    LOCK(m_seed_nodes_mutex);
+                    if (!m_seed_nodes.empty()) {
+                        seed_node = m_seed_nodes.front();
+                        m_seed_nodes.pop_front();
+                    }
+                }
+                if (seed_node) {
+                    // A seed's later endpoint is skipped once an earlier
+                    // one is connected: they share a network group.
+                    if (!seed_node->IsValid() || IsLocal(*seed_node) ||
+                        !IsReachable(*seed_node) ||
+                        setConnected.count(
+                            seed_node->GetGroup(addrman.GetAsmap()))) {
+                        continue;
+                    }
+                    addrConnect = *seed_node;
+                    LogEvent(BCLog::NET, "connection_seed_node_attempt",
+                             "Trying to connect to seed node {addr}")
+                        .Field(BCLog::LogField::Addr,
+                               addrConnect.ToStringAddrPort());
+                    break;
+                }
             }
             // If we didn't find an appropriate destination after trying 100
             // addresses fetched from addrman, stop this loop, and let the outer

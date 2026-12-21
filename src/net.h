@@ -224,14 +224,20 @@ bool IsPeerAddrLocalGood(CNode *pnode);
 /** Returns a local address that we should advertise to this peer. */
 std::optional<CService> GetLocalAddrForPeer(CNode &node);
 
+/** The port a seed name is dialed on first when it does not give one. */
+static constexpr uint16_t SEED_NODE_HTTPS_PORT{443};
+
 /**
  * A seed name with no seeder records, `<domain>[:port]`, as the node it
- * names: its WebSocket endpoint, on the default port unless one is given.
- * A seed given as an address is the node at it, unless the address book
- * can't keep it (not routable).
+ * names: its WebSocket endpoint, in the order to dial it. A name that gives a
+ * port is dialed there. One that does not is dialed on the HTTPS port first,
+ * where a web server or CDN in front of the node answers, then on the default
+ * port. A seed given as an address is the node at it, on the default port
+ * unless one is given. Empty when the seed can't be parsed or the address
+ * book can't keep it (not routable).
  */
-std::optional<CService> SeedNodeService(const std::string &seed,
-                                        uint16_t default_port);
+std::vector<CService> SeedNodeServices(const std::string &seed,
+                                       uint16_t default_port);
 
 /**
  * Mark a network as reachable or unreachable (no automatic connects to it)
@@ -1695,7 +1701,8 @@ private:
                           std::function<void(const CAddress &, ConnectionType)>
                               mockOpenConnection)
         EXCLUSIVE_LOCKS_REQUIRED(!m_addr_fetches_mutex, !m_added_nodes_mutex,
-                                 !m_nodes_mutex, !m_self_addrs_mutex);
+                                 !m_nodes_mutex, !m_self_addrs_mutex,
+                                 !m_seed_nodes_mutex);
     void ThreadMessageHandler() EXCLUSIVE_LOCKS_REQUIRED(!mutexMsgProc);
     void AcceptConnection(const ListenSocket &hListenSocket);
 
@@ -1772,7 +1779,8 @@ private:
 
     void ThreadSocketHandler() EXCLUSIVE_LOCKS_REQUIRED(!mutexMsgProc);
     void ThreadDNSAddressSeed()
-        EXCLUSIVE_LOCKS_REQUIRED(!m_addr_fetches_mutex, !m_nodes_mutex);
+        EXCLUSIVE_LOCKS_REQUIRED(!m_addr_fetches_mutex, !m_nodes_mutex,
+                                 !m_seed_nodes_mutex);
 
     uint64_t CalculateKeyedNetGroup(const CAddress &ad) const;
 
@@ -1886,6 +1894,13 @@ private:
     AddrMan &addrman;
     std::deque<std::string> m_addr_fetches GUARDED_BY(m_addr_fetches_mutex);
     Mutex m_addr_fetches_mutex;
+    /**
+     * Seed nodes to dial before any address from the address book, in order.
+     * One whose network group is already connected is skipped, so the second
+     * endpoint of a seed is dialed only if the first did not connect.
+     */
+    std::deque<CAddress> m_seed_nodes GUARDED_BY(m_seed_nodes_mutex);
+    Mutex m_seed_nodes_mutex;
     /**
      * Addresses an outbound connection reached this node itself at, as a
      * seed name does on the seed: not dialed again.
