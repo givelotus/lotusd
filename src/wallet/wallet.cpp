@@ -1134,6 +1134,12 @@ bool CWallet::LoadToWallet(const TxId &txid, const UpdateWalletTxFn &fill_wtx) {
                           std::forward_as_tuple(nullptr));
     CWalletTx &wtx = ins.first->second;
     if (!fill_wtx(wtx, ins.second)) {
+        // Every entry of mapWallet is a transaction stored under its own id.
+        // A record that fails to load must not stay behind as a half-filled
+        // entry, or the code that walks the map later aborts the node.
+        if (ins.second) {
+            mapWallet.erase(ins.first);
+        }
         return false;
     }
     // If wallet doesn't have a chain (e.g wallet-tool), don't bother to update
@@ -3138,6 +3144,25 @@ bool CWallet::AttachChain(const std::shared_ptr<CWallet> &walletInstance,
     // changing it
     assert(!walletInstance->m_chain || walletInstance->m_chain == &chain);
     walletInstance->m_chain = &chain;
+
+    // A wallet stays on the network whose blocks it has followed. The best
+    // block locator it stores ends with that network's genesis block.
+    {
+        WalletBatch batch(*walletInstance->database);
+        CBlockLocator locator;
+        if (chain.getHeight() && batch.ReadBestBlock(locator) &&
+            !locator.vHave.empty() &&
+            locator.vHave.back() != chain.getBlockHash(0)) {
+            error = strprintf(
+                _("Wallet %s was last used on another network (its chain "
+                  "starts at block %s, this node's at %s). Load it on a node "
+                  "of that network."),
+                walletInstance->GetDisplayName(),
+                locator.vHave.back().ToString(),
+                chain.getBlockHash(0).ToString());
+            return false;
+        }
+    }
 
     // Register wallet with validationinterface. It's done before rescan to
     // avoid missing block connections between end of rescan and validation
