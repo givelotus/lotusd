@@ -636,11 +636,7 @@ public:
     void ShutdownAll() EXCLUSIVE_LOCKS_REQUIRED(!m_mutex) {
         LOCK(m_mutex);
         for (const auto &[id, fd] : m_connections) {
-#ifdef WIN32
-            ::shutdown(fd, SD_BOTH);
-#else
             ::shutdown(fd, SHUT_RDWR);
-#endif
         }
     }
 };
