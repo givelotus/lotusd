@@ -6,8 +6,9 @@
 
 The message travels as the `message` query parameter of /pool/jobs (or the
 third argument of getminingjob). It is pushed into the coinbase data after the
-payouts, in the room the existing coinbase bounds leave, so payouts never
-change; one that does not fit is left out and the job is handed out anyway.
+job's tag. A message of at most 1,024 bytes always goes in (in a coinbase full
+of payouts the job pays a few workers fewer, who are paid by later blocks); a
+longer one is left out and the job is handed out anyway.
 """
 
 import base64
@@ -21,7 +22,7 @@ from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal
 from test_framework.xpiaddr import encode
 
-MAX_COINBASE_DATA_BYTES = 8192
+POOL_MAX_MESSAGE_BYTES = 1024
 
 
 def solve(node, job, worker):
@@ -99,7 +100,7 @@ class MiningPoolMessageTest(BitcoinTestFramework):
         self.let_time_pass()
         plain = node.getminingjob(self.worker_a)
         assert "message_included" not in plain
-        assert "message_room" not in plain
+        assert "message_max_bytes" not in plain
         plain_block = solve(node, plain, self.worker_a)
         plain_pushes = pushes(self.coinbase_data(node, plain_block))
 
@@ -109,7 +110,7 @@ class MiningPoolMessageTest(BitcoinTestFramework):
         job = self.jobs(node, urllib.parse.urlencode(
             {"worker": self.worker_a, "message": text}))
         assert job["message_included"]
-        assert job["message_room"] >= len(text.encode())
+        assert_equal(job["message_max_bytes"], POOL_MAX_MESSAGE_BYTES)
         block = solve(node, job, self.worker_a)
         data_pushes = pushes(self.coinbase_data(node, block))
         assert_equal(data_pushes[-1], text.encode())
@@ -138,21 +139,16 @@ class MiningPoolMessageTest(BitcoinTestFramework):
         assert_equal(with_message["coinbase_outputs"], without["coinbase_outputs"])
         assert_equal(with_message["worker_reward_sats"], without["worker_reward_sats"])
 
-        self.log.info("A message too long for the block is left out; the job is still handed out")
-        too_long = node.getminingjob(self.worker_a, False, "x" * MAX_COINBASE_DATA_BYTES)
+        self.log.info("A message longer than 1,024 bytes is left out; the job is still handed out")
+        too_long = node.getminingjob(self.worker_a, False, "x" * (POOL_MAX_MESSAGE_BYTES + 1))
         assert not too_long["message_included"]
-        room = too_long["message_room"]
-        self.log.info(f"Room for a message in a coinbase of "
-                      f"{len(too_long['coinbase_outputs'])} outputs: {room} bytes")
-        assert room < MAX_COINBASE_DATA_BYTES
+        assert_equal(too_long["message_max_bytes"], POOL_MAX_MESSAGE_BYTES)
         # Its coinbase is the size of one without a message.
         assert_equal(len(too_long["coinbase_tx_hex"]), len(without["coinbase_tx_hex"]))
-        fits = node.getminingjob(self.worker_a, False, "y" * room)
-        assert fits["message_included"]
-        assert not node.getminingjob(self.worker_a, False, "y" * (room + 1))["message_included"]
-        block = solve(node, fits, self.worker_a)
-        assert_equal(pushes(self.coinbase_data(node, block))[-1], b"y" * room)
-
+        longest = node.getminingjob(self.worker_a, False, "y" * POOL_MAX_MESSAGE_BYTES)
+        assert longest["message_included"]
+        block = solve(node, longest, self.worker_a)
+        assert_equal(pushes(self.coinbase_data(node, block))[-1], b"y" * POOL_MAX_MESSAGE_BYTES)
 
 if __name__ == "__main__":
     MiningPoolMessageTest().main()

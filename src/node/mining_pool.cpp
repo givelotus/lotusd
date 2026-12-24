@@ -1098,27 +1098,51 @@ UniValue MiningPoolManager::GetMiningJobJSON(const Config &config,
     std::vector<CTxOut> payouts;
     std::vector<PoolWork> work;
     Amount workerReward = Amount::zero();
-    for (const PoolPayment &payment : NextPaymentsLocked(
-             *m_last_job_terms,
-             PayeeOf(worker.is_newsletter_subscriber ? fallback
-                                                     : worker.payout),
-             &work)) {
-        payouts.push_back(PayeeOutput(payment.payee, payment.amount));
-        workerReward += payment.amount;
-    }
-    payouts.insert(payouts.end(), required.begin(), required.end());
-    if (payouts.empty()) {
-        // Nothing to pay: a coinbase still needs an output.
-        payouts.push_back(V0LeafOutput(Amount::zero(), CScript() << OP_RETURN));
-    }
-    ::node::SetCoinbaseOutputs(coinbaseTx, payouts);
-    payouts = coinbaseTx.vout;
-    // The worker's message takes the room the payouts leave.
-    std::optional<std::pair<bool, size_t>> message_fit;
+    const PoolPayee asking_payee =
+        PayeeOf(worker.is_newsletter_subscriber ? fallback : worker.payout);
+    const auto pay = [&](const JobTerms &terms) {
+        payouts.clear();
+        workerReward = Amount::zero();
+        for (const PoolPayment &payment :
+             NextPaymentsLocked(terms, asking_payee, &work)) {
+            payouts.push_back(PayeeOutput(payment.payee, payment.amount));
+            workerReward += payment.amount;
+        }
+        payouts.insert(payouts.end(), required.begin(), required.end());
+        if (payouts.empty()) {
+            // Nothing to pay: a coinbase still needs an output.
+            payouts.push_back(
+                V0LeafOutput(Amount::zero(), CScript() << OP_RETURN));
+        }
+        ::node::SetCoinbaseOutputs(coinbaseTx, payouts);
+        payouts = coinbaseTx.vout;
+    };
+    pay(*m_last_job_terms);
+    // A worker's message of at most POOL_MAX_MESSAGE_BYTES always goes in:
+    // when the payouts leave too little room, the payout rule runs again
+    // with the worker outputs there is room for beside the message. Those it
+    // leaves out keep their unpaid work for the blocks after.
+    std::optional<bool> message_included;
     if (!message.empty()) {
-        const size_t room = CoinbaseMessageRoom(coinbaseTx);
-        message_fit.emplace(
-            AppendCoinbaseMessage(coinbaseTx, MakeUCharSpan(message)), room);
+        const auto bytes = MakeUCharSpan(message);
+        message_included = bytes.size() <= POOL_MAX_MESSAGE_BYTES &&
+                           AppendCoinbaseMessage(coinbaseTx, bytes);
+        if (!*message_included && bytes.size() <= POOL_MAX_MESSAGE_BYTES) {
+            CMutableTransaction with = coinbaseTx;
+            ::node::SetCoinbaseOutputs(with, required);
+            JobTerms terms = *m_last_job_terms;
+            terms.max_worker_outputs =
+                AppendCoinbaseMessage(with, bytes)
+                    ? PoolWorkerOutputCapacity(::GetSerializeSize(with),
+                                               required.size(),
+                                               worker_output_size)
+                    : 0;
+            if (terms.max_worker_outputs > 0) {
+                coinbaseTx = std::move(with);
+                pay(terms);
+                message_included = true;
+            }
+        }
     }
     ::node::PadCoinbaseToMinSize(coinbaseTx);
     const uint64_t coinbaseSize = ::GetSerializeSize(coinbaseTx);
@@ -1270,9 +1294,9 @@ UniValue MiningPoolManager::GetMiningJobJSON(const Config &config,
     result.pushKV("operator_address", job_slot.operator_address);
     result.pushKV("operator_commission_sats", int64_t(operatorCommission / SATOSHI));
     result.pushKV("worker_reward_sats", int64_t(workerReward / SATOSHI));
-    if (message_fit) {
-        result.pushKV("message_included", message_fit->first);
-        result.pushKV("message_room", uint64_t(message_fit->second));
+    if (message_included) {
+        result.pushKV("message_included", *message_included);
+        result.pushKV("message_max_bytes", uint64_t(POOL_MAX_MESSAGE_BYTES));
     }
     return result;
 }
@@ -1293,19 +1317,6 @@ bool MiningPoolManager::AppendCoinbaseMessage(CMutableTransaction &coinbase,
     }
     coinbase = std::move(with);
     return true;
-}
-
-size_t
-MiningPoolManager::CoinbaseMessageRoom(const CMutableTransaction &coinbase) {
-    // Whether a message fits only gets harder as it grows.
-    size_t fits = 0, fails = lotus::v2::MAX_COINBASE_DATA_BYTES + 1;
-    while (fails - fits > 1) {
-        const size_t mid = fits + (fails - fits) / 2;
-        CMutableTransaction probe = coinbase;
-        (AppendCoinbaseMessage(probe, std::vector<uint8_t>(mid)) ? fits
-                                                                 : fails) = mid;
-    }
-    return fits;
 }
 
 std::string MiningPoolManager::FormatSSEJobEvent(const UniValue &job_json) {

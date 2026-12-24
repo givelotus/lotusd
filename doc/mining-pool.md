@@ -154,15 +154,17 @@ the current job at once, with the header `X-Pool-Longpoll: busy`.
 
 `GET /pool/jobs?message=<percent-encoded bytes>` (or the third argument of
 `getminingjob`) asks for those bytes in the coinbase of a block found on the
-job. They are pushed, unchanged, after the height, `OP_0` and the job's tag,
-once the payouts are in, so the payouts never change. They have the room the
-payouts leave under the existing consensus limits: coinbase data of at most
-8,192 bytes and a coinbase of at most 10,000 bytes. A message that does not
-fit whole is left out and the job is handed out anyway; the reply's
-`message_included` says whether it went in and `message_room` how many bytes
-would have fit. A request without a message is answered as before, without
-those fields. An HTTP request line and headers are at most 8,192 bytes, so a
-long message is sent through `getminingjob`.
+job. They are pushed, unchanged, after the height, `OP_0` and the job's tag.
+A message may be at most 1,024 bytes (`POOL_MAX_MESSAGE_BYTES`, a pool rule;
+the consensus limits of 8,192 bytes of coinbase data and 10,000 bytes of
+coinbase are unchanged), and one that long always fits: when the payouts
+leave too little room, the job pays fewer workers, chosen by the payout rule
+run with just enough fewer worker outputs (at most 23 fewer). The worker
+reward is the same; the workers left out keep their unpaid work and are paid
+by later blocks. A longer message is left out and the job is handed out
+anyway. The reply's `message_included` says whether it went in and
+`message_max_bytes` gives the limit. A request without a message is answered
+as before, without those fields.
 
 Each address may make 240 pool requests a minute; past that the pool
 answers HTTP 429 with `code: retry` and a `Retry-After` header. `/pool/jobs`,
