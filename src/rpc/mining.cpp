@@ -2634,8 +2634,8 @@ static RPCHelpMan getminingjob() {
             {"longpoll", RPCArg::Type::BOOL, RPCArg::Default{false},
              "Wait for the next block tip change before returning"},
             {"message", RPCArg::Type::STR, RPCArg::Default{""},
-             "Text for the coinbase of a block found on this job, written "
-             "if it fits in the room the payouts leave"},
+             "Text for the coinbase of a block found on this job. Up to 1024 "
+             "bytes always go in; a longer message is left out"},
         },
         RPCResult{RPCResult::Type::ANY, "", "Mining job JSON object"},
         RPCExamples{HelpExampleCli("getminingjob", "\"sub:alice\"") +
@@ -2779,7 +2779,9 @@ static RPCHelpMan getpoolworker() {
         "has built a job, "
         "paid_next_block says whether a block found now would pay that "
         "address and expected_payment_sats how much, on the terms of the "
-        "last job. See doc/mining-pool.md.\n",
+        "last job; when a job on the same tip pays fewer addresses to make "
+        "room for a message, only if that job would pay it too, and the "
+        "smaller amount. See doc/mining-pool.md.\n",
         {
             {"worker_id", RPCArg::Type::STR, RPCArg::Optional::NO,
              "The worker identifier (native address, symbolic label, or sub:<user>)"},

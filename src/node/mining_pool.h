@@ -431,6 +431,10 @@ private:
         Amount dust;
     };
     std::optional<JobTerms> m_last_job_terms;
+    //! The parent of the last job on which a message left room for fewer
+    //! worker outputs, and the fewest that any job on that parent had. A
+    //! block found on such a job pays fewer workers than the terms above.
+    std::optional<std::pair<BlockHash, size_t>> m_fewest_worker_outputs;
     /**
      * What a block found now pays on those terms: the payout rule
      * (ComputePoolSettlement) on the unpaid shares. When the rule pays

@@ -343,7 +343,10 @@ blocks have paid. Weights are decimal strings, not JSON numbers: they can
 be too large for a client that reads numbers as doubles. `getpoolworker` (and `/pool/stats?worker=`) shows the
 worker's `unpaid_weight` and, once the pool has built a job,
 `paid_next_block`: whether a block found now would pay the worker's address;
-and `expected_payment_sats`: how much, on the terms of the last job built.
+and `expected_payment_sats`: how much, on the terms of the last job built. If
+a job on the same tip pays fewer workers to make room for a message, either
+job may find the block: `paid_next_block` is then true only if both would pay
+the address, and `expected_payment_sats` is the smaller payment.
 These change with every share the pool accepts.
 
 ## Real-time targeting

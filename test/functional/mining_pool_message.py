@@ -14,6 +14,7 @@ longer one is left out and the job is handed out anyway.
 import base64
 import http.client
 import json
+import threading
 import time
 import urllib.parse
 
@@ -149,6 +150,38 @@ class MiningPoolMessageTest(BitcoinTestFramework):
         assert longest["message_included"]
         block = solve(node, longest, self.worker_a)
         assert_equal(pushes(self.coinbase_data(node, block))[-1], b"y" * POOL_MAX_MESSAGE_BYTES)
+
+        self.log.info("1,024 bytes, every one percent-encoded, fit in a request to /pool/jobs")
+        self.let_time_pass()
+        raw = bytes(range(256)) * (POOL_MAX_MESSAGE_BYTES // 256)
+        encoded = "".join(f"%{b:02X}" for b in raw)
+        assert_equal(len(encoded), 3 * POOL_MAX_MESSAGE_BYTES)
+        query = "worker=" + self.worker_a + "." + "r" * 32 + "&longpoll=1&since_tip=" + "0" * 64
+        job = self.jobs(node, query + "&message=" + encoded)
+        assert job["message_included"]
+        block = solve(node, job, self.worker_a + "." + "r" * 32)
+        assert_equal(pushes(self.coinbase_data(node, block))[-1], raw)
+
+        self.log.info("A long poll with a message gets a job on the new tip that carries it")
+        self.let_time_pass()
+        tip = node.getbestblockhash()
+        replies = []
+        waiter = threading.Thread(target=lambda: replies.append(self.jobs(
+            node, urllib.parse.urlencode({
+                "worker": self.worker_a, "longpoll": 1, "since_tip": tip,
+                "timeout_ms": 15000, "message": "after the wait"}))))
+        waiter.start()
+        time.sleep(1)
+        assert_equal(replies, [])
+        new_tip = self.generate(node, 1)[0]
+        waiter.join(timeout=30)
+        job = replies[0]
+        assert_equal(job["prev_block_hash"], new_tip)
+        assert job["message_included"]
+        self.let_time_pass()
+        block = solve(node, job, self.worker_a)
+        assert_equal(pushes(self.coinbase_data(node, block))[-1], b"after the wait")
+
 
 if __name__ == "__main__":
     MiningPoolMessageTest().main()
