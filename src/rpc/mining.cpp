@@ -2633,6 +2633,9 @@ static RPCHelpMan getminingjob() {
              "Worker identifier (native address, symbolic label, or sub:<user>)"},
             {"longpoll", RPCArg::Type::BOOL, RPCArg::Default{false},
              "Wait for the next block tip change before returning"},
+            {"message", RPCArg::Type::STR, RPCArg::Default{""},
+             "Text for the coinbase of a block found on this job, written "
+             "if it fits in the room the payouts leave"},
         },
         RPCResult{RPCResult::Type::ANY, "", "Mining job JSON object"},
         RPCExamples{HelpExampleCli("getminingjob", "\"sub:alice\"") +
@@ -2648,6 +2651,9 @@ static RPCHelpMan getminingjob() {
                                            : request.params[0].get_str();
             const bool longpoll =
                 !request.params[1].isNull() && request.params[1].get_bool();
+            const std::string message = request.params[2].isNull()
+                                            ? std::string()
+                                            : request.params[2].get_str();
 
             if (longpoll && node.chainman) {
                 BlockHash watched_tip;
@@ -2672,7 +2678,8 @@ static RPCHelpMan getminingjob() {
             }
 
             try {
-                co_return pool->GetMiningJobJSON(config, node, worker_id);
+                co_return pool->GetMiningJobJSON(config, node, worker_id,
+                                                 nullptr, nullptr, message);
             } catch (const lotus::v2::node::MiningInitialSync &e) {
                 throw JSONRPCError(RPC_CLIENT_IN_INITIAL_DOWNLOAD, e.what());
             } catch (const lotus::v2::node::MiningJobRetry &e) {

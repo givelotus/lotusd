@@ -16,6 +16,7 @@
 #include <common/args.h>
 #include <config.h>
 #include <consensus/amount.h>
+#include <consensus/tx_check.h>
 #include <consensus/validation.h>
 #include <core_io.h>
 #include <httprpc.h>
@@ -29,6 +30,7 @@
 #include <lotus_v2/address.h>
 #include <lotus_v2/output.h>
 #include <node/context.h>
+#include <node/miner.h>
 #include <node/snapshot.h>
 #include <policy/block/rtt.h>
 #include <node/ui_interface.h>
@@ -1444,6 +1446,185 @@ BOOST_AUTO_TEST_CASE(coinbase_outputs_survive_wire_round_trip) {
     DataStream reencoded;
     reencoded << decoded;
     BOOST_CHECK_EQUAL(HexStr(reencoded), serialized);
+}
+
+namespace {
+//! The last data push of a native coinbase's data.
+std::vector<uint8_t> LastCoinbasePush(const CTransaction &coinbase) {
+    const CScript script = node::GetCoinbaseScript(coinbase);
+    CScript::const_iterator pc = script.begin();
+    std::vector<uint8_t> last, data;
+    opcodetype op;
+    while (script.GetOp(pc, op, data)) {
+        last = data;
+    }
+    return last;
+}
+} // namespace
+
+// A worker's message goes in its job's coinbase data, after the payouts,
+// within the coinbase bounds consensus already sets, and a block found on
+// the job carries it. Without a message a job is what it was.
+BOOST_AUTO_TEST_CASE(a_worker_message_goes_in_its_coinbase) {
+    const Config &config = GetConfig();
+    auto pool = node::GetMiningPool(m_node);
+    CKey keyA, keyB;
+    keyA.MakeNewKey(true);
+    keyB.MakeNewKey(true);
+    const std::string addrA = NativeAddress(keyA), addrB = NativeAddress(keyB);
+
+    // Absent: no message fields, and the coinbase data is height, OP_0 and
+    // the job's tag, as before.
+    lotus::v2::node::PoolJob plain;
+    const UniValue plain_json =
+        pool->GetMiningJobJSON(config, m_node, addrA, &plain);
+    BOOST_CHECK(plain_json.find_value("message_included").isNull());
+    BOOST_CHECK(plain_json.find_value("message_room").isNull());
+    const CScript plain_script = node::GetCoinbaseScript(*plain.coinbase_tx);
+
+    // Present: pushed last, and nothing else changes, payouts included.
+    const std::string text = "Let there be light.";
+    lotus::v2::node::PoolJob with;
+    const UniValue with_json =
+        pool->GetMiningJobJSON(config, m_node, addrA, &with, nullptr, text);
+    BOOST_CHECK(with_json.find_value("message_included").get_bool());
+    BOOST_CHECK_GE(with_json.find_value("message_room").getInt<uint64_t>(),
+                   text.size());
+    BOOST_CHECK(LastCoinbasePush(*with.coinbase_tx) ==
+                std::vector<uint8_t>(text.begin(), text.end()));
+    BOOST_CHECK_EQUAL(with_json.find_value("coinbase_outputs").write(),
+                      plain_json.find_value("coinbase_outputs").write());
+    BOOST_CHECK_EQUAL(
+        with_json.find_value("worker_reward_sats").getInt<int64_t>(),
+        plain_json.find_value("worker_reward_sats").getInt<int64_t>());
+    BOOST_CHECK(with.coinbase_tx->vout == plain.coinbase_tx->vout);
+    // The same script but for the tag, which names the job.
+    BOOST_CHECK_EQUAL(node::GetCoinbaseScript(*with.coinbase_tx).size(),
+                      plain_script.size() + 1 + text.size());
+
+    // Bytes that are not text are written as they are.
+    const std::string bytes{"\x00\xff\x01 \xc0\x80", 6};
+    lotus::v2::node::PoolJob raw;
+    BOOST_CHECK(
+        pool->GetMiningJobJSON(config, m_node, addrB, &raw, nullptr, bytes)
+            .find_value("message_included")
+            .get_bool());
+    BOOST_CHECK(LastCoinbasePush(*raw.coinbase_tx) ==
+                std::vector<uint8_t>(bytes.begin(), bytes.end()));
+
+    // Too long for the block: the job is still handed out, without it.
+    const std::string huge(lotus::v2::MAX_COINBASE_DATA_BYTES, 'x');
+    lotus::v2::node::PoolJob too_long;
+    const UniValue too_long_json =
+        pool->GetMiningJobJSON(config, m_node, addrA, &too_long, nullptr, huge);
+    BOOST_CHECK(!too_long_json.find_value("message_included").get_bool());
+    const size_t room =
+        too_long_json.find_value("message_room").getInt<uint64_t>();
+    BOOST_CHECK_LT(room, huge.size());
+    BOOST_CHECK_EQUAL(node::GetCoinbaseScript(*too_long.coinbase_tx).size(),
+                      plain_script.size());
+    BOOST_CHECK(too_long.coinbase_tx->vout == plain.coinbase_tx->vout);
+    // Exactly the room fits, one byte more does not.
+    lotus::v2::node::PoolJob full;
+    BOOST_CHECK(pool->GetMiningJobJSON(config, m_node, addrA, &full, nullptr,
+                                       std::string(room, 'y'))
+                    .find_value("message_included")
+                    .get_bool());
+    BOOST_CHECK(!pool->GetMiningJobJSON(config, m_node, addrA, nullptr, nullptr,
+                                        std::string(room + 1, 'y'))
+                     .find_value("message_included")
+                     .get_bool());
+    TxValidationState state;
+    BOOST_CHECK(CheckCoinbase(*full.coinbase_tx, state));
+    BOOST_CHECK_LE(::GetSerializeSize(*full.coinbase_tx),
+                   lotus::v2::MAX_COINBASE_BYTES);
+
+    // Two workers, two messages, each in its own job's coinbase; the block
+    // found on B's job carries B's message.
+    lotus::v2::node::PoolJob jobA, jobB;
+    pool->GetMiningJobJSON(config, m_node, addrA, &jobA, nullptr, "from A");
+    const UniValue jsonB =
+        pool->GetMiningJobJSON(config, m_node, addrB, &jobB, nullptr, "from B");
+    BOOST_CHECK(LastCoinbasePush(*jobA.coinbase_tx) ==
+                std::vector<uint8_t>({'f', 'r', 'o', 'm', ' ', 'A'}));
+    BOOST_CHECK(LastCoinbasePush(*jobB.coinbase_tx) ==
+                std::vector<uint8_t>({'f', 'r', 'o', 'm', ' ', 'B'}));
+    BOOST_CHECK(jobA.header_134.hashMerkleRoot !=
+                jobB.header_134.hashMerkleRoot);
+    // The state root is the template's, whoever finds the block.
+    BOOST_CHECK(jobA.header_134.hashStateRoot == jobB.header_134.hashStateRoot);
+
+    CBlockHeader header;
+    BOOST_REQUIRE(
+        DecodeHexBlockHeader(header, jsonB.find_value("header_hex").get_str()));
+    const uint64_t nonce = FindShareNonce(
+        header, jsonB.find_value("nonce_prefix").getInt<uint32_t>(),
+        Uint256FromNumericHex(jsonB.find_value("share_target").get_str()),
+        Uint256FromNumericHex(jsonB.find_value("network_target").get_str()),
+        false);
+    const auto found = pool->SubmitShare(
+        config, m_node, jsonB.find_value("job_id_num").getInt<uint64_t>(),
+        addrB, std::nullopt, nonce);
+    BOOST_REQUIRE(found.accepted);
+    BOOST_REQUIRE(found.block_found);
+    CBlock block;
+    {
+        LOCK(cs_main);
+        const CBlockIndex *tip = m_node.chainman->ActiveTip();
+        BOOST_REQUIRE_EQUAL(tip->GetBlockHash(), found.block_hash);
+        BOOST_REQUIRE(m_node.chainman->m_blockman.ReadBlock(block, *tip));
+    }
+    BOOST_CHECK(LastCoinbasePush(*block.vtx[0]) ==
+                std::vector<uint8_t>({'f', 'r', 'o', 'm', ' ', 'B'}));
+    BOOST_CHECK(block.vtx[0]->vout == jobB.coinbase_tx->vout);
+}
+
+// The room a message has is what both coinbase bounds leave: the data's
+// 8,192 bytes and the coinbase's 10,000.
+BOOST_AUTO_TEST_CASE(coinbase_message_room_follows_the_consensus_bounds) {
+    using Pool = node::MiningPoolManager;
+    CMutableTransaction coinbase =
+        node::CreateCoinbaseShell(7, BlockHash(), 1000);
+    node::SetCoinbaseOutputs(
+        coinbase, {V0LeafOutput(Amount::zero(), CScript() << OP_RETURN)});
+    const size_t data = node::GetCoinbaseScript(coinbase).size();
+    // A push of more than 255 bytes takes three bytes of opcode and length.
+    BOOST_CHECK_EQUAL(Pool::CoinbaseMessageRoom(coinbase),
+                      lotus::v2::MAX_COINBASE_DATA_BYTES - data - 3);
+    // Outputs that leave less than that make the coinbase size the bound.
+    std::vector<CTxOut> outputs;
+    while (::GetSerializeSize(coinbase) < 9'000) {
+        outputs.push_back(V0LeafOutput(Amount::zero(), CScript() << OP_RETURN));
+        node::SetCoinbaseOutputs(coinbase, outputs);
+    }
+    const size_t room = Pool::CoinbaseMessageRoom(coinbase);
+    BOOST_CHECK_LT(room, lotus::v2::MAX_COINBASE_BYTES - 9'000);
+    CMutableTransaction fits = coinbase, over = coinbase;
+    BOOST_CHECK(
+        Pool::AppendCoinbaseMessage(fits, std::vector<uint8_t>(room, 1)));
+    BOOST_CHECK(::GetSerializeSize(fits) <= lotus::v2::MAX_COINBASE_BYTES);
+    BOOST_CHECK(
+        !Pool::AppendCoinbaseMessage(over, std::vector<uint8_t>(room + 1, 1)));
+    BOOST_CHECK(over == coinbase);
+
+    // The layout the explorer reads (explorer/tests/coinbase-data.test.mjs
+    // has these vectors): height, OP_0, the job's 16-byte tag, the message.
+    const std::string text = "Let there be light.";
+    for (const auto &[height, hex] :
+         std::vector<std::pair<int, std::string>>{
+             {1000, "02e8030010" + std::string(32, '1') +
+                        "134c6574207468657265206265206c696768742e"},
+             {3, "530010" + std::string(32, '1') +
+                     "134c6574207468657265206265206c696768742e"}}) {
+        CMutableTransaction shell =
+            node::CreateCoinbaseShell(7, BlockHash(), height);
+        node::SetCoinbaseScript(shell, node::GetCoinbaseScript(shell)
+                                           << std::vector<uint8_t>(16, 0x11));
+        node::SetCoinbaseOutputs(
+            shell, {V0LeafOutput(Amount::zero(), CScript() << OP_RETURN)});
+        BOOST_REQUIRE(Pool::AppendCoinbaseMessage(shell, MakeUCharSpan(text)));
+        BOOST_CHECK_EQUAL(HexStr(shell.vin[0].vCoinbaseData), hex);
+    }
 }
 
 BOOST_AUTO_TEST_CASE(newsletter_subscriber_worker_credits_and_routing) {

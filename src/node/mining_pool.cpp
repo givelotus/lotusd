@@ -27,6 +27,8 @@
 #include <key_io.h>
 #include <lotus_v2/commitment.h>
 #include <lotus_v2/header.h>
+#include <lotus_v2/monetary.h>
+#include <lotus_v2/transaction.h>
 #include <lotus_v2/address.h>
 #include <node/context.h>
 #include <lotus_v2/node_profile.h>
@@ -934,7 +936,8 @@ UniValue MiningPoolManager::GetMiningJobJSON(const Config &config,
                                              ::node::NodeContext &node,
                                              const std::string &worker_id,
                                              PoolJob *out_job,
-                                             PoolWorker *out_worker) {
+                                             PoolWorker *out_worker,
+                                             const std::string &message) {
     Operation operation(*this);
     ChainstateManager *chainman_ptr = node.chainman.get();
     if (!chainman_ptr) {
@@ -1110,6 +1113,13 @@ UniValue MiningPoolManager::GetMiningJobJSON(const Config &config,
     }
     ::node::SetCoinbaseOutputs(coinbaseTx, payouts);
     payouts = coinbaseTx.vout;
+    // The worker's message takes the room the payouts leave.
+    std::optional<std::pair<bool, size_t>> message_fit;
+    if (!message.empty()) {
+        const size_t room = CoinbaseMessageRoom(coinbaseTx);
+        message_fit.emplace(
+            AppendCoinbaseMessage(coinbaseTx, MakeUCharSpan(message)), room);
+    }
     ::node::PadCoinbaseToMinSize(coinbaseTx);
     const uint64_t coinbaseSize = ::GetSerializeSize(coinbaseTx);
 
@@ -1260,7 +1270,42 @@ UniValue MiningPoolManager::GetMiningJobJSON(const Config &config,
     result.pushKV("operator_address", job_slot.operator_address);
     result.pushKV("operator_commission_sats", int64_t(operatorCommission / SATOSHI));
     result.pushKV("worker_reward_sats", int64_t(workerReward / SATOSHI));
+    if (message_fit) {
+        result.pushKV("message_included", message_fit->first);
+        result.pushKV("message_room", uint64_t(message_fit->second));
+    }
     return result;
+}
+
+bool MiningPoolManager::AppendCoinbaseMessage(CMutableTransaction &coinbase,
+                                              Span<const uint8_t> message) {
+    const CScript script =
+        ::node::GetCoinbaseScript(coinbase)
+        << std::vector<uint8_t>(message.begin(), message.end());
+    // A larger coinbase data could not even be serialized.
+    if (script.size() > lotus::v2::MAX_COINBASE_DATA_BYTES) {
+        return false;
+    }
+    CMutableTransaction with = coinbase;
+    ::node::SetCoinbaseScript(with, script);
+    if (::GetSerializeSize(with) > lotus::v2::MAX_COINBASE_BYTES) {
+        return false;
+    }
+    coinbase = std::move(with);
+    return true;
+}
+
+size_t
+MiningPoolManager::CoinbaseMessageRoom(const CMutableTransaction &coinbase) {
+    // Whether a message fits only gets harder as it grows.
+    size_t fits = 0, fails = lotus::v2::MAX_COINBASE_DATA_BYTES + 1;
+    while (fails - fits > 1) {
+        const size_t mid = fits + (fails - fits) / 2;
+        CMutableTransaction probe = coinbase;
+        (AppendCoinbaseMessage(probe, std::vector<uint8_t>(mid)) ? fits
+                                                                 : fails) = mid;
+    }
+    return fits;
 }
 
 std::string MiningPoolManager::FormatSSEJobEvent(const UniValue &job_json) {

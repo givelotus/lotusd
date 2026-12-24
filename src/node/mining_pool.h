@@ -13,6 +13,7 @@
 #include <primitives/blockhash.h>
 #include <primitives/transaction.h>
 #include <script/script.h>
+#include <span.h>
 #include <sync.h>
 #include <uint256.h>
 #include <univalue.h>
@@ -276,11 +277,32 @@ public:
     void Interrupt();
     void Stop();
 
-    /** Register or retrieve a worker and build a current V2 mining job. */
+    /**
+     * Register or retrieve a worker and build a current V2 mining job.
+     *
+     * A nonempty `message` (any bytes) is pushed into the job's coinbase
+     * data after the job's tag, so a block found on the job carries it. It
+     * goes in after the payouts, in the room they leave under the coinbase
+     * bounds consensus sets (lotus::v2::MAX_COINBASE_DATA_BYTES and
+     * lotus::v2::MAX_COINBASE_BYTES), so it never changes who is paid. A
+     * message that does not fit whole is left out; the reply says whether it
+     * went in ("message_included") and how many bytes would have fit
+     * ("message_room").
+     */
     UniValue GetMiningJobJSON(const Config &config, ::node::NodeContext &node,
                               const std::string &worker_id,
                               PoolJob *out_job = nullptr,
-                              PoolWorker *out_worker = nullptr);
+                              PoolWorker *out_worker = nullptr,
+                              const std::string &message = {});
+
+    /**
+     * Push `message` into the coinbase's data if both coinbase bounds still
+     * hold with it; returns whether it did. Nothing changes if not.
+     */
+    static bool AppendCoinbaseMessage(CMutableTransaction &coinbase,
+                                      Span<const uint8_t> message);
+    /** The longest message AppendCoinbaseMessage would take now. */
+    static size_t CoinbaseMessageRoom(const CMutableTransaction &coinbase);
 
     /** Format a job JSON string as an SSE `event: job\ndata: ...\n\n` frame. */
     static std::string FormatSSEJobEvent(const UniValue &job_json);
