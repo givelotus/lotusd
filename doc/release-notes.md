@@ -1,3 +1,24 @@
+# Lotus 20.0.2: before you upgrade
+
+No consensus change. A 20.0.0 or 20.0.1 node stays compatible.
+
+- **A pool worker can put a message in the block it finds.** A worker passes
+  `message=` on `GET /pool/jobs` (third argument of `getminingjob`), at most
+  1,024 bytes. If that worker's job finds the block, the text is written after
+  the pool tag in the coinbase data. The coinbase limits are unchanged; to
+  make room the pool defers at most 23 payouts to later blocks and pays the
+  same total. A longer message is not written: the job is still issued and
+  the reply says so (`message_included`, `message_room`).
+- **A wallet from another network is refused instead of stopping the node.**
+  `restorewallet` or `loadwallet` given a wallet that was last used on another
+  network (for example a testnet backup on mainnet) aborted the node with
+  `Assertion failed: (wtx.GetId() == wtxid)`. A version 7 transaction id
+  includes the network's chain id, so the wallet's records had other ids
+  there. The node now answers with an error naming both genesis blocks, and a
+  wallet transaction record that is not stored under its own id is left out
+  with the usual load warning. To use a key on another network, export and
+  import the key, not the wallet file.
+
 # Lotus 20.0.1: before you upgrade
 
 - **A node started before the mainnet launch time now keeps its peers.**
@@ -8,15 +29,6 @@
   20.0.0 node started after the launch time is not affected.
 - **The Windows build compiles again.** The Lotus index service created its
   directory with a POSIX-only call.
-- **A wallet from another network is refused instead of stopping the node.**
-  `restorewallet` or `loadwallet` given a wallet that was last used on another
-  network (for example a testnet backup on mainnet) aborted the node with
-  `Assertion failed: (wtx.GetId() == wtxid)`. A version 7 transaction id
-  includes the network's chain id, so the wallet's records had other ids
-  there. The node now answers with an error naming both genesis blocks, and a
-  wallet transaction record that is not stored under its own id is left out
-  with the usual load warning. To use a key on another network, export and
-  import the key, not the wallet file.
 
 # Lotus 20.0.0-preview.11: before you upgrade
 
