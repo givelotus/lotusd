@@ -76,7 +76,9 @@ class P2PMetricsTest(BitcoinTestFramework):
         self.log.info("Address manager tables")
         before = s
         assert node.addpeeraddress("1.2.3.4", 8333)["success"]
-        assert node.addpeeraddress("1.2.3.5", 8333, tried=True)["success"]
+        # A different /16 from the address above: two addresses in one /16 share
+        # a new-table bucket and collide one time in 64.
+        assert node.addpeeraddress("2.3.4.5", 8333, tried=True)["success"]
         s = self.fresh_scrape()
         assert_equal(self.delta(s, before, m("addrman_addresses"), table="new"), 1)
         assert_equal(self.delta(s, before, m("addrman_addresses"), table="tried"), 1)
