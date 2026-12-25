@@ -899,8 +899,13 @@ static boost::asio::awaitable<bool> HandlePoolJobsHTTPAsync(
             }
         }
 
-        const UniValue job_json =
-            pool->GetMiningJobJSON(config, node, worker_id);
+        // An optional message for the coinbase of a block found on the job.
+        std::string message;
+        if (auto it = qparams.find("message"); it != qparams.end()) {
+            message = it->second;
+        }
+        const UniValue job_json = pool->GetMiningJobJSON(
+            config, node, worker_id, nullptr, nullptr, message);
 
         bool use_sse = false;
         const auto accept_hdr = req->GetHeader("Accept");

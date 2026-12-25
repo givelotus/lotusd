@@ -76,6 +76,16 @@ typedef unsigned int SOCKET;
 #endif
 #endif
 
+// Windows names the shutdown() directions SD_RECEIVE, SD_SEND and SD_BOTH.
+// Map the POSIX names to them so callers can use SHUT_* everywhere.
+#ifdef WIN32
+#ifndef SHUT_RDWR
+#define SHUT_RD SD_RECEIVE
+#define SHUT_WR SD_SEND
+#define SHUT_RDWR SD_BOTH
+#endif
+#endif
+
 // Windows doesn't define S_IRUSR or S_IWUSR. We define both
 // here, with the same values as glibc (see stat.h).
 #ifdef WIN32

@@ -27,6 +27,8 @@
 #include <key_io.h>
 #include <lotus_v2/commitment.h>
 #include <lotus_v2/header.h>
+#include <lotus_v2/monetary.h>
+#include <lotus_v2/transaction.h>
 #include <lotus_v2/address.h>
 #include <node/context.h>
 #include <lotus_v2/node_profile.h>
@@ -255,6 +257,7 @@ void MiningPoolManager::Reset() {
     m_unpaid_dirty = true;
     SaveUnpaidLocked();
     m_last_job_terms.reset();
+    m_fewest_worker_outputs.reset();
     m_total_accepted_shares = 0;
     m_total_rejected_shares = 0;
     m_blocks_found = 0;
@@ -934,7 +937,8 @@ UniValue MiningPoolManager::GetMiningJobJSON(const Config &config,
                                              ::node::NodeContext &node,
                                              const std::string &worker_id,
                                              PoolJob *out_job,
-                                             PoolWorker *out_worker) {
+                                             PoolWorker *out_worker,
+                                             const std::string &message) {
     Operation operation(*this);
     ChainstateManager *chainman_ptr = node.chainman.get();
     if (!chainman_ptr) {
@@ -1089,27 +1093,68 @@ UniValue MiningPoolManager::GetMiningJobJSON(const Config &config,
         PoolWorkerOutputCapacity(size_with(required), required.size(),
                                  worker_output_size),
         dust};
+    if (m_fewest_worker_outputs &&
+        m_fewest_worker_outputs->first != tmpl.prev_block_hash) {
+        m_fewest_worker_outputs.reset();
+    }
 
     // The workers' outputs come first. A worker reward that cannot be paid
     // (ComputePoolSettlement) is not claimed.
     std::vector<CTxOut> payouts;
     std::vector<PoolWork> work;
     Amount workerReward = Amount::zero();
-    for (const PoolPayment &payment : NextPaymentsLocked(
-             *m_last_job_terms,
-             PayeeOf(worker.is_newsletter_subscriber ? fallback
-                                                     : worker.payout),
-             &work)) {
-        payouts.push_back(PayeeOutput(payment.payee, payment.amount));
-        workerReward += payment.amount;
+    const PoolPayee asking_payee =
+        PayeeOf(worker.is_newsletter_subscriber ? fallback : worker.payout);
+    const auto pay = [&](const JobTerms &terms) {
+        payouts.clear();
+        workerReward = Amount::zero();
+        for (const PoolPayment &payment :
+             NextPaymentsLocked(terms, asking_payee, &work)) {
+            payouts.push_back(PayeeOutput(payment.payee, payment.amount));
+            workerReward += payment.amount;
+        }
+        payouts.insert(payouts.end(), required.begin(), required.end());
+        if (payouts.empty()) {
+            // Nothing to pay: a coinbase still needs an output.
+            payouts.push_back(
+                V0LeafOutput(Amount::zero(), CScript() << OP_RETURN));
+        }
+        ::node::SetCoinbaseOutputs(coinbaseTx, payouts);
+        payouts = coinbaseTx.vout;
+    };
+    pay(*m_last_job_terms);
+    // A worker's message of at most POOL_MAX_MESSAGE_BYTES always goes in:
+    // when the payouts leave too little room, the payout rule runs again
+    // with the worker outputs there is room for beside the message. Those it
+    // leaves out keep their unpaid work for the blocks after.
+    std::optional<bool> message_included;
+    if (!message.empty()) {
+        const auto bytes = MakeUCharSpan(message);
+        message_included = bytes.size() <= POOL_MAX_MESSAGE_BYTES &&
+                           AppendCoinbaseMessage(coinbaseTx, bytes);
+        if (!*message_included && bytes.size() <= POOL_MAX_MESSAGE_BYTES) {
+            CMutableTransaction with = coinbaseTx;
+            ::node::SetCoinbaseOutputs(with, required);
+            JobTerms terms = *m_last_job_terms;
+            terms.max_worker_outputs =
+                AppendCoinbaseMessage(with, bytes)
+                    ? PoolWorkerOutputCapacity(::GetSerializeSize(with),
+                                               required.size(),
+                                               worker_output_size)
+                    : 0;
+            if (terms.max_worker_outputs > 0) {
+                coinbaseTx = std::move(with);
+                pay(terms);
+                message_included = true;
+                if (!m_fewest_worker_outputs ||
+                    terms.max_worker_outputs <
+                        m_fewest_worker_outputs->second) {
+                    m_fewest_worker_outputs = {tmpl.prev_block_hash,
+                                               terms.max_worker_outputs};
+                }
+            }
+        }
     }
-    payouts.insert(payouts.end(), required.begin(), required.end());
-    if (payouts.empty()) {
-        // Nothing to pay: a coinbase still needs an output.
-        payouts.push_back(V0LeafOutput(Amount::zero(), CScript() << OP_RETURN));
-    }
-    ::node::SetCoinbaseOutputs(coinbaseTx, payouts);
-    payouts = coinbaseTx.vout;
     ::node::PadCoinbaseToMinSize(coinbaseTx);
     const uint64_t coinbaseSize = ::GetSerializeSize(coinbaseTx);
 
@@ -1260,7 +1305,29 @@ UniValue MiningPoolManager::GetMiningJobJSON(const Config &config,
     result.pushKV("operator_address", job_slot.operator_address);
     result.pushKV("operator_commission_sats", int64_t(operatorCommission / SATOSHI));
     result.pushKV("worker_reward_sats", int64_t(workerReward / SATOSHI));
+    if (message_included) {
+        result.pushKV("message_included", *message_included);
+        result.pushKV("message_max_bytes", uint64_t(POOL_MAX_MESSAGE_BYTES));
+    }
     return result;
+}
+
+bool MiningPoolManager::AppendCoinbaseMessage(CMutableTransaction &coinbase,
+                                              Span<const uint8_t> message) {
+    const CScript script =
+        ::node::GetCoinbaseScript(coinbase)
+        << std::vector<uint8_t>(message.begin(), message.end());
+    // A larger coinbase data could not even be serialized.
+    if (script.size() > lotus::v2::MAX_COINBASE_DATA_BYTES) {
+        return false;
+    }
+    CMutableTransaction with = coinbase;
+    ::node::SetCoinbaseScript(with, script);
+    if (::GetSerializeSize(with) > lotus::v2::MAX_COINBASE_BYTES) {
+        return false;
+    }
+    coinbase = std::move(with);
+    return true;
 }
 
 std::string MiningPoolManager::FormatSSEJobEvent(const UniValue &job_json) {
@@ -1634,7 +1701,9 @@ UniValue MiningPoolManager::GetWorkerStatsJSON(const std::string &worker_id) {
 
     // The payee's unpaid work, whether a block found now would pay it, and
     // how much: the payout rule on the unpaid shares as they are, on the
-    // terms of the last job.
+    // terms of the last job. A job on the same tip whose message left room
+    // for fewer payouts may be the one that finds the block: the payee is
+    // paid next only if it is paid on both terms, at least the smaller.
     const auto push_unpaid = [&](UniValue &obj, const PoolPayee &payee) {
         uint64_t weight = 0;
         if (const auto it = m_unpaid.unpaid.work.find(payee);
@@ -1647,16 +1716,22 @@ UniValue MiningPoolManager::GetWorkerStatsJSON(const std::string &worker_id) {
         if (!m_last_job_terms || !m_fallback_payout) {
             return;
         }
-        bool paid = false;
-        Amount expected = Amount::zero();
-        for (const PoolPayment &payment :
-             NextPaymentsLocked(*m_last_job_terms, payee)) {
-            if (payment.payee == payee) {
-                paid = true;
-                expected = payment.amount;
+        const auto payment_on = [&](const JobTerms &terms) {
+            for (const PoolPayment &payment :
+                 NextPaymentsLocked(terms, payee)) {
+                if (payment.payee == payee) {
+                    return payment.amount;
+                }
             }
+            return Amount::zero();
+        };
+        Amount expected = payment_on(*m_last_job_terms);
+        if (m_fewest_worker_outputs) {
+            JobTerms terms = *m_last_job_terms;
+            terms.max_worker_outputs = m_fewest_worker_outputs->second;
+            expected = std::min(expected, payment_on(terms));
         }
-        obj.pushKV("paid_next_block", paid);
+        obj.pushKV("paid_next_block", expected > Amount::zero());
         obj.pushKV("expected_payment_sats", int64_t(expected / SATOSHI));
     };
 

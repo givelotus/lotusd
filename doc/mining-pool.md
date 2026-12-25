@@ -152,6 +152,20 @@ queue, so they never delay shares, statistics or RPC calls. At most
 `-poolmaxlongpoll` (default 4,096) wait at once; past that a long poll gets
 the current job at once, with the header `X-Pool-Longpoll: busy`.
 
+`GET /pool/jobs?message=<percent-encoded bytes>` (or the third argument of
+`getminingjob`) asks for those bytes in the coinbase of a block found on the
+job. They are pushed, unchanged, after the height, `OP_0` and the job's tag.
+A message may be at most 1,024 bytes (`POOL_MAX_MESSAGE_BYTES`, a pool rule;
+the consensus limits of 8,192 bytes of coinbase data and 10,000 bytes of
+coinbase are unchanged), and one that long always fits: when the payouts
+leave too little room, the job pays fewer workers, chosen by the payout rule
+run with just enough fewer worker outputs (at most 23 fewer). The worker
+reward is the same; the workers left out keep their unpaid work and are paid
+by later blocks. A longer message is left out and the job is handed out
+anyway. The reply's `message_included` says whether it went in and
+`message_max_bytes` gives the limit. A request without a message is answered
+as before, without those fields.
+
 Each address may make 240 pool requests a minute; past that the pool
 answers HTTP 429 with `code: retry` and a `Retry-After` header. `/pool/jobs`,
 `/pool/submit` and `/pool/stats` are also served on `-publicbind`
@@ -329,7 +343,10 @@ blocks have paid. Weights are decimal strings, not JSON numbers: they can
 be too large for a client that reads numbers as doubles. `getpoolworker` (and `/pool/stats?worker=`) shows the
 worker's `unpaid_weight` and, once the pool has built a job,
 `paid_next_block`: whether a block found now would pay the worker's address;
-and `expected_payment_sats`: how much, on the terms of the last job built.
+and `expected_payment_sats`: how much, on the terms of the last job built. If
+a job on the same tip pays fewer workers to make room for a message, either
+job may find the block: `paid_next_block` is then true only if both would pay
+the address, and `expected_payment_sats` is the smaller payment.
 These change with every share the pool accepts.
 
 ## Real-time targeting

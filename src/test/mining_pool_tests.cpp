@@ -16,6 +16,7 @@
 #include <common/args.h>
 #include <config.h>
 #include <consensus/amount.h>
+#include <consensus/tx_check.h>
 #include <consensus/validation.h>
 #include <core_io.h>
 #include <httprpc.h>
@@ -29,6 +30,7 @@
 #include <lotus_v2/address.h>
 #include <lotus_v2/output.h>
 #include <node/context.h>
+#include <node/miner.h>
 #include <node/snapshot.h>
 #include <policy/block/rtt.h>
 #include <node/ui_interface.h>
@@ -1444,6 +1446,509 @@ BOOST_AUTO_TEST_CASE(coinbase_outputs_survive_wire_round_trip) {
     DataStream reencoded;
     reencoded << decoded;
     BOOST_CHECK_EQUAL(HexStr(reencoded), serialized);
+}
+
+namespace {
+//! The last data push of a native coinbase's data.
+std::vector<uint8_t> LastCoinbasePush(const CTransaction &coinbase) {
+    const CScript script = node::GetCoinbaseScript(coinbase);
+    CScript::const_iterator pc = script.begin();
+    std::vector<uint8_t> last, data;
+    opcodetype op;
+    while (script.GetOp(pc, op, data)) {
+        last = data;
+    }
+    return last;
+}
+
+//! More workers with one share each than a coinbase has room to pay.
+std::vector<std::string>
+ShareFromEachOf230Workers(node::NodeContext &node,
+                          node::MiningPoolManager &pool) {
+    std::vector<std::string> addresses;
+    for (size_t i = 0; i < 230; ++i) {
+        CKey key;
+        key.MakeNewKey(true);
+        addresses.push_back(NativeAddress(key));
+        lotus::v2::node::PoolJob job;
+        lotus::v2::node::PoolWorker worker;
+        pool.GetMiningJobJSON(GetConfig(), node, addresses.back(), &job,
+                              &worker);
+        const auto result = pool.SubmitShare(
+            GetConfig(), node, job.job_id, addresses.back(), std::nullopt,
+            FindShareNonce(job.header_134, worker.nonce_prefix,
+                           worker.share_target, job.network_target, true));
+        BOOST_REQUIRE(result.accepted && !result.block_found);
+    }
+    return addresses;
+}
+
+//! What a job's coinbase pays its workers, having checked that it pays each
+//! worker whose work it takes once, and the worker reward exactly.
+std::map<lotus::v2::node::PoolPayee, Amount>
+PaidWorkers(const lotus::v2::node::PoolJob &job) {
+    std::set<lotus::v2::node::PoolPayee> payees;
+    for (const auto &item : job.work) {
+        payees.insert(item.payee);
+    }
+    std::map<lotus::v2::node::PoolPayee, Amount> out;
+    Amount total = Amount::zero();
+    for (const CTxOut &o : job.coinbase_tx->vout) {
+        if (payees.count(o.vBranches.at(0))) {
+            BOOST_CHECK(out.emplace(o.vBranches.at(0), o.nValue).second);
+            total += o.nValue;
+        }
+    }
+    BOOST_CHECK_EQUAL(out.size(), payees.size());
+    BOOST_CHECK(total == job.worker_reward);
+    BOOST_CHECK(job.worker_reward + job.operator_commission ==
+                job.block_reward);
+    BOOST_CHECK_LE(::GetSerializeSize(*job.coinbase_tx),
+                   lotus::v2::MAX_COINBASE_BYTES);
+    return out;
+}
+} // namespace
+
+// A worker's message goes in its job's coinbase data, after the payouts,
+// within the coinbase bounds consensus already sets, and a block found on
+// the job carries it. Without a message a job is what it was.
+BOOST_AUTO_TEST_CASE(a_worker_message_goes_in_its_coinbase) {
+    const Config &config = GetConfig();
+    auto pool = node::GetMiningPool(m_node);
+    CKey keyA, keyB;
+    keyA.MakeNewKey(true);
+    keyB.MakeNewKey(true);
+    const std::string addrA = NativeAddress(keyA), addrB = NativeAddress(keyB);
+
+    // Absent: no message fields, and the coinbase data is height, OP_0 and
+    // the job's tag, as before.
+    lotus::v2::node::PoolJob plain;
+    const UniValue plain_json =
+        pool->GetMiningJobJSON(config, m_node, addrA, &plain);
+    BOOST_CHECK(plain_json.find_value("message_included").isNull());
+    BOOST_CHECK(plain_json.find_value("message_max_bytes").isNull());
+    const CScript plain_script = node::GetCoinbaseScript(*plain.coinbase_tx);
+
+    // Present: pushed last, and nothing else changes, payouts included.
+    const std::string text = "Let there be light.";
+    lotus::v2::node::PoolJob with;
+    const UniValue with_json =
+        pool->GetMiningJobJSON(config, m_node, addrA, &with, nullptr, text);
+    BOOST_CHECK(with_json.find_value("message_included").get_bool());
+    BOOST_CHECK_EQUAL(
+        with_json.find_value("message_max_bytes").getInt<uint64_t>(), 1024U);
+    BOOST_CHECK(LastCoinbasePush(*with.coinbase_tx) ==
+                std::vector<uint8_t>(text.begin(), text.end()));
+    BOOST_CHECK_EQUAL(with_json.find_value("coinbase_outputs").write(),
+                      plain_json.find_value("coinbase_outputs").write());
+    BOOST_CHECK_EQUAL(
+        with_json.find_value("worker_reward_sats").getInt<int64_t>(),
+        plain_json.find_value("worker_reward_sats").getInt<int64_t>());
+    BOOST_CHECK(with.coinbase_tx->vout == plain.coinbase_tx->vout);
+    // The same script but for the tag, which names the job.
+    BOOST_CHECK_EQUAL(node::GetCoinbaseScript(*with.coinbase_tx).size(),
+                      plain_script.size() + 1 + text.size());
+
+    // Bytes that are not text are written as they are.
+    const std::string bytes{"\x00\xff\x01 \xc0\x80", 6};
+    lotus::v2::node::PoolJob raw;
+    BOOST_CHECK(
+        pool->GetMiningJobJSON(config, m_node, addrB, &raw, nullptr, bytes)
+            .find_value("message_included")
+            .get_bool());
+    BOOST_CHECK(LastCoinbasePush(*raw.coinbase_tx) ==
+                std::vector<uint8_t>(bytes.begin(), bytes.end()));
+
+    // Longer than the pool takes: the job is handed out without it, and the
+    // reply says how long one may be.
+    const std::string longest(lotus::v2::node::POOL_MAX_MESSAGE_BYTES, 'x');
+    lotus::v2::node::PoolJob too_long, at_limit;
+    const UniValue too_long_json = pool->GetMiningJobJSON(
+        config, m_node, addrA, &too_long, nullptr, longest + "x");
+    BOOST_CHECK(!too_long_json.find_value("message_included").get_bool());
+    BOOST_CHECK_EQUAL(
+        too_long_json.find_value("message_max_bytes").getInt<uint64_t>(),
+        lotus::v2::node::POOL_MAX_MESSAGE_BYTES);
+    BOOST_CHECK_EQUAL(node::GetCoinbaseScript(*too_long.coinbase_tx).size(),
+                      plain_script.size());
+    BOOST_CHECK(too_long.coinbase_tx->vout == plain.coinbase_tx->vout);
+    BOOST_CHECK(pool->GetMiningJobJSON(config, m_node, addrA, &at_limit,
+                                       nullptr, longest)
+                    .find_value("message_included")
+                    .get_bool());
+    BOOST_CHECK(LastCoinbasePush(*at_limit.coinbase_tx) ==
+                std::vector<uint8_t>(longest.begin(), longest.end()));
+    TxValidationState state;
+    BOOST_CHECK(CheckCoinbase(*at_limit.coinbase_tx, state));
+
+    // Two workers, two messages, each in its own job's coinbase; the block
+    // found on B's job carries B's message.
+    lotus::v2::node::PoolJob jobA, jobB;
+    pool->GetMiningJobJSON(config, m_node, addrA, &jobA, nullptr, "from A");
+    const UniValue jsonB =
+        pool->GetMiningJobJSON(config, m_node, addrB, &jobB, nullptr, "from B");
+    BOOST_CHECK(LastCoinbasePush(*jobA.coinbase_tx) ==
+                std::vector<uint8_t>({'f', 'r', 'o', 'm', ' ', 'A'}));
+    BOOST_CHECK(LastCoinbasePush(*jobB.coinbase_tx) ==
+                std::vector<uint8_t>({'f', 'r', 'o', 'm', ' ', 'B'}));
+    BOOST_CHECK(jobA.header_134.hashMerkleRoot !=
+                jobB.header_134.hashMerkleRoot);
+    // The state root is the template's, whoever finds the block.
+    BOOST_CHECK(jobA.header_134.hashStateRoot == jobB.header_134.hashStateRoot);
+
+    CBlockHeader header;
+    BOOST_REQUIRE(
+        DecodeHexBlockHeader(header, jsonB.find_value("header_hex").get_str()));
+    const uint64_t nonce = FindShareNonce(
+        header, jsonB.find_value("nonce_prefix").getInt<uint32_t>(),
+        Uint256FromNumericHex(jsonB.find_value("share_target").get_str()),
+        Uint256FromNumericHex(jsonB.find_value("network_target").get_str()),
+        false);
+    const auto found = pool->SubmitShare(
+        config, m_node, jsonB.find_value("job_id_num").getInt<uint64_t>(),
+        addrB, std::nullopt, nonce);
+    BOOST_REQUIRE(found.accepted);
+    BOOST_REQUIRE(found.block_found);
+    CBlock block;
+    {
+        LOCK(cs_main);
+        const CBlockIndex *tip = m_node.chainman->ActiveTip();
+        BOOST_REQUIRE_EQUAL(tip->GetBlockHash(), found.block_hash);
+        BOOST_REQUIRE(m_node.chainman->m_blockman.ReadBlock(block, *tip));
+    }
+    BOOST_CHECK(LastCoinbasePush(*block.vtx[0]) ==
+                std::vector<uint8_t>({'f', 'r', 'o', 'm', ' ', 'B'}));
+    BOOST_CHECK(block.vtx[0]->vout == jobB.coinbase_tx->vout);
+}
+
+// The room a message has is what both coinbase bounds leave: the data's
+// 8,192 bytes and the coinbase's 10,000.
+// A message goes in only while both coinbase bounds hold with it: the
+// data's 8,192 bytes and the coinbase's 10,000.
+BOOST_AUTO_TEST_CASE(a_coinbase_message_keeps_the_consensus_bounds) {
+    using Pool = node::MiningPoolManager;
+    CMutableTransaction coinbase =
+        node::CreateCoinbaseShell(7, BlockHash(), 1000);
+    node::SetCoinbaseOutputs(
+        coinbase, {V0LeafOutput(Amount::zero(), CScript() << OP_RETURN)});
+    // A push of more than 255 bytes takes three bytes of opcode and length.
+    const size_t data_room = lotus::v2::MAX_COINBASE_DATA_BYTES -
+                             node::GetCoinbaseScript(coinbase).size() - 3;
+    CMutableTransaction fits = coinbase, over = coinbase;
+    BOOST_CHECK(
+        Pool::AppendCoinbaseMessage(fits, std::vector<uint8_t>(data_room, 1)));
+    BOOST_CHECK(!Pool::AppendCoinbaseMessage(
+        over, std::vector<uint8_t>(data_room + 1, 1)));
+    BOOST_CHECK(over == coinbase);
+    // Outputs that leave less make the coinbase size the bound.
+    std::vector<CTxOut> outputs;
+    while (::GetSerializeSize(coinbase) < 9'500) {
+        outputs.push_back(V0LeafOutput(Amount::zero(), CScript() << OP_RETURN));
+        node::SetCoinbaseOutputs(coinbase, outputs);
+    }
+    over = coinbase;
+    BOOST_CHECK(!Pool::AppendCoinbaseMessage(
+        over,
+        std::vector<uint8_t>(lotus::v2::node::POOL_MAX_MESSAGE_BYTES, 1)));
+    BOOST_CHECK(over == coinbase);
+    fits = coinbase;
+    BOOST_CHECK(
+        Pool::AppendCoinbaseMessage(fits, std::vector<uint8_t>(400, 1)));
+    BOOST_CHECK_LE(::GetSerializeSize(fits), lotus::v2::MAX_COINBASE_BYTES);
+    // The layout the explorer reads (explorer/tests/coinbase-data.test.mjs
+    // has these vectors): height, OP_0, the job's 16-byte tag, the message.
+    const std::string text = "Let there be light.";
+    for (const auto &[height, hex] :
+         std::vector<std::pair<int, std::string>>{
+             {1000, "02e8030010" + std::string(32, '1') +
+                        "134c6574207468657265206265206c696768742e"},
+             // Heights whose own bytes are text, "!" and "BA".
+             {33, "01210010" + std::string(32, '1') +
+                      "134c6574207468657265206265206c696768742e"},
+             {16706, "0242410010" + std::string(32, '1') +
+                         "134c6574207468657265206265206c696768742e"},
+             {3, "530010" + std::string(32, '1') +
+                     "134c6574207468657265206265206c696768742e"}}) {
+        CMutableTransaction shell =
+            node::CreateCoinbaseShell(7, BlockHash(), height);
+        node::SetCoinbaseScript(shell, node::GetCoinbaseScript(shell)
+                                           << std::vector<uint8_t>(16, 0x11));
+        node::SetCoinbaseOutputs(
+            shell, {V0LeafOutput(Amount::zero(), CScript() << OP_RETURN)});
+        BOOST_REQUIRE(Pool::AppendCoinbaseMessage(shell, MakeUCharSpan(text)));
+        BOOST_CHECK_EQUAL(HexStr(shell.vin[0].vCoinbaseData), hex);
+    }
+}
+
+// A coinbase full of payouts makes room for a message of the longest the
+// pool takes by paying fewer workers, as the payout rule picks them with
+// fewer outputs. The worker reward is the same, and those left out keep
+// their unpaid work and are paid by the next block.
+BOOST_AUTO_TEST_CASE(a_message_in_a_full_coinbase_defers_the_fewest_payouts) {
+    using lotus::v2::node::PoolJob;
+    using lotus::v2::node::PoolPayee;
+    using lotus::v2::node::PoolWorker;
+    const Config &config = GetConfig();
+    auto pool = node::GetMiningPool(m_node);
+    const std::vector<std::string> addresses =
+        ShareFromEachOf230Workers(m_node, *pool);
+
+    LetRealTimeTargetPass();
+    const std::string longest(lotus::v2::node::POOL_MAX_MESSAGE_BYTES, 'm');
+    PoolJob full, with;
+    PoolWorker worker;
+    const UniValue full_json =
+        pool->GetMiningJobJSON(config, m_node, addresses[0], &full);
+    const UniValue with_json = pool->GetMiningJobJSON(
+        config, m_node, addresses[0], &with, &worker, longest);
+    BOOST_REQUIRE(with_json.find_value("message_included").get_bool());
+    BOOST_CHECK(LastCoinbasePush(*with.coinbase_tx) ==
+                std::vector<uint8_t>(longest.begin(), longest.end()));
+    const auto paid_full = PaidWorkers(full), paid_with = PaidWorkers(with);
+    // Without a message the coinbase is the height, OP_0, the job's tag and
+    // the payouts, and nothing else.
+    BOOST_CHECK(full_json.find_value("message_included").isNull());
+    CMutableTransaction bare = node::CreateCoinbaseShell(
+        7, full.parent_id, int(full.header_134.nHeight));
+    node::SetCoinbaseScript(bare, node::GetCoinbaseScript(bare)
+                                      << LastCoinbasePush(*full.coinbase_tx));
+    const auto &full_outputs = full.coinbase_tx->vout;
+    node::SetCoinbaseOutputs(bare, {full_outputs.begin(), full_outputs.end()});
+    BOOST_CHECK(CTransaction(bare) == *full.coinbase_tx);
+    // One worker more would not have fitted beside the message.
+    BOOST_CHECK_GT(::GetSerializeSize(*with.coinbase_tx) + 2 + 45,
+                   lotus::v2::MAX_COINBASE_BYTES);
+    // The message did not fit beside the full payouts.
+    BOOST_REQUIRE_GT(::GetSerializeSize(*full.coinbase_tx) + longest.size(),
+                     lotus::v2::MAX_COINBASE_BYTES);
+    // Fewer paid, by no more than the message takes, the same reward.
+    BOOST_CHECK_LT(paid_with.size(), paid_full.size());
+    const size_t deferred_count = paid_full.size() - paid_with.size();
+    BOOST_TEST_MESSAGE("payouts deferred: " << deferred_count);
+    BOOST_CHECK_LE(deferred_count, 23U);
+    BOOST_CHECK(with.worker_reward == full.worker_reward);
+    BOOST_CHECK(with.block_reward == full.block_reward);
+    std::set<PoolPayee> deferred;
+    for (const auto &[payee, amount] : paid_full) {
+        if (!paid_with.count(payee)) {
+            deferred.insert(payee);
+        }
+    }
+    for (const auto &[payee, amount] : paid_with) {
+        BOOST_CHECK(paid_full.count(payee));
+    }
+    BOOST_CHECK_EQUAL(deferred.size(), deferred_count);
+
+    // Either job may find the block. The statistics say a worker is paid next
+    // only if both pay it, and the smaller payment, whichever job was last.
+    const auto check_stats = [&](const auto &expected) {
+        for (const std::string &address : addresses) {
+            const UniValue stats = pool->GetWorkerStatsJSON(address);
+            const Amount amount = expected(AddressRoot(address));
+            BOOST_CHECK_EQUAL(stats.find_value("paid_next_block").get_bool(),
+                              amount > Amount::zero());
+            BOOST_CHECK_EQUAL(
+                stats.find_value("expected_payment_sats").getInt<int64_t>(),
+                amount / SATOSHI);
+        }
+    };
+    const auto amount_in = [](const std::map<PoolPayee, Amount> &payments,
+                              const PoolPayee &payee) {
+        const auto it = payments.find(payee);
+        return it == payments.end() ? Amount::zero() : it->second;
+    };
+    const auto smaller = [&](const PoolPayee &payee) {
+        return std::min(amount_in(paid_full, payee),
+                        amount_in(paid_with, payee));
+    };
+    check_stats(smaller);
+    pool->GetMiningJobJSON(config, m_node, addresses[2]);
+    check_stats(smaller);
+
+    // The block found on the message's job takes exactly the work its
+    // coinbase pays for: with that put back, the unpaid work is what it was
+    // and the share that found the block. Those deferred keep all of theirs.
+    using lotus::v2::node::PoolUnpaid;
+    const auto find_block = [&](const PoolJob &job, const PoolWorker &finder,
+                                const std::string &address) {
+        const PoolUnpaid before = pool->GetUnpaid().unpaid;
+        const auto found = pool->SubmitShare(
+            config, m_node, job.job_id, address, std::nullopt,
+            FindShareNonce(job.header_134, finder.nonce_prefix,
+                           job.share_target, job.network_target, false));
+        BOOST_REQUIRE(found.accepted && found.block_found);
+        const PoolUnpaid after = pool->GetUnpaid().unpaid;
+        PoolUnpaid restored = after;
+        lotus::v2::node::RestorePoolWork(restored, job.work);
+        const PoolPayee finder_payee = AddressRoot(address);
+        BOOST_CHECK_GT(restored.weight, before.weight);
+        restored.work.erase(finder_payee);
+        PoolUnpaid others = before;
+        others.work.erase(finder_payee);
+        BOOST_CHECK(restored.work == others.work);
+        CBlock block;
+        {
+            LOCK(cs_main);
+            const CBlockIndex *tip = m_node.chainman->ActiveTip();
+            BOOST_REQUIRE_EQUAL(tip->GetBlockHash(), found.block_hash);
+            BOOST_REQUIRE(m_node.chainman->m_blockman.ReadBlock(block, *tip));
+        }
+        BOOST_CHECK(*block.vtx[0] == *job.coinbase_tx);
+        return std::make_pair(before, after);
+    };
+    const auto [before, after] = find_block(with, worker, addresses[0]);
+    for (const PoolPayee &payee : deferred) {
+        if (payee != AddressRoot(addresses[0])) {
+            BOOST_CHECK(after.work.at(payee) == before.work.at(payee));
+        }
+    }
+
+    // The next block, without a message, pays them.
+    LetRealTimeTargetPass();
+    PoolJob next;
+    PoolWorker next_worker;
+    pool->GetMiningJobJSON(config, m_node, addresses[1], &next, &next_worker);
+    const auto paid_next = PaidWorkers(next);
+    for (const PoolPayee &payee : deferred) {
+        BOOST_CHECK(paid_next.count(payee));
+    }
+    // No job on the new tip carries a message.
+    check_stats([&](const PoolPayee &p) { return amount_in(paid_next, p); });
+    find_block(next, next_worker, addresses[1]);
+}
+
+// Payouts deferred for a message stay owed, once, whatever becomes of the job
+// or its block: a restart, a block that leaves the chain and comes back, a
+// block of somebody else's.
+BOOST_AUTO_TEST_CASE(deferred_payouts_survive_restarts_and_reorgs) {
+    using lotus::v2::node::PoolJob;
+    using lotus::v2::node::PoolPayee;
+    using lotus::v2::node::PoolUnpaid;
+    using lotus::v2::node::PoolWorker;
+    const Config &config = GetConfig();
+    ChainstateManager &chainman = *m_node.chainman;
+    const std::vector<std::string> addresses =
+        ShareFromEachOf230Workers(m_node, *node::GetMiningPool(m_node));
+    const std::string longest(lotus::v2::node::POOL_MAX_MESSAGE_BYTES, 'm');
+    const auto unpaid = [&] {
+        auto pool = node::GetMiningPool(m_node);
+        pool->SyncUnpaid(chainman);
+        return pool->GetUnpaid().unpaid;
+    };
+    const auto restart = [&] {
+        node::StopMiningPool(m_node);
+        auto pool = std::make_shared<node::MiningPoolManager>();
+        pool->Configure(*m_node.args, config,
+                        node::PoolUnpaidPath(*m_node.args));
+        std::atomic_store(&m_node.mining_pool, std::move(pool));
+    };
+    PoolWorker worker;
+    const auto new_job = [&](const std::string &message) {
+        LetRealTimeTargetPass();
+        PoolJob job;
+        node::GetMiningPool(m_node)->GetMiningJobJSON(
+            config, m_node, addresses[0], &job, &worker, message);
+        return job;
+    };
+    const auto solve = [&](const PoolJob &job) {
+        return node::GetMiningPool(m_node)->SubmitShare(
+            config, m_node, job.job_id, addresses[0], std::nullopt,
+            FindShareNonce(job.header_134, worker.nonce_prefix,
+                           job.share_target, job.network_target, false));
+    };
+    const auto put_back = [](PoolUnpaid state, const PoolJob &job) {
+        lotus::v2::node::RestorePoolWork(state, job.work);
+        return state;
+    };
+
+    const auto paid_full = PaidWorkers(new_job(""));
+    const PoolJob outstanding = new_job(longest);
+    const auto paid_with = PaidWorkers(outstanding);
+    BOOST_REQUIRE_LT(paid_with.size(), paid_full.size());
+    std::set<PoolPayee> deferred;
+    for (const auto &[payee, amount] : paid_full) {
+        if (!paid_with.count(payee)) {
+            deferred.insert(payee);
+        }
+    }
+
+    // A restart with the job out: nothing is taken for it, its solution is
+    // not known any more, and the same request gets the same payouts.
+    const PoolUnpaid before = unpaid();
+    restart();
+    BOOST_CHECK(!solve(outstanding).accepted);
+    BOOST_CHECK(unpaid() == before);
+    const PoolJob job = new_job(longest);
+    BOOST_CHECK(PaidWorkers(job) == paid_with);
+    BOOST_CHECK(job.work == outstanding.work);
+
+    // Its block is found: it takes the work it pays for, the deferred keep
+    // theirs. Then the block leaves the chain, the node restarts, and the
+    // block comes back.
+    const auto found = solve(job);
+    BOOST_REQUIRE(found.accepted && found.block_found);
+    const PoolUnpaid after = unpaid();
+    for (const PoolPayee &payee : deferred) {
+        if (payee != AddressRoot(addresses[0])) {
+            BOOST_CHECK(after.work.at(payee) == before.work.at(payee));
+        }
+    }
+    CBlockIndex *const pool_block =
+        WITH_LOCK(cs_main, return chainman.ActiveTip());
+    BOOST_REQUIRE_EQUAL(pool_block->GetBlockHash(), found.block_hash);
+    // A job with a message on the pool's block, which is about to be orphaned.
+    const PoolJob on_orphan = new_job(longest);
+    BlockValidationState state;
+    BOOST_REQUIRE(
+        chainman.ActiveChainstate().InvalidateBlock(state, pool_block));
+    const PoolUnpaid orphaned = put_back(after, job);
+    BOOST_CHECK(unpaid() == orphaned);
+    BOOST_CHECK(!solve(on_orphan).accepted);
+    BOOST_CHECK(unpaid() == orphaned);
+    restart();
+    BOOST_CHECK(unpaid() == orphaned);
+    {
+        LOCK(cs_main);
+        chainman.ActiveChainstate().ResetBlockFailureFlags(pool_block);
+    }
+    BOOST_REQUIRE(chainman.ActiveChainstate().ActivateBestChain(state));
+    BOOST_REQUIRE(WITH_LOCK(cs_main, return chainman.ActiveTip()) ==
+                  pool_block);
+    BOOST_CHECK(unpaid() == after);
+
+    // The block is orphaned for good by somebody else's, with a job with a
+    // message out on the tip that block replaces.
+    BOOST_REQUIRE(
+        chainman.ActiveChainstate().InvalidateBlock(state, pool_block));
+    const PoolJob beaten = new_job(longest);
+    CreateAndProcessBlock({}, CScript() << OP_TRUE);
+    BOOST_CHECK(unpaid() == orphaned);
+    BOOST_CHECK(!solve(beaten).accepted);
+    BOOST_CHECK(unpaid() == orphaned);
+
+    // From there every block pays only for work that is unpaid, message or
+    // not, until all those deferred have been paid.
+    for (int i = 0; !deferred.empty(); ++i) {
+        BOOST_REQUIRE_LT(i, 10);
+        const PoolUnpaid owed = unpaid();
+        const PoolJob next = new_job(i % 2 == 0 ? longest : "");
+        for (const auto &[payee, amount] : PaidWorkers(next)) {
+            deferred.erase(payee);
+        }
+        PoolUnpaid scratch = owed;
+        BOOST_CHECK(lotus::v2::node::TakePoolWork(scratch, next.work) ==
+                    next.work);
+        const auto block = solve(next);
+        BOOST_REQUIRE(block.accepted && block.block_found);
+        // What is unpaid now and what was paid is what was unpaid, and the
+        // share that found the block.
+        PoolUnpaid sum = put_back(unpaid(), next);
+        BOOST_CHECK_GT(sum.weight, owed.weight);
+        sum.work.erase(AddressRoot(addresses[0]));
+        PoolUnpaid others = owed;
+        others.work.erase(AddressRoot(addresses[0]));
+        BOOST_CHECK(sum.work == others.work);
+    }
 }
 
 BOOST_AUTO_TEST_CASE(newsletter_subscriber_worker_credits_and_routing) {
