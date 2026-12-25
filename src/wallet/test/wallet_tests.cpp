@@ -762,6 +762,32 @@ BOOST_AUTO_TEST_CASE(LoadReceiveRequests) {
     BOOST_CHECK_EQUAL(values[1], "val_rr1");
 }
 
+// A transaction record stored under an id that is not the transaction's own
+// (a damaged record, or one written by a node of another network, where the
+// same transaction has another id) is reported and left out of the wallet.
+// Kept as a half-filled entry it aborted the node in
+// ReacceptWalletTransactions.
+BOOST_AUTO_TEST_CASE(tx_record_under_another_id_is_not_loaded) {
+    CMutableTransaction mtx;
+    mtx.vin.emplace_back(COutPoint(TxId{uint256::ONE}, 0));
+    mtx.vout.emplace_back(1000 * SATOSHI, CScript() << OP_TRUE);
+    const CWalletTx stored(MakeTransactionRef(mtx));
+    const TxId other_id{uint256::ONE};
+    BOOST_REQUIRE(stored.GetId() != other_id);
+
+    CWallet wallet(m_node.chain.get(), "", CreateMockWalletDatabase());
+    BOOST_REQUIRE(wallet.GetDatabase().MakeBatch()->Write(
+        std::make_pair(DBKeys::TX, other_id), stored));
+
+    BOOST_CHECK(wallet.LoadWallet() == DBErrors::NONCRITICAL_ERROR);
+    // Loading a bad transaction record asks the process for a rescan.
+    BOOST_CHECK(gArgs.GetBoolArg("-rescan", false));
+    gArgs.ClearForcedArg("-rescan");
+    LOCK(wallet.cs_wallet);
+    BOOST_CHECK(wallet.mapWallet.empty());
+    wallet.ReacceptWalletTransactions();
+}
+
 // Test some watch-only LegacyScriptPubKeyMan methods by the procedure of
 // loading (LoadWatchOnly), checking (HaveWatchOnly), getting (GetWatchPubKey)
 // and removing (RemoveWatchOnly) a given PubKey, resp. its corresponding P2PK

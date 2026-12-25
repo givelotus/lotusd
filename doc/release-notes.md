@@ -8,6 +8,15 @@
   20.0.0 node started after the launch time is not affected.
 - **The Windows build compiles again.** The Lotus index service created its
   directory with a POSIX-only call.
+- **A wallet from another network is refused instead of stopping the node.**
+  `restorewallet` or `loadwallet` given a wallet that was last used on another
+  network (for example a testnet backup on mainnet) aborted the node with
+  `Assertion failed: (wtx.GetId() == wtxid)`. A version 7 transaction id
+  includes the network's chain id, so the wallet's records had other ids
+  there. The node now answers with an error naming both genesis blocks, and a
+  wallet transaction record that is not stored under its own id is left out
+  with the usual load warning. To use a key on another network, export and
+  import the key, not the wallet file.
 
 # Lotus 20.0.0-preview.11: before you upgrade
 
