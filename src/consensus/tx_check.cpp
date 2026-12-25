@@ -103,7 +103,8 @@ static bool CheckCoinbaseRules(const CTransaction &tx,
     }
 
     if (tx.nVersion == 7) {
-        if (tx.vin[0].vCoinbaseData.size() > 8192) {
+        if (tx.vin[0].vCoinbaseData.size() >
+            lotus::v2::MAX_COINBASE_DATA_BYTES) {
             return state.Invalid(TxValidationResult::TX_CONSENSUS,
                                  "bad-cb-length");
         }

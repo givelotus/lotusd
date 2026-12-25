@@ -13,6 +13,7 @@
 #include <primitives/blockhash.h>
 #include <primitives/transaction.h>
 #include <script/script.h>
+#include <span.h>
 #include <sync.h>
 #include <uint256.h>
 #include <univalue.h>
@@ -110,6 +111,12 @@ static constexpr size_t POOL_MAX_WORKERS = 16384;
 static constexpr size_t POOL_MAX_WORKER_ID_SIZE = 128;
 /** The largest share submission /pool/submit reads. */
 static constexpr size_t POOL_MAX_SUBMIT_BODY = 4096;
+/**
+ * The longest message a worker may have written into its job's coinbase. A
+ * pool rule, not a consensus one: the job pays fewer workers when that is
+ * what it takes to make room for one this long.
+ */
+static constexpr size_t POOL_MAX_MESSAGE_BYTES = 1024;
 /** A share's weight is its difficulty in units of 1/65536. */
 static constexpr uint64_t POOL_SHARE_WEIGHT_UNIT = 65536;
 /** Unpaid shares are written to disk no more often than this. */
@@ -276,11 +283,32 @@ public:
     void Interrupt();
     void Stop();
 
-    /** Register or retrieve a worker and build a current V2 mining job. */
+    /**
+     * Register or retrieve a worker and build a current V2 mining job.
+     *
+     * A nonempty `message` (any bytes) of at most POOL_MAX_MESSAGE_BYTES is
+     * pushed into the job's coinbase data after the job's tag, so a block
+     * found on the job carries it. When the payouts leave too little room
+     * under the coinbase bounds consensus sets
+     * (lotus::v2::MAX_COINBASE_DATA_BYTES, lotus::v2::MAX_COINBASE_BYTES),
+     * the job pays fewer workers: the payout rule (ComputePoolSettlement)
+     * with just enough fewer worker outputs. Those it leaves out keep their
+     * unpaid work. A longer message is left out and the job handed out
+     * without it. The reply says whether it went in ("message_included")
+     * and the most it may be ("message_max_bytes").
+     */
     UniValue GetMiningJobJSON(const Config &config, ::node::NodeContext &node,
                               const std::string &worker_id,
                               PoolJob *out_job = nullptr,
-                              PoolWorker *out_worker = nullptr);
+                              PoolWorker *out_worker = nullptr,
+                              const std::string &message = {});
+
+    /**
+     * Push `message` into the coinbase's data if both coinbase bounds still
+     * hold with it; returns whether it did. Nothing changes if not.
+     */
+    static bool AppendCoinbaseMessage(CMutableTransaction &coinbase,
+                                      Span<const uint8_t> message);
 
     /** Format a job JSON string as an SSE `event: job\ndata: ...\n\n` frame. */
     static std::string FormatSSEJobEvent(const UniValue &job_json);
@@ -403,6 +431,10 @@ private:
         Amount dust;
     };
     std::optional<JobTerms> m_last_job_terms;
+    //! The parent of the last job on which a message left room for fewer
+    //! worker outputs, and the fewest that any job on that parent had. A
+    //! block found on such a job pays fewer workers than the terms above.
+    std::optional<std::pair<BlockHash, size_t>> m_fewest_worker_outputs;
     /**
      * What a block found now pays on those terms: the payout rule
      * (ComputePoolSettlement) on the unpaid shares. When the rule pays

@@ -408,7 +408,8 @@ inline void UnserializeTransaction(TxType &tx, Stream &s) {
                 if (in.has_coinbase_data) {
                     s >> in.coinbase_data;
                     if (in.coinbase_data.empty() ||
-                        in.coinbase_data.size() > 8192) {
+                        in.coinbase_data.size() >
+                            lotus::v2::MAX_COINBASE_DATA_BYTES) {
                         throw std::ios_base::failure(
                             "invalid coinbase data size");
                     }
