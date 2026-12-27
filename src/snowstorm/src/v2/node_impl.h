@@ -158,7 +158,7 @@ struct PeerState {
     std::uint32_t fault_marks{};
     std::uint32_t refusal_marks{};
     std::uint32_t claims{};
-    bool compatible{};
+    std::uint8_t version{};  // §11.6: what it is polled in, 0 when this node speaks none of its versions.
     bool pollable{};
     bool quota_reported{};
     bool over_mark_quota{};
@@ -251,6 +251,36 @@ struct Round {
     std::vector<Slot> slots;
     std::vector<RetainedReply> retained;
     RoundSizingSummary sizing;
+    RoundSizingSummary candidate_sizing;
+};
+/** §6.7 [v5.46]: what one section of a version 4 reply says of its sender's set: a reference the poller
+ * holds, and the IDs known to be in it beyond or missing from it. */
+struct SectionView {
+    bool complete{};  // The whole set is known.
+    std::uint64_t cells{};  // Received, for a sketch.
+    std::uint64_t floor{};  // §6.8: the least the difference can be, for a sketch not decoded whole.
+    std::span<const ShortId> reference;
+    std::vector<ShortId> plus, minus;  // Ascending.
+};
+/** Reads a SectionView for IDs asked in ascending order, in one pass over its lists. */
+class SectionWalk {
+public:
+    enum class Known { member, absent, unknown };
+    explicit SectionWalk(const SectionView &view) : view_(view) {}
+    Known at(ShortId id) {
+        const bool plus = step(view_.plus, plus_, id), minus = step(view_.minus, minus_, id), held = step(view_.reference, held_, id);
+        if (plus) return Known::member;
+        if (minus) return Known::absent;
+        return !view_.complete ? Known::unknown : held ? Known::member : Known::absent;
+    }
+
+private:
+    static bool step(std::span<const ShortId> list, std::size_t &at, ShortId id) {
+        while (at < list.size() && list[at] < id) ++at;
+        return at < list.size() && list[at] == id;
+    }
+    const SectionView &view_;
+    std::size_t plus_{}, minus_{}, held_{};
 };
 /** §6.4 step 6: what a responder has worked out when it builds its reply. */
 struct BatchRecord;
@@ -515,6 +545,9 @@ private:
     bool prepare_prefix(detail::PeerState &state, std::uint64_t end);
     bool encode_probe(detail::PeerState &state, std::span<const SymbolIndex> indices, std::vector<Cell> &out);
     bool reserve_sketch(std::uint64_t cells);
+    std::span<const Cell> candidate_cells(std::span<const ShortId> ids, std::size_t length, std::uint64_t *work);
+    bool answer_differences(PeerId peer, const detail::PollAnswer &answer, SetSection candidates, std::uint64_t candidate_length);
+    SetSection candidate_section(const Poll &poll, detail::PeerState &state, std::span<const ShortId> candidates, bool same, std::uint64_t &cells);
     std::uint64_t fallback_length(const detail::PollAnswer &answer) const;
     bool encode_raw(const detail::PollAnswer &answer, std::uint64_t length, std::vector<Cell> &out);
     bool encode_own_prefix(std::uint64_t cells, std::vector<Cell> &out);
@@ -539,6 +572,9 @@ private:
     void repair_summary(const Nonce &nonce, std::span<const BodyPtr> bodies, RepairRange range, RepairRangeReply &out, bool list_hashes) const;
     void collect_candidate_bodies(const detail::BatchRecord *history, std::vector<BodyPtr> &out) const;
     void handle_match(detail::Slot &slot, const ReplyMatch &reply);
+    void handle_set_reply(std::size_t slot_index, const SetReply &reply);
+    bool read_section(const SetSection &section, const Nonce &nonce, std::span<const ShortId> polled, std::span<const ShortId> reference,
+                      std::span<const Cell> mine, detail::Slot &slot, detail::SectionView &view, std::vector<IndexedCell> &residual, bool commit);
     // --- node_v3.cpp: wire version 3's replies.
     void handle_diff(detail::Slot &slot, const ReplyDiff &reply);
     void handle_fallback(std::size_t slot_index, const Reply &reply);
@@ -554,6 +590,7 @@ private:
     Time earliest_round_open() const;
     bool can_open_round() const noexcept;
     void open_round();
+    void add_candidates(Poll &poll);
     void end_round(Time logical_end);
     void score_items(std::vector<TxKey> &seeds);
     void apply_final_out(ShortId id);
@@ -588,6 +625,8 @@ private:
     std::shared_ptr<const CommitmentFunction> commitment_;
     std::shared_ptr<const SizingModel> sizing_model_;
     std::shared_ptr<SizingPolicy> sizing_policy_;
+    /** §6.8 [v5.46]: the built-in policy for the candidates a poll and its replies encode. */
+    std::shared_ptr<SizingPolicy> candidate_policy_;
     std::uint64_t peer_rate_{}, peer_burst_{}, peer_start_{}, poll_base_{}, node_rate_{}, node_burst_{};
 
     // One-call state.
@@ -718,11 +757,15 @@ private:
     detail::Round round_;
     detail::RoundMemory memory_;
     std::optional<PollShape> next_shape_;
+    std::optional<PollShape> next_candidate_shape_;
     // §6.7: Ref's IDs and Encode(Ref) over a dense prefix, kept by ref_delta, so that replies of one
     // round don't each encode the whole reference. Peer-chosen IDs reach these only through Ref.
     std::vector<ShortId> reference_ids_;
     bool reference_ids_valid_{};
     std::vector<Cell> reference_cells_;
+    /** §12 [v5.46]: the encoding of the last candidate set asked for. */
+    std::vector<ShortId> encoded_candidates_;
+    std::vector<Cell> candidate_cells_;
     std::uint64_t prefix_cells_{};  // §6.8: once nonzero, this epoch never returns to probing.
     std::optional<Time> scheduled_at_;
 

@@ -16,7 +16,7 @@ bool SnowstormNode::Impl::over_quota(PeerId donor) const {
 }
 bool SnowstormNode::Impl::usable_donor(ShortId id, PeerId peer) const {
     const auto found = peers_.find(peer);
-    return found != peers_.end() && found->second.compatible && unavailable_.count({peer, id}) == 0;
+    return found != peers_.end() && found->second.version != 0 && unavailable_.count({peer, id}) == 0;
 }
 /** §7.2: up to min(D,8) usable donors in discovery order. Registration is uncharged. */
 void SnowstormNode::Impl::register_donor(ShortId id, Record &record, PeerId donor) {

@@ -103,6 +103,8 @@ Actions on_tip(SnowstormNode &node, TipChanged tip, Time now) {
     for (PeerId peer = first; peer < first + PEERS; ++peer) node.apply(PeerDisconnected{peer}, now);
     return actions;
 }
+/** Which of a Net's nodes speak wire version 4: all of them, so every networked case covers it. */
+bool net_speaks_differences(std::size_t) { return true; }
 /** A small deterministic network with one latency, and a host that fetches from a shared pool. */
 struct Net {
     struct Pending {
@@ -139,7 +141,9 @@ struct Net {
     /** `linked`, if given, is the topology: nodes i and j share one link when it holds for them, and
      * `peers` is ignored. It must be symmetric. */
     explicit Net(std::size_t count, std::uint64_t seed = 1, std::function<void(Config &)> tune = {}, std::size_t peers = PEERS,
-                 std::function<bool(std::size_t, std::size_t)> linked = {}) {
+                 std::function<bool(std::size_t, std::size_t)> linked = {}, std::function<bool(std::size_t)> differences = net_speaks_differences) {
+        // Two nodes use version 4 when both speak it.
+        const auto version = [&](std::size_t i, std::size_t j) { return differences(i) && differences(j) ? WIRE_VERSION_DIFFERENCES : WIRE_VERSION; };
         for (std::size_t i = 0; i < count; ++i) {
             auto config = base_config(seed + i);
             if (tune) tune(config);
@@ -155,7 +159,7 @@ struct Net {
         for (std::size_t i = 0; i < count; ++i) {
             for (std::size_t link = 0; link < links; ++link) {
                 for (std::size_t j = 0; j < count; ++j) {
-                    if (i != j && (!linked || linked(i, j))) drive(i, PeerConnected{static_cast<PeerId>(link * count + j + 1), {WIRE_VERSION, 100, true}});
+                    if (i != j && (!linked || linked(i, j))) drive(i, PeerConnected{static_cast<PeerId>(link * count + j + 1), {version(i, j), 100, true}});
                 }
             }
         }
@@ -9100,6 +9104,392 @@ BOOST_AUTO_TEST_CASE(a_set_larger_than_a_message_can_list_is_answered) {
 BOOST_AUTO_TEST_CASE(the_largest_limit_costs_nothing_until_it_is_used) {
     const auto start = [](std::uint64_t m) { return SnowstormNode(base_config(1, m)).stats().total_requested_bytes; };
     BOOST_CHECK_EQUAL(start(MAX_SET_SIZE), start(65536));
+}
+namespace {
+std::vector<Cell> cells_of(const std::vector<ShortId> &ids, std::size_t length) {
+    std::vector<Cell> cells(length);
+    for (const auto id : ids) {
+        ScheduleIterator iterator(id, length - 1);
+        while (const auto index = iterator.next()) (void)cell_add(cells[static_cast<std::size_t>(*index)], item_powers(id), Sign::positive);
+    }
+    return cells;
+}
+std::vector<ShortId> without(const std::vector<ShortId> &ids, const std::vector<ShortId> &less) {
+    std::vector<ShortId> out;
+    std::set_difference(ids.begin(), ids.end(), less.begin(), less.end(), std::back_inserter(out));
+    return out;
+}
+SetSection difference_section(const Nonce &nonce, const std::vector<ShortId> &polled, const std::vector<ShortId> &theirs) {
+    SetSection section;
+    section.size = theirs.size();
+    section.check = basis_check(nonce, theirs);
+    section.added = without(theirs, polled);
+    section.removed = without(polled, theirs);
+    return section;
+}
+SetSection sketch_section(const std::vector<ShortId> &theirs, std::size_t length) {
+    SetSection section;
+    section.size = theirs.size();
+    section.form = SectionForm::sketch;
+    section.cells = cells_of(theirs, length);
+    return section;
+}
+SetSection list_section(const std::vector<ShortId> &theirs) {
+    SetSection section;
+    section.size = theirs.size();
+    section.form = SectionForm::list;
+    section.added = theirs;
+    return section;
+}
+/** The polls of one opened round, by peer, and what the node advertised and voted for in it. */
+struct Exchange {
+    std::vector<std::pair<PeerId, Poll>> polls;
+    std::vector<ShortId> advertised, candidates;
+};
+Exchange exchange(SnowstormNode &node, Time now) {
+    Exchange out;
+    for (const auto &action : node.apply(TimerFired{}, now)) {
+        if (const auto *send = std::get_if<Send>(&action)) out.polls.emplace_back(send->peer, std::get<Poll>(*parse(send->bytes).message));
+    }
+    const auto stats = node.stats();
+    BOOST_REQUIRE(stats.round.open);
+    out.advertised = stats.advertised_ids;
+    out.candidates = without(stats.advertised_ids, stats.exclusions);
+    return out;
+}
+std::vector<std::tuple<ShortId, bool, std::uint64_t, std::uint64_t, std::uint64_t, std::uint64_t, int>> standing(const Stats &stats) {
+    std::vector<std::tuple<ShortId, bool, std::uint64_t, std::uint64_t, std::uint64_t, std::uint64_t, int>> out;
+    for (const auto &item : stats.items) {
+        out.emplace_back(item.item, std::binary_search(stats.exclusions.begin(), stats.exclusions.end(), item.item), item.count_in, item.count_out, item.run_length, item.run_score,
+                         static_cast<int>(item.finality));
+    }
+    return out;
+}
+} // namespace
+/** §11.6 [v5.46]: each peer is polled in the version it speaks, in one round, with one set. A poll is
+ * answered in its own version, and a frame above a peer's version is ignored without a penalty. */
+BOOST_AUTO_TEST_CASE(one_round_polls_each_peer_in_its_own_version) {
+    SnowstormNode node(base_config(1));
+    for (PeerId peer = 1; peer <= PEERS; ++peer) {
+        node.apply(PeerConnected{peer, {peer % 2 == 0 ? WIRE_VERSION_DIFFERENCES : WIRE_VERSION, 100, true}}, 0);
+    }
+    node.apply(tip_event({{tx(1), 1}, {tx(2), 2}}), 1);
+    const auto round = exchange(node, 1000001);
+    BOOST_REQUIRE_EQUAL(round.polls.size(), PEERS);
+    for (const auto &[peer, poll] : round.polls) {
+        BOOST_CHECK_EQUAL(poll.header.version, peer % 2 == 0 ? WIRE_VERSION_DIFFERENCES : WIRE_VERSION);
+        BOOST_CHECK(poll.root == round.polls[0].second.root);
+        BOOST_CHECK_EQUAL(poll.set_size, 2U);
+    }
+    const auto version_of = [&](PeerId peer, std::uint8_t version) -> int {
+        auto poll = prefix_poll(node.stats(), 0, 4);
+        poll.header.version = version;
+        const auto actions = node.apply(WireMessage{peer, frame(poll)}, 1000002);
+        for (const auto &action : actions) {
+            BOOST_CHECK(!std::get_if<PeerMisbehaved>(&action));
+            if (const auto *send = std::get_if<Send>(&action)) return send->bytes[0];
+        }
+        return 0;
+    };
+    BOOST_CHECK_EQUAL(version_of(2, WIRE_VERSION_DIFFERENCES), 4);
+    BOOST_CHECK_EQUAL(version_of(2, WIRE_VERSION), 3);
+    BOOST_CHECK_EQUAL(version_of(1, WIRE_VERSION), 3);
+    BOOST_CHECK_EQUAL(version_of(1, WIRE_VERSION_DIFFERENCES), 0);
+}
+/** §6.6 [v5.46]: what a reply says decides its votes, and not the version or the form that says it. Two
+ * nodes with one seed hear the same sets for many rounds, one in version 3 and one in version 4, in
+ * every form each version has, short sketches among them. They stand alike after each round. */
+BOOST_AUTO_TEST_CASE(both_versions_cast_the_same_votes) {
+    for (std::uint64_t seed = 1; seed <= 6; ++seed) {
+        SnowstormNode older(base_config(seed)), newer(base_config(seed));
+        for (PeerId peer = 1; peer <= PEERS; ++peer) {
+            older.apply(PeerConnected{peer, {WIRE_VERSION, 100, true}}, 0);
+            newer.apply(PeerConnected{peer, {WIRE_VERSION_DIFFERENCES, 100, true}}, 0);
+        }
+        std::vector<AdmittedEntry> entries;
+        for (std::uint64_t i = 0; i < 90; ++i) entries.push_back({tx(1 + i), 1 + i});
+        older.apply(tip_event(entries), 1);
+        newer.apply(tip_event(entries), 1);
+        std::uint64_t random = seed;
+        const auto draw = [&](std::uint64_t below) {
+            random = random * 6364136223846793005ULL + 1442695040888963407ULL;
+            return (random >> 33) % below;
+        };
+        std::size_t against{}, undecoded{};
+        Time now = 1;
+        for (int step = 0; step < 25; ++step) {
+            now += 1000000;
+            const auto a = exchange(older, now), b = exchange(newer, now);
+            BOOST_REQUIRE_EQUAL(a.polls.size(), b.polls.size());
+            BOOST_REQUIRE(a.advertised == b.advertised && a.candidates == b.candidates);
+            against = std::max(against, a.advertised.size() - a.candidates.size());
+            for (const auto &[peer, poll] : b.polls) BOOST_REQUIRE_EQUAL(poll.candidate_count, b.candidates.size());
+            // How many of 100 peers hold each item, and vote for it, this round.
+            std::map<ShortId, std::pair<std::uint64_t, std::uint64_t>> likes;
+            auto known = a.advertised;
+            for (int i = 0; i < 3; ++i) known.push_back(id_of(tx(100000 + 100 * seed + draw(8))));
+            std::sort(known.begin(), known.end());
+            known.erase(std::unique(known.begin(), known.end()), known.end());
+            for (const auto id : known) likes[id] = {60 + draw(41), draw(3) == 0 ? 25 + draw(50) : 90 + draw(11)};
+            for (std::size_t slot = 0; slot < a.polls.size(); ++slot) {
+                const auto &[peer, old_poll] = a.polls[slot];
+                const auto &[other, new_poll] = b.polls[slot];
+                BOOST_REQUIRE(peer == other && old_poll.nonce == new_poll.nonce);
+                // 512 cells decode any of these sets, and a few decode a part of one or nothing. With such a
+                // sketch every item of the set is a candidate: version 4 would otherwise still learn the
+                // candidates, and cast votes that version 3 can't.
+                const bool as_difference = draw(3) == 0;
+                const auto length = as_difference || draw(2) == 0 ? 512 : 1 + draw(60);
+                std::vector<ShortId> set, exclusions;
+                for (const auto id : known) {
+                    if (draw(100) >= likes[id].first) continue;
+                    set.push_back(id);
+                    if (length == 512 && draw(100) >= likes[id].second) exclusions.push_back(id);
+                }
+                Root root;
+                root.fill(static_cast<Byte>(0x80 + slot));
+                SetReply reply;
+                reply.header = new_poll.header;
+                reply.root_vote = root;
+                const auto candidates = without(set, exclusions);
+                switch (exclusions.empty() ? 3 : draw(3)) {
+                case 0: reply.candidates = list_section(candidates); break;
+                case 1: reply.candidates = difference_section(new_poll.nonce, b.candidates, candidates); break;
+                case 2: reply.candidates = sketch_section(candidates, 512); break;
+                default:
+                    reply.candidates.size = set.size();
+                    reply.candidates.form = SectionForm::same;
+                    break;
+                }
+                Message old_reply;
+                if (as_difference) {
+                    auto diff = diff_for(old_poll, a.advertised, set);
+                    diff.root_vote = root;
+                    diff.exclusion_count = exclusions.size();
+                    for (const auto id : exclusions) for (int i = 0; i < 8; ++i) diff.exclusion_payload.push_back(static_cast<Byte>(id >> (8 * i)));
+                    old_reply = diff;
+                    reply.set = difference_section(new_poll.nonce, b.advertised, set);
+                } else {
+                    Reply full;
+                    full.header = old_poll.header;
+                    full.root_vote = root;
+                    full.set_size = set.size();
+                    full.exclusions = exclusions;
+                    full.cells = cells_of(set, length);
+                    old_reply = full;
+                    reply.set = sketch_section(set, length);
+                    undecoded += length < 40;
+                }
+                older.apply(WireMessage{peer, frame(old_reply)}, now + 1);
+                newer.apply(WireMessage{peer, frame(reply)}, now + 1);
+            }
+            const auto x = older.stats(), y = newer.stats();
+            BOOST_REQUIRE_EQUAL(x.epoch, y.epoch);
+            BOOST_REQUIRE(standing(x) == standing(y));
+            BOOST_REQUIRE_EQUAL(x.counters.fallback_decoded_partial, y.counters.fallback_decoded_partial);
+            BOOST_REQUIRE_EQUAL(x.counters.fallback_decoded_full, y.counters.fallback_decoded_full);
+            BOOST_REQUIRE_EQUAL(x.counters.reconstruction_mismatches + y.counters.reconstruction_mismatches, 0U);
+        }
+        BOOST_CHECK_GT(against, 0U);
+        BOOST_CHECK_GT(undecoded, 0U);
+    }
+}
+/** §6.6 [v5.46]: the candidates settle every vote, also when the set doesn't decode. Candidates too many
+ * for the cells that came leave their items in doubt, so those abstain, and an item known to be missing
+ * from the set still draws NO. */
+BOOST_AUTO_TEST_CASE(the_candidates_settle_the_votes) {
+    for (const bool settled : {true, false}) {
+        SnowstormNode node(base_config(1));
+        for (PeerId peer = 1; peer <= PEERS; ++peer) node.apply(PeerConnected{peer, {WIRE_VERSION_DIFFERENCES, 100, true}}, 0);
+        std::vector<AdmittedEntry> entries;
+        for (std::uint64_t i = 0; i < 80; ++i) entries.push_back({tx(1 + i), 1 + i});
+        node.apply(tip_event(std::move(entries)), 1);
+        const auto round = exchange(node, 1000001);
+        const auto &ids = round.advertised;
+        // They lack the first item, and vote against the 40 after it.
+        std::vector<ShortId> theirs(ids.begin() + 1, ids.end());
+        const std::vector<ShortId> candidates(ids.begin() + 41, ids.end());
+        if (settled) for (std::uint64_t i = 0; i < 60; ++i) theirs.push_back(id_of(tx(1000 + i)));
+        std::sort(theirs.begin(), theirs.end());
+        for (const auto &[peer, poll] : round.polls) {
+            SetReply reply;
+            reply.header = poll.header;
+            reply.root_vote.fill(0x77);
+            reply.set = settled ? sketch_section(theirs, 2) : difference_section(poll.nonce, ids, theirs);
+            reply.candidates = sketch_section(candidates, settled ? 512 : 2);
+            for (const auto &action : node.apply(WireMessage{peer, frame(reply)}, 1000002)) BOOST_CHECK(!std::get_if<PeerMisbehaved>(&action));
+        }
+        const auto stats = node.stats();
+        BOOST_CHECK(!stats.round.open);
+        BOOST_CHECK(stats.exclusions == std::vector<ShortId>(ids.begin(), ids.begin() + (settled ? 41 : 1)));
+        for (const auto &item : stats.items) {
+            const auto at = std::lower_bound(ids.begin(), ids.end(), item.item) - ids.begin();
+            BOOST_CHECK_EQUAL(item.count_in, settled && at >= 41 ? 1U : 0U);
+            BOOST_CHECK_EQUAL(item.count_out, at == 0 || (settled && at < 41) ? 1U : 0U);
+        }
+    }
+}
+/** §§6.4, 12 [v5.46]: a node that votes against 270,000 transactions, more than one message can list, and
+ * for 130,000. A version 3 poll draws an abstention. A version 4 poll that is 20 candidates off gets the
+ * 20. One that knows nothing gets all 130,000 as a list, which settles every vote, and what fits beside
+ * it of the set's cells. */
+BOOST_AUTO_TEST_CASE(more_exclusions_than_a_message_can_list_are_answered) {
+    constexpr std::size_t SIZE = 400000, AGAINST = 270000;
+    static_assert(AGAINST > MAX_WINDOW_SET);
+    SnowstormNode node(base_config(1, Config{}.max_set_size));
+    for (PeerId peer = 1; peer <= PEERS; ++peer) node.apply(PeerConnected{peer, {WIRE_VERSION_DIFFERENCES, 100, true}}, 0);
+    node.apply(PeerConnected{PEERS + 1, {WIRE_VERSION, 100, false}}, 0);
+    std::vector<AdmittedEntry> entries;
+    for (std::size_t i = 0; i < SIZE; ++i) entries.push_back({tx(1 + i), 1 + i});
+    node.apply(tip_event(std::move(entries)), 1);
+    // Half of the peers vote against each half of the 270,000. An item stays in only with 24 of 37 (§8.2).
+    Time now = 10000001;
+    const auto round = exchange(node, now);
+    const auto &ids = round.advertised;
+    BOOST_REQUIRE_EQUAL(ids.size(), SIZE);
+    for (const auto &[peer, poll] : round.polls) {
+        SetReply reply;
+        reply.header = poll.header;
+        reply.root_vote.fill(0x77);
+        reply.set = difference_section(poll.nonce, ids, ids);
+        const auto first = ids.begin() + (peer % 2) * (AGAINST / 2);
+        reply.candidates = difference_section(poll.nonce, ids, without(ids, {first, first + AGAINST / 2}));
+        node.apply(WireMessage{peer, frame(reply)}, now + 1);
+    }
+    const auto stats = node.stats();
+    BOOST_REQUIRE_EQUAL(stats.exclusions.size(), AGAINST);
+    BOOST_CHECK(abstain_reason(node.apply(WireMessage{PEERS + 1, frame(prefix_poll(stats, SIZE, 256))}, now + 2)) == AbstainReason::resource_limited);
+    auto poll = prefix_poll(stats, SIZE, 256);
+    poll.header.version = WIRE_VERSION_DIFFERENCES;
+    const auto ask = [&](const std::vector<ShortId> &set, const std::vector<ShortId> &candidates) {
+        poll.set_size = set.size();
+        poll.cells = cells_of(set, 256);
+        poll.candidate_count = candidates.size();
+        poll.candidate_cells = cells_of(candidates, 256);
+        // The first calls may only extend the set's cells: see a_set_larger_than_a_message_can_list_is_answered.
+        for (int asked = 0; asked < 12; ++asked) {
+            now += 10000000;
+            ++poll.header.poll_id;
+            for (const auto &action : node.apply(WireMessage{1, frame(poll)}, now)) {
+                const auto *send = std::get_if<Send>(&action);
+                if (send == nullptr || send->peer != 1) continue;
+                const auto parsed = parse(send->bytes);
+                BOOST_REQUIRE(parsed.error == ParseError::ok);
+                if (const auto *reply = std::get_if<SetReply>(&*parsed.message)) return std::pair(*reply, send->bytes.size());
+            }
+        }
+        BOOST_FAIL("every poll drew an abstention");
+        return std::pair(SetReply{}, std::size_t{});
+    };
+    const auto near = ask(ids, std::vector<ShortId>(ids.begin() + AGAINST + 20, ids.end()));
+    BOOST_CHECK(near.first.candidates.form == SectionForm::difference);
+    BOOST_CHECK(near.first.candidates.added == std::vector<ShortId>(ids.begin() + AGAINST, ids.begin() + AGAINST + 20));
+    BOOST_CHECK(near.first.candidates.removed.empty());
+    BOOST_CHECK_EQUAL(near.first.candidates.size, SIZE - AGAINST);
+    BOOST_CHECK_LT(near.second, 500U);
+    const auto far = ask({ids[0], ids[1]}, {ids[0]});
+    BOOST_CHECK(far.first.candidates.form == SectionForm::list);
+    BOOST_CHECK(far.first.candidates.added == std::vector<ShortId>(ids.begin() + AGAINST, ids.end()));
+    BOOST_CHECK(far.first.set.form == SectionForm::sketch);
+    BOOST_CHECK_LE(far.second, MAX_MESSAGE_BYTES);
+}
+/** §§8.3, 8.4: a network of both versions where an old peer has more exclusions than its reply can list,
+ * and abstains. A round that polls enough new peers still counts, for less the fewer they are. Of 37
+ * polled, a batch freezes in 3 rounds with none silent, 5 with 6, 36 with 10, about 260 with 13, and
+ * never with 14, though a round needs only 23 matches to succeed. */
+BOOST_AUTO_TEST_CASE(new_nodes_agree_while_enough_of_them_are_polled) {
+    const auto freezes = [](std::size_t silent) {
+        SnowstormNode node(base_config(1));
+        for (PeerId peer = 1; peer <= PEERS; ++peer) {
+            node.apply(PeerConnected{peer, {peer <= silent ? WIRE_VERSION : WIRE_VERSION_DIFFERENCES, 100, true}}, 0);
+        }
+        node.apply(tip_event({{tx(1), 1}, {tx(2), 2}}), 1);
+        Time now = 1;
+        for (int step = 1; step <= 500; ++step) {
+            now += 1000000;
+            const auto round = exchange(node, now);
+            for (const auto &[peer, poll] : round.polls) {
+                const Message answer = peer <= silent ? Message{ReplyAbstain{poll.header, AbstainReason::resource_limited}}
+                                                      : Message{ReplyMatch{poll.header, candidate_proof(poll.nonce, round.candidates)}};
+                for (const auto &action : node.apply(WireMessage{peer, frame(answer)}, now + 1)) if (std::get_if<Frozen>(&action)) return step;
+            }
+        }
+        return 0;
+    };
+    BOOST_CHECK_EQUAL(freezes(0), 3);
+    BOOST_CHECK_EQUAL(freezes(6), 5);
+    BOOST_CHECK_EQUAL(freezes(10), 36);
+    BOOST_CHECK_GT(freezes(13), 36);
+    BOOST_CHECK_EQUAL(freezes(14), 0);
+}
+/** Nodes of both versions agree with each other whatever the mix, and nobody is faulted. */
+BOOST_AUTO_TEST_CASE(old_and_new_nodes_agree_on_one_batch) {
+    for (const std::size_t old : {std::size_t{0}, std::size_t{1}, std::size_t{5}, std::size_t{9}, std::size_t{10}}) {
+        Net net(10, 3, {}, PEERS, {}, [old](std::size_t node) { return node >= old; });
+        // A double spend, and a body only half of them start with.
+        const OutPointKey coin{make_id(77, 3), 0};
+        const auto left = spender(1, coin), right = spender(2, coin);
+        for (std::size_t i = 0; i < 10; ++i) {
+            std::vector<TxHandle> bodies{tx(3), tx(4), i < 6 ? left : right};
+            if (i % 2 == 0) bodies.push_back(tx(5));
+            net.tip(i, bodies);
+        }
+        BOOST_REQUIRE(net.run(120000000, [&] {
+            return std::all_of(net.frozen.begin(), net.frozen.end(), [](const auto &list) { return !list.empty(); });
+        }));
+        for (const auto &list : net.frozen) BOOST_CHECK(list.front().overlay_root == net.frozen[0].front().overlay_root);
+        BOOST_CHECK(net.faults.empty());
+        BOOST_CHECK(net.anomalies.empty());
+    }
+}
+/** §6.8 [v5.46]: what a difference costs to send and to decode, and what a sketch too short for it still
+ * gives. Not run by default. In an optimised build:
+ *   DIFFERENCES=262000 COMMON=1000000 snowstorm-impl-tests --run_test=snowstorm_impl_node/measure_differences \
+ *     --log_level=message
+ * CELLS limits the sketch, 74,892 being what a message holds. */
+BOOST_AUTO_TEST_CASE(measure_differences, *boost::unit_test::disabled()) {
+    const auto env = [](const char *name, std::uint64_t fallback) {
+        const char *value = std::getenv(name);
+        return value != nullptr ? std::strtoull(value, nullptr, 10) : fallback;
+    };
+    const auto count = env("DIFFERENCES", 10000), common = env("COMMON", 0);
+    const auto cells = env("CELLS", detail::make_builtin_sizing_model()->required_symbols(count));
+    std::mt19937_64 random(7);
+    // Half on each side. What both hold cancels, and costs only its encoding.
+    std::vector<ShortId> mine, theirs;
+    for (std::uint64_t i = 0; i < common; ++i) { mine.push_back(random()); theirs.push_back(mine.back()); }
+    for (std::uint64_t i = 0; i < count; ++i) (i % 2 == 0 ? mine : theirs).push_back(random());
+    std::sort(mine.begin(), mine.end());
+    std::sort(theirs.begin(), theirs.end());
+    const auto milliseconds = [](auto work) {
+        const auto start = std::chrono::steady_clock::now();
+        work();
+        return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+    };
+    std::vector<Cell> a, b;
+    const auto encoding = milliseconds([&] { a = cells_of(theirs, cells); });
+    b = cells_of(mine, cells);
+    std::vector<IndexedCell> residual(cells);
+    for (std::size_t i = 0; i < cells; ++i) {
+        residual[i] = {i, a[i]};
+        BOOST_REQUIRE(cell_subtract(residual[i].cell, b[i]) == Error::ok);
+    }
+    const std::size_t claims = 2 * cells + 16;
+    const PeelerCapacity capacity{mine.size() + claims, cells, claims, cells};
+    snowstorm::detail::PeelerEngine peeler(capacity, capacity);
+    std::vector<SignedItem> items(claims);
+    std::vector<DecodeAudit> audits(claims);
+    PeelResult result;
+    DecodePolicy policy;
+    policy.accept = [](void *, const DecodeResult &) noexcept { return Error::ok; };
+    const auto decoding = milliseconds([&] {
+        BOOST_REQUIRE(peeler.reset(mine) == Error::ok);
+        BOOST_REQUIRE(peeler.append_residual(residual) == Error::ok);
+        result = peeler.run(items, audits, policy);
+    });
+    BOOST_TEST_MESSAGE(count << " differences of " << mine.size() << ": " << cells << " cells, " << cells * CELL_BYTES << " bytes, "
+                             << (cells + 74891) / 74892 << " messages; decoded " << result.item_count << (result.done ? " (all)" : " (part)")
+                             << " in " << decoding << " ms; encoding a set from nothing " << encoding << " ms; as a list " << count * 8 << " bytes");
 }
 BOOST_AUTO_TEST_SUITE_END()
 } // namespace snowstorm::v2

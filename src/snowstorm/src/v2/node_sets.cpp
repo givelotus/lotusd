@@ -2012,7 +2012,7 @@ void SnowstormNode::Impl::send_adoption_proofs() {
         proof.set_size = beyond.size();
         proof.set_check = basis_check(proof.nonce, beyond);
         Poll poll;
-        poll.header = {tip_, run.epoch + 1, run.root, proof.poll_id};
+        poll.header = {tip_, run.epoch + 1, run.root, proof.poll_id, peers_.find(slot.peer)->second.version};
         poll.nonce = proof.nonce;
         poll.root = run.root;  // Root R: a peer idle on prefix R matches it.
         poll.set_size = beyond.size();
@@ -2057,16 +2057,20 @@ bool SnowstormNode::Impl::handle_adoption_proof(PeerId peer, const Correlation &
     }
     if (std::holds_alternative<ReplyAbstain>(*parsed.message)) return true;
     bool confirms = false;
+    const auto differs_by = [&](const std::vector<ShortId> &missing, const std::vector<ShortId> &wanted, std::uint64_t size, std::uint64_t check) {
+        return static_cast<std::uint64_t>(missing.size()) + wanted.size() <= limits_.max_outbound_claims && wanted.size() <= found->set_size &&
+            size == found->set_size - wanted.size() + missing.size() &&
+            (found->set_check ^ basis_check(found->nonce, wanted) ^ basis_check(found->nonce, missing)) == check;
+    };
     if (const auto *match = std::get_if<ReplyMatch>(&*parsed.message)) {
         confirms = match->proof == candidate_proof(found->nonce, {});
     } else if (const auto *diff = std::get_if<ReplyDiff>(&*parsed.message)) {
-        const std::vector<ShortId> missing(diff->missing.begin(), diff->missing.end()), wanted(diff->wanted.begin(), diff->wanted.end());
-        const auto claims = static_cast<std::uint64_t>(missing.size()) + wanted.size();
-        confirms = diff->root_vote != run.root && claims <= limits_.max_outbound_claims && wanted.size() <= found->set_size &&
-            diff->set_size == found->set_size - wanted.size() + missing.size() &&
-            (found->set_check ^ basis_check(found->nonce, wanted) ^ basis_check(found->nonce, missing)) == diff->basis_check;
+        confirms = diff->root_vote != run.root && differs_by(diff->missing, diff->wanted, diff->set_size, diff->basis_check);
     } else if (const auto *reply = std::get_if<Reply>(&*parsed.message)) {
         confirms = reply->root_vote != run.root;
+    } else if (const auto *set = std::get_if<SetReply>(&*parsed.message)) {
+        confirms = set->root_vote != run.root &&
+            (set->set.form != SectionForm::difference || differs_by(set->set.added, set->set.removed, set->set.size, set->set.check));
     }
     if (!confirms) {
         misbehaved(peer, Misbehavior::inconsistent_reply);
@@ -2182,8 +2186,10 @@ void SnowstormNode::Impl::freeze() {
     epoch_ = k + 1;
     memory_.duration_valid = false;
     next_shape_.reset();
+    next_candidate_shape_.reset();
     prefix_cells_ = 0;
     sizing_policy_->on_epoch_rollover();
+    candidate_policy_->on_epoch_rollover();
     end_cut_pacing();
     if (open_bodies_ != 0) cut_due_ = true;
     out_.emplace_back(std::move(frozen));

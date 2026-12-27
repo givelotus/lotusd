@@ -149,6 +149,7 @@ void SnowstormNode::Impl::reset_for_tip(const TipChanged &event, bool track) {
     adoption_run_ = {};
     memory_ = detail::RoundMemory{};
     next_shape_.reset();
+    next_candidate_shape_.reset();
     prefix_cells_ = 0;
     bodies_.clear();
     pending_seeds_.clear();
@@ -221,6 +222,7 @@ void SnowstormNode::Impl::reset_for_tip(const TipChanged &event, bool track) {
         cut_due_ = !event.surviving.empty();
     }
     sizing_policy_->on_tip_reset(previous_size, track ? event.surviving.size() : 0);
+    candidate_policy_->on_epoch_rollover();
     end_cut_pacing();
 }
 void SnowstormNode::Impl::handle(const TipChanged &event) {
@@ -318,5 +320,6 @@ void SnowstormNode::Impl::carry_batches(const std::vector<std::vector<TxKey>> &k
     // As after a freeze: the next cut is due only with open bodies left, and sizing starts a new epoch.
     cut_due_ = open_bodies_ != 0;
     sizing_policy_->on_epoch_rollover();
+    candidate_policy_->on_epoch_rollover();
 }
 } // namespace snowstorm::v2

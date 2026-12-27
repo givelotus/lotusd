@@ -194,6 +194,165 @@ void SnowstormNode::Impl::encode_ids(std::span<const ShortId> ids, std::span<con
         }
     }
 }
+/** §12 [v5.46]: the first `length` cells of the candidate set `ids`. They are kept between calls and moved
+ * by the difference between the old list and the new, so a poll costs what changed. A peer can make this
+ * node encode the whole list only by asking for a longer prefix than any before. The length doubles, so
+ * that ends after a few times. `work` takes the cost of what was encoded. */
+std::span<const Cell> SnowstormNode::Impl::candidate_cells(std::span<const ShortId> ids, std::size_t length, std::uint64_t *work) {
+    std::vector<ShortId> added, removed;
+    if (length <= candidate_cells_.size()) {
+        std::set_difference(ids.begin(), ids.end(), encoded_candidates_.begin(), encoded_candidates_.end(), std::back_inserter(added));
+        std::set_difference(encoded_candidates_.begin(), encoded_candidates_.end(), ids.begin(), ids.end(), std::back_inserter(removed));
+    }
+    if (length > candidate_cells_.size() || added.size() + removed.size() > ids.size()) {
+        const auto doubled = std::min<std::uint64_t>(limits_.max_cells, 2 * candidate_cells_.size());
+        const auto grown = length > candidate_cells_.size() ? std::max<std::uint64_t>(length, doubled) : candidate_cells_.size();
+        candidate_cells_.assign(static_cast<std::size_t>(grown), Cell{});
+        added.assign(ids.begin(), ids.end());
+        removed.clear();
+    }
+    const auto last = candidate_cells_.size() - 1;
+    const auto move = [&](std::span<const ShortId> list, Sign sign) {
+        for (const auto id : list) {
+            const auto powers = item_powers(id);
+            ScheduleIterator iterator(id, last);
+            while (const auto index = iterator.next()) (void)cell_add(candidate_cells_[static_cast<std::size_t>(*index)], powers, sign);
+        }
+    };
+    move(added, Sign::positive);
+    move(removed, Sign::negative);
+    encoded_candidates_.assign(ids.begin(), ids.end());
+    if (work != nullptr) *work = fresh_encoding_cost(added.size() + removed.size(), length, last);
+    return std::span<const Cell>(candidate_cells_).first(length);
+}
+/** §6.4 step 6 [v5.46]: the candidates of a version 4 reply, against those the poll encoded. One byte when
+ * they are the whole set, or else the shortest of the list, the difference when the poll's cells give it,
+ * and a sketch, whose length goes to `cells` and whose cells answer_differences adds once it knows its
+ * room. */
+SetSection SnowstormNode::Impl::candidate_section(const Poll &poll, detail::PeerState &state, std::span<const ShortId> candidates, bool same, std::uint64_t &cells) {
+    SetSection section;
+    section.size = candidates.size();
+    section.form = same ? SectionForm::same : SectionForm::list;
+    if (same) return section;
+    section.added.assign(candidates.begin(), candidates.end());
+    // A list no longer than a floor of cells isn't worth a peel.
+    if (candidates.size() * sizeof(ShortId) <= config_.sizing.fallback_floor_cells * CELL_BYTES) return section;
+    // Without cells of its own the poller's candidate set is the set its cells encode, from index 0 when
+    // they are a prefix.
+    const bool own = !poll.candidate_cells.empty();
+    const auto &theirs = own ? poll.candidate_cells : poll.cells;
+    cells = std::max<std::uint64_t>(config_.sizing.fallback_floor_cells, sizing_model_->required_symbols(candidates.size() + poll.candidate_count));
+    if (own || poll.mode == PollMode::prefix) {
+        std::uint64_t work{};
+        const auto mine = candidate_cells(candidates, theirs.size(), &work);
+        charge(state, work);
+        std::vector<IndexedCell> residual(theirs.size());
+        std::vector<ResidualCell> empties(residual.size());
+        std::vector<ResidualTerm> terms(residual.size());
+        FallbackInput input;
+        input.poll_cells = input.poll_n = residual.size();
+        input.local_set_size = candidates.size();
+        input.remote_set_size = poll.candidate_count;
+        input.residual_cells = empties;
+        input.workspace = terms;
+        bool sound = true;
+        for (std::size_t i = 0; i < residual.size() && sound; ++i) {
+            residual[i] = {i, theirs[i]};
+            sound = cell_subtract(residual[i].cell, mine[i]) == Error::ok;
+            empties[i] = {i, cell_is_zero(residual[i].cell)};
+            if (i != 0) ++(empties[i].empty ? input.zero_residuals : input.nonzero_residuals);
+        }
+        const auto peeled = sound ? run_peeler(candidates, residual, limits_.max_inbound_claims) : PeelResult{};
+        input.decoded_before_stall = peeled.item_count;
+        if (sound && peeled.error == Error::ok && peeled.done) {
+            cells = std::max<std::uint64_t>(config_.sizing.fallback_floor_cells, sizing_model_->required_symbols(peeled.item_count));
+            if (peeled.item_count >= candidates.size()) return section;
+            section.form = SectionForm::difference;
+            section.check = basis_check(poll.nonce, candidates);
+            section.added.clear();
+            for (std::size_t i = 0; i < peeled.item_count; ++i) (peel_items_[i].sign == Sign::positive ? section.removed : section.added).push_back(peel_items_[i].item);
+            std::sort(section.added.begin(), section.added.end());
+            std::sort(section.removed.begin(), section.removed.end());
+            return section;
+        }
+        if (sound) cells = std::max(config_.sizing.fallback_floor_cells, candidate_policy_->fallback_cells(input, limits_.max_cells));
+    }
+    cells = std::min(cells, limits_.max_cells);
+    if (cells * CELL_BYTES < candidates.size() * sizeof(ShortId)) {
+        section.form = SectionForm::sketch;
+        section.added.clear();
+    }
+    return section;
+}
+/** §6.4 step 6 [v5.46]. False means the budget can't pay for the cells. IDs go in whole or not at all: a
+ * part that doesn't fit is sent as a sketch, cut to its room. A sketch cut short decodes little, so when
+ * the two don't both fit, one goes whole if it can: the candidates first, since they settle every vote,
+ * or else the set. When neither can, each has half. So there is always an answer. */
+bool SnowstormNode::Impl::answer_differences(PeerId peer, const detail::PollAnswer &answer, SetSection candidates, std::uint64_t candidate_length) {
+    constexpr std::uint64_t ROOM = MAX_MESSAGE_BYTES - SET_REPLY_HEADER_MAX;
+    const std::uint64_t least = std::min(config_.sizing.fallback_floor_cells * CELL_BYTES, ROOM / 2);
+    const auto &poll = answer.poll;
+    SetReply reply;
+    reply.header = poll.header;
+    reply.root_vote = answer.root;
+    auto &set = reply.set;
+    set.size = answer.raw.size();
+    set.form = SectionForm::sketch;
+    std::uint64_t set_length{};
+    if (answer.complete) {
+        set.form = SectionForm::difference;
+        set.check = basis_check(poll.nonce, answer.raw);
+        for (const auto &item : answer.decoded) (item.sign == Sign::positive ? set.removed : set.added).push_back(item.item);
+        std::sort(set.added.begin(), set.added.end());
+        std::sort(set.removed.begin(), set.removed.end());
+        set_length = sizing_model_->required_symbols(answer.decoded.size());
+    } else {
+        set_length = fallback_length(answer);
+    }
+    const auto bytes = [](const SetSection &section, std::uint64_t cells) {
+        return section.form == SectionForm::sketch ? cells * CELL_BYTES : (section.added.size() + section.removed.size()) * sizeof(ShortId);
+    };
+    const auto fit = [](SetSection &section, std::uint64_t &cells, std::uint64_t room) {
+        if (section.form != SectionForm::sketch) {
+            section.form = SectionForm::sketch;
+            section.check = 0;
+            section.added.clear();
+            section.removed.clear();
+        }
+        cells = std::min(cells, room / CELL_BYTES);
+    };
+    const auto set_bytes = bytes(set, set_length), candidate_bytes = bytes(candidates, candidate_length);
+    if (set_bytes + candidate_bytes > ROOM) {
+        if (candidate_bytes <= ROOM - least) {
+            fit(set, set_length, ROOM - candidate_bytes);
+        } else if (set_bytes <= ROOM - least) {
+            fit(candidates, candidate_length, ROOM - set_bytes);
+        } else {
+            fit(set, set_length, ROOM / 2);
+            fit(candidates, candidate_length, ROOM / 2);
+        }
+    }
+    std::uint64_t sent{};
+    if (set.form == SectionForm::sketch) {
+        set_length = std::clamp<std::uint64_t>(set_length, 1, limits_.max_cells);
+        if (!encode_raw(answer, set_length, set.cells)) return false;
+        sent += set_length;
+    }
+    if (candidates.form == SectionForm::sketch) {
+        candidate_length = std::clamp<std::uint64_t>(candidate_length, 1, limits_.max_cells);
+        std::vector<ShortId> ids;
+        std::set_difference(answer.raw.begin(), answer.raw.end(), answer.exclusions.begin(), answer.exclusions.end(), std::back_inserter(ids));
+        std::uint64_t work{};
+        const auto cells = candidate_cells(ids, static_cast<std::size_t>(candidate_length), &work);
+        charge(answer.state, work);
+        candidates.cells.assign(cells.begin(), cells.end());
+        sent += candidate_length;
+    }
+    reply.candidates = std::move(candidates);
+    send_message(peer, reply);
+    refund(answer.state, answer.room - std::min(answer.room, sent));
+    return true;
+}
 /** §6.8: min(room, max(floor, policy)). The policy gets only facts from this call. */
 std::uint64_t SnowstormNode::Impl::fallback_length(const detail::PollAnswer &answer) const {
     const auto wanted = std::max(config_.sizing.fallback_floor_cells, sizing_policy_->fallback_cells(answer.fallback, answer.room));
@@ -252,7 +411,8 @@ void SnowstormNode::Impl::handle_poll(PeerId peer, detail::PeerState &state, Byt
     std::vector<SymbolIndex> indices;
     // No peer's set exceeds the largest configurable M. A smaller set above this node's M still gets
     // a useful fallback, within the limits on cells and claims (CONTRACT-QUESTIONS Q9).
-    bool over_limit = poll.set_size > MAX_SET_SIZE || cells_in > limits_.max_cells || poll.n > limits_.max_cells;
+    bool over_limit = poll.set_size > MAX_SET_SIZE || cells_in > limits_.max_cells || poll.n > limits_.max_cells ||
+        poll.candidate_cells.size() > limits_.max_cells;
     if (!over_limit) {
         if (poll.mode == PollMode::probe) {
             // §12 reaches probe indices up to w=min(M,262112), whatever set_size the poller states.
@@ -268,14 +428,15 @@ void SnowstormNode::Impl::handle_poll(PeerId peer, detail::PeerState &state, Byt
     }
     const std::uint64_t raw_count = history != nullptr ? history->ids.size() : sketch_.size();
     const std::uint64_t excluded = history != nullptr ? 0 : raw_count - candidate_ids_;
-    const auto room = reply_cell_room(limits_, excluded);
+    const bool differences = header.version == WIRE_VERSION_DIFFERENCES;
+    const auto room = reply_cell_room(limits_, differences ? 0 : excluded);
     if (room == 0) {
-        // §§6.1, 12: a REPLY lists its exclusions as raw IDs, and a REPLY_DIFF may name no more of them. More
-        // than a message holds can't be sent at all, so this node has no answer until its votes change.
+        // §§6.1, 12: version 3 lists the exclusions. More than a message holds can't be sent at all, so
+        // this node has no answer for a version 3 poll until its votes change.
         send_abstain(peer, header, AbstainReason::resource_limited);
         return;
     }
-    const auto cost = poll_base_ + raw_count + cells_in + room;
+    const auto cost = poll_base_ + raw_count + cells_in + poll.candidate_cells.size() + room;
     refill(state);
     const auto units = static_cast<unsigned __int128>(cost) * MICRO;
     if (state.budget.micro < units || node_budget_.micro < units) {
@@ -319,6 +480,13 @@ void SnowstormNode::Impl::handle_poll(PeerId peer, detail::PeerState &state, Byt
     } else if (!encode_probe(state, indices, mine)) {
         limited();
         return;
+    }
+    // Before the set's own peel, whose results the reply and the effects read.
+    SetSection candidate_part;
+    std::uint64_t candidate_length{};
+    if (differences) {
+        if (history == nullptr && !exclusions.empty()) collect_candidates(candidates);
+        candidate_part = candidate_section(poll, state, exclusions.empty() ? raw : candidates, exclusions.empty(), candidate_length);
     }
     std::vector<IndexedCell> residual(indices.size());
     bool contradiction = false;
@@ -383,7 +551,7 @@ void SnowstormNode::Impl::handle_poll(PeerId peer, detail::PeerState &state, Byt
             .workspace = sizing_terms_,
         },
         room};
-    if (!answer_v3(peer, answer)) {
+    if (!(differences ? answer_differences(peer, answer, std::move(candidate_part), candidate_length) : answer_v3(peer, answer))) {
         limited();
         return;
     }

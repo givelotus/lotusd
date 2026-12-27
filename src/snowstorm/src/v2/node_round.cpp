@@ -25,11 +25,31 @@ Time SnowstormNode::Impl::earliest_round_open() const {
 bool SnowstormNode::Impl::can_open_round() const noexcept {
     return has_tip_ && on_ && !round_.open && gate_open() && now_ <= INT64_MAX - config_.max_round_duration && next_poll_id_ < UINT64_MAX - MAX_SAMPLE_SIZE;
 }
+/** §6.1 [v5.46]: a version 4 poll also encodes the candidate set when it isn't the whole advertised set.
+ * Each of the two gets at least half of the message when both want more. A shorter prefix is still a
+ * prefix. */
+void SnowstormNode::Impl::add_candidates(Poll &poll) {
+    constexpr std::uint64_t COLD_CANDIDATE_CELLS = 16;
+    const auto &candidates = round_.candidates;
+    poll.header.version = WIRE_VERSION_DIFFERENCES;
+    poll.candidate_count = candidates.size();
+    if (poll.candidate_count == poll.set_size) return;
+    constexpr std::uint64_t total = (MAX_MESSAGE_BYTES - POLL_V4_HEADER_MAX) / CELL_BYTES;
+    const std::uint64_t set_cells = poll.cells.size();
+    const std::uint64_t wanted = next_candidate_shape_ && next_candidate_shape_->n != 0 ? next_candidate_shape_->n : COLD_CANDIDATE_CELLS;
+    const auto length = std::clamp<std::uint64_t>(wanted, 1, std::min(limits_.max_cells, std::max(total / 2, total - std::min(total, set_cells))));
+    if (set_cells > total - length) {
+        poll.cells.resize(static_cast<std::size_t>(total - length));
+        poll.n = poll.cells.size();
+    }
+    const auto cells = candidate_cells(candidates, static_cast<std::size_t>(length), nullptr);
+    poll.candidate_cells.assign(cells.begin(), cells.end());
+}
 void SnowstormNode::Impl::open_round() {
     pace_next_round_ = false;
     std::vector<PeerId> population;
     for (const auto &[peer, state] : peers_) {
-        if (state.compatible && state.pollable) population.push_back(peer);
+        if (state.version != 0 && state.pollable) population.push_back(peer);
     }
     const auto d = static_cast<std::uint32_t>(population.size());
     // §8.1 [v5.44]: K of them from K up, every one below it.
@@ -96,6 +116,7 @@ void SnowstormNode::Impl::open_round() {
     round.matches = 0;
     round.prefix_mismatches = 0;
     round.sizing = {};
+    round.candidate_sizing = {};
     round.retained.clear();
     round.capture.clear();
     round.advertised.clear();
@@ -143,11 +164,25 @@ void SnowstormNode::Impl::open_round() {
         poll.cells.assign(indices.size(), Cell{});
         encode_ids(round.advertised, indices, poll.cells);
     }
-    std::size_t size{};
-    (void)serialized_size(poll, size);
-    Bytes frame(size);
-    std::size_t written{};
-    (void)serialize(poll, frame, written);
+    const auto framed = [](const Poll &message) {
+        std::size_t size{};
+        (void)serialized_size(message, size);
+        Bytes bytes(size);
+        std::size_t written{};
+        (void)serialize(message, bytes, written);
+        return bytes;
+    };
+    // One poll for each version among the peers drawn: the same set, and in version 4 its candidates too.
+    Bytes frame_v3, frame_v4;
+    for (const auto index : drawn) {
+        const bool differences = peers_.find(population[index])->second.version == WIRE_VERSION_DIFFERENCES;
+        auto &frame = differences ? frame_v4 : frame_v3;
+        if (!frame.empty()) continue;
+        if (!differences) { frame = framed(poll); continue; }
+        Poll second = poll;
+        add_candidates(second);
+        frame = framed(second);
+    }
     const auto put_le = [](Byte *at, std::uint64_t value) {
         for (int i = 0; i < 8; ++i) at[i] = static_cast<Byte>(value >> (8 * i));
     };
@@ -163,6 +198,7 @@ void SnowstormNode::Impl::open_round() {
         put_le(slot.nonce.data(), first);
         put_le(slot.nonce.data() + 8, second);
         slot.sent = now_;
+        auto &frame = peers_.find(slot.peer)->second.version == WIRE_VERSION_DIFFERENCES ? frame_v4 : frame_v3;
         put_le(frame.data() + 74, slot.poll_id);
         std::copy(slot.nonce.begin(), slot.nonce.end(), frame.begin() + COMMON_HEADER_BYTES);
         out_.emplace_back(Send{slot.peer, frame});
@@ -376,6 +412,7 @@ void SnowstormNode::Impl::end_round(Time logical_end) {
         ++by_result[n];
     }
     next_shape_ = sizing_policy_->next_poll(round_.sizing, sketch_.size(), limits_.max_cells);
+    next_candidate_shape_ = candidate_policy_->next_poll(round_.candidate_sizing, sketch_.size(), limits_.max_cells);
     memory_.has_previous = true;
     memory_.start = round_.start;
     memory_.duration = round_.duration;
