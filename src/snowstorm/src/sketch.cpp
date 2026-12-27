@@ -81,6 +81,8 @@ public:
  * stored, at a charged cost.
  */
 constexpr std::size_t SCHEDULE_ROW = 32;
+/** Items a sketch has storage for before it first grows, by doubling. */
+constexpr std::size_t START_ITEMS = 65536;
 /** An admitted item with its walked schedule position. The forward walk is monotone, so
  * each hit becomes `next` only once. That does not make reads free: hits past the row are
  * not retained, so a range below `last` and past the row walks again from the row's end
@@ -182,6 +184,8 @@ public:
         std::uint64_t search{}; // Units of one search of the cached indices otherwise.
     };
     std::size_t max_items;
+    std::size_t start_items;  // Item storage held from the start and after clear().
+    std::size_t room;         // Items the rows and the index have storage for.
     std::size_t max_symbols;
     SymbolIndex maximum;
     std::vector<ItemRecord> items;
@@ -197,13 +201,28 @@ public:
     Extension extension;
     std::uint64_t steps{};  // Every generator step, for tests of the charge.
     Impl(std::size_t item_limit, std::size_t symbol_limit, SymbolIndex bound)
-        : max_items(item_limit), max_symbols(symbol_limit), maximum(bound), lookup(item_limit),
+        : max_items(item_limit), start_items(std::min(item_limit, START_ITEMS)), room(start_items), max_symbols(symbol_limit), maximum(bound), lookup(start_items),
           indices(detail::aligned_array<SymbolIndex>(symbol_limit)),
           counts(detail::aligned_array<std::int32_t>(symbol_limit)),
           s1(detail::aligned_array<std::uint64_t>(symbol_limit)),
           s3(detail::aligned_array<std::uint64_t>(symbol_limit)),
           s5(detail::aligned_array<std::uint64_t>(symbol_limit)),
-          rows(std::make_unique_for_overwrite<std::uint32_t[]>(item_limit * SCHEDULE_ROW)) { items.reserve(item_limit); }
+          rows(std::make_unique_for_overwrite<std::uint32_t[]>(start_items * SCHEDULE_ROW)) { items.reserve(start_items); }
+    /** Moves the item storage to `count` items. Running out of memory here ends the process, as it
+     * does wherever a tracked body needs a node of its own: a set and its sketch must not part. */
+    void resize_items(std::size_t count) {
+        auto moved = std::make_unique_for_overwrite<std::uint32_t[]>(count * SCHEDULE_ROW);
+        std::copy_n(rows.get(), items.size() * SCHEDULE_ROW, moved.get());
+        std::vector<ItemRecord> records;
+        records.reserve(count);
+        records.assign(items.begin(), items.end());
+        ItemIndex index(count);
+        for (std::size_t i = 0; i < records.size(); ++i) index.set(records[i].powers.item, i);
+        rows = std::move(moved);
+        items = std::move(records);
+        lookup = std::move(index);
+        room = count;
+    }
     std::uint32_t *row(std::size_t item) noexcept { return rows.get() + item * SCHEDULE_ROW; }
     const std::uint32_t *row(std::size_t item) const noexcept { return rows.get() + item * SCHEDULE_ROW; }
     /** Position of a published index, or `symbols` when it is not published. */
@@ -399,7 +418,10 @@ detail::SketchEngine::~SketchEngine() = default;
 detail::SketchEngine::SketchEngine(SketchEngine &&) noexcept = default;
 detail::SketchEngine &detail::SketchEngine::operator=(SketchEngine &&) noexcept = default;
 void detail::SketchEngine::clear() noexcept {
-    impl_->items.clear(); impl_->lookup.clear(); impl_->symbols = 0; impl_->extension = {};
+    impl_->items.clear();
+    if (impl_->room > impl_->start_items) impl_->resize_items(impl_->start_items);
+    else impl_->lookup.clear();
+    impl_->symbols = 0; impl_->extension = {};
     impl_->refresh_dense();
 }
 Error detail::SketchEngine::cache_range(Range range) noexcept {
@@ -424,6 +446,7 @@ Error detail::SketchEngine::add(ShortId item) noexcept {
     if (impl_->lookup.find(item)) return Error::duplicate;
     if (impl_->items.size() == impl_->max_items) return Error::capacity;
     const auto pos = impl_->items.size();
+    if (pos == impl_->room) impl_->resize_items(std::min(impl_->max_items, 2 * impl_->room));
     impl_->lookup.set(item, pos);
     WalkCost cost;
     impl_->items.push_back(new_record(item_powers(item), impl_->row(pos), cost));
@@ -488,7 +511,7 @@ std::size_t detail::SketchEngine::allocated_bytes() const noexcept {
 }
 detail::SketchMemory detail::SketchEngine::memory() const noexcept {
     return {sizeof(Impl), impl_->items.capacity(), impl_->lookup.slot_capacity(), ItemIndex::slot_bytes(), impl_->max_symbols, sizeof(ItemRecord),
-            impl_->max_items * SCHEDULE_ROW * sizeof(std::uint32_t)};
+            impl_->room * SCHEDULE_ROW * sizeof(std::uint32_t)};
 }
 class SketchCache::Impl : public detail::SketchEngine {
 public:

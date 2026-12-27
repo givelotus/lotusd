@@ -107,4 +107,4 @@ class SnowstormTemplateLagTest(SnowstormMesh, BitcoinTestFramework):
 
 
 if __name__ == "__main__":
-    SnowstormTemplateLagTest(__file__).main()
+    SnowstormTemplateLagTest().main()

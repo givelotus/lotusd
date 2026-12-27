@@ -84,7 +84,19 @@ unsigned __int128 SnowstormNode::Impl::topped_up(const detail::Bucket &bucket, s
     const auto cap = static_cast<unsigned __int128>(burst) * MICRO;
     return bucket.micro >= cap || gained >= cap - bucket.micro ? cap : bucket.micro + gained;
 }
+/** §12: one poll costs a visit to every advertised ID, so the derived budgets follow the bodies this node
+ * tracks once they pass w. A fixed allowance would leave a node with a large set unable to answer anyone. */
+void SnowstormNode::Impl::scale_budgets() noexcept {
+    const auto &budget = config_.responder_budget;
+    const auto c = poll_base_ + std::max<std::uint64_t>(limits_.max_probe_index, bodies_.size()) + 2 * limits_.max_cells;
+    peer_rate_ = budget.peer_units_per_second != 0 ? budget.peer_units_per_second : 16 * c;
+    peer_burst_ = budget.peer_burst_units != 0 ? budget.peer_burst_units : 4 * c;
+    peer_start_ = std::min(peer_burst_, c);
+    node_rate_ = budget.node_units_per_second != 0 ? budget.node_units_per_second : std::max<std::uint64_t>(std::uint64_t{1} << 24, 16 * c);
+    node_burst_ = budget.node_burst_units != 0 ? budget.node_burst_units : std::max<std::uint64_t>(std::uint64_t{1} << 22, 4 * c);
+}
 void SnowstormNode::Impl::refill(detail::PeerState &state) {
+    scale_budgets();
     const auto top_up = [&](detail::Bucket &bucket, std::uint64_t rate, std::uint64_t burst) {
         if (now_ > bucket.updated) {
             const auto gained = static_cast<unsigned __int128>(static_cast<std::uint64_t>(now_ - bucket.updated)) * rate;
@@ -268,11 +280,11 @@ void SnowstormNode::Impl::handle_poll(PeerId peer, detail::PeerState &state, Byt
     std::vector<SymbolIndex> indices;
     // No peer's set exceeds the largest configurable M. A smaller set above this node's M still gets
     // a useful fallback, within the limits on cells and claims (CONTRACT-QUESTIONS Q9).
-    bool over_limit = poll.set_size > detail::LARGEST_CONFIGURABLE_M || cells_in > limits_.max_cells || poll.n > limits_.max_cells;
+    bool over_limit = poll.set_size > MAX_SET_SIZE || cells_in > limits_.max_cells || poll.n > limits_.max_cells;
     if (!over_limit) {
         if (poll.mode == PollMode::probe) {
-            // §12 reaches probe indices up to M, whatever set_size the poller states.
-            if (!probe_indices(poll.set_size, poll.cells.size(), indices) || indices.back() > limits_.max_set_size) over_limit = true;
+            // §12 reaches probe indices up to w=min(M,262112), whatever set_size the poller states.
+            if (!probe_indices(poll.set_size, poll.cells.size(), indices) || indices.back() > limits_.max_probe_index) over_limit = true;
         } else {
             indices.resize(poll.cells.size());
             for (std::size_t i = 0; i < indices.size(); ++i) indices[i] = i;
@@ -285,6 +297,12 @@ void SnowstormNode::Impl::handle_poll(PeerId peer, detail::PeerState &state, Byt
     const std::uint64_t raw_count = history != nullptr ? history->ids.size() : sketch_.size();
     const std::uint64_t excluded = history != nullptr ? 0 : raw_count - candidate_ids_;
     const auto room = reply_cell_room(limits_, excluded);
+    if (room == 0) {
+        // §§6.1, 12: a REPLY lists its exclusions as raw IDs, and a REPLY_DIFF may name no more of them. More
+        // than a message holds can't be sent at all, so this node has no answer until its votes change.
+        send_abstain(peer, header, AbstainReason::resource_limited);
+        return;
+    }
     const auto cost = poll_base_ + raw_count + cells_in + room;
     refill(state);
     const auto units = static_cast<unsigned __int128>(cost) * MICRO;

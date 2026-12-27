@@ -641,6 +641,40 @@ BOOST_FIXTURE_TEST_CASE(a_template_takes_the_policy_overlay_from_the_held_set,
     BOOST_CHECK(Mined() == (std::set<TxId>{live->GetId(), other->GetId()}));
 }
 
+BOOST_FIXTURE_TEST_CASE(more_agreed_than_a_block_holds_fills_the_block,
+                        TemplateChainSetup) {
+    // Twelve overlays of one transaction each, and a block with room for the
+    // signature checks of two: it takes the newest overlay that fits, however
+    // many came after.
+    mineBlocks(10);
+    std::shared_ptr<const TemplateLayer> newest;
+    std::vector<TxId> txids;
+    for (size_t i{0}; i < 12; ++i) {
+        const auto tx{Spend(i, 10000 * SATOSHI, /*submit=*/true)};
+        txids.push_back(tx->GetId());
+        auto layer{std::make_shared<TemplateLayer>()};
+        layer->batch = {tx};
+        layer->cumulative_size = i + 1;
+        layer->prev = newest;
+        newest = layer;
+    }
+    policy->overlay = newest;
+    node::BlockFitter::Options options;
+    const int64_t sig_checks{WITH_LOCK(m_node.mempool->cs, return (*m_node.mempool->GetIter(txids[0]).value())->GetSigChecks())};
+    BOOST_REQUIRE_GT(sig_checks, 0);
+    // The coinbase has 100 set aside, and a block stays below its limit.
+    options.nMaxGeneratedBlockSize = BLOCK_MAXBYTES_MAXSIGCHECKS_RATIO * uint64_t(100 + 2 * sig_checks + 1);
+    const auto block{node::BlockAssembler(node::BlockFitter{options},
+                                          m_node.chainman->ActiveChainstate(),
+                                          m_node.mempool.get())
+                         .CreateNewBlock(V0LeafOutput(Amount::zero(), CScript() << OP_TRUE))};
+    BOOST_REQUIRE(block);
+    std::set<TxId> mined;
+    for (size_t i{1}; i < block->block.vtx.size(); ++i) mined.insert(block->block.vtx[i]->GetId());
+    BOOST_CHECK(mined == (std::set<TxId>{txids[0], txids[1]}));
+    BOOST_CHECK(policy->outcomes == std::vector{TemplateOutcome::USED});
+}
+
 BOOST_FIXTURE_TEST_CASE(an_overlay_failing_validation_is_left_out_of_that_template_only,
                         TemplateChainSetup) {
     const auto live{Spend(0, 10000 * SATOSHI, /*submit=*/true)};

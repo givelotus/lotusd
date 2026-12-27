@@ -96,7 +96,16 @@ BOOST_AUTO_TEST_CASE(limits_values) {
     BOOST_CHECK_EQUAL(limits.max_cells, 4161U);
     BOOST_CHECK_EQUAL(limits.max_retained_cells, 37U * 4161U);  // K=37 retained replies.
     BOOST_CHECK(derive_limits(0, 1024, 0, 0, limits) == ApiError::invalid_argument);
-    BOOST_CHECK(derive_limits((MAX_MESSAGE_BYTES - 256) / 8 + 1, 1024, 0, 0, limits) == ApiError::invalid_argument);
+    BOOST_CHECK(derive_limits(MAX_SET_SIZE + 1, 1024, 0, 0, limits) == ApiError::invalid_argument);
+    // The limits on what a peer may claim stop growing at w. The set does not.
+    BOOST_REQUIRE(derive_limits(MAX_SET_SIZE, 1024, 0, 0, limits) == ApiError::ok);
+    BOOST_CHECK_EQUAL(limits.max_set_size, std::uint64_t{1} << 30);
+    BOOST_CHECK_EQUAL(limits.max_pending, 2U * 262112U + 32U);
+    BOOST_CHECK_EQUAL(limits.max_failure_marks, 8U * 262112U + 128U);
+    BOOST_CHECK_EQUAL(limits.max_inbound_claims, 2U * 262112U);
+    BOOST_CHECK_EQUAL(limits.max_outbound_claims, 4U * 262112U + 32U);
+    BOOST_CHECK_EQUAL(limits.max_probe_index, 262112U);
+    BOOST_CHECK_EQUAL(limits.max_cached_cells, limits.max_cells + 1);
 }
 /** §8.3's check values, on the shipped table. The second generator is the test lane's. */
 BOOST_AUTO_TEST_CASE(builtin_table_check_values) {

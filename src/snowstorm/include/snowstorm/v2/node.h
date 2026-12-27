@@ -32,8 +32,8 @@ struct Config {
     Rational beta_max{1, 5};
     /** §8.3: error budget; exact rational in (0,1). */
     Rational epsilon{1, 1000000000};
-    /** §12: M, in [1, floor((2^21-256)/8)]. */
-    std::uint64_t max_set_size{};
+    /** §12: M, in [1, MAX_SET_SIZE]. Storage follows what is tracked, never M. */
+    std::uint64_t max_set_size{MAX_SET_SIZE};
     /** §6.9: multiplier on the threshold order statistic. */
     std::uint32_t deadline_factor{4};
     /** §6.9: cap on any round duration. A configurable starting value, not a measurement. */

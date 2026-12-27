@@ -71,7 +71,7 @@ BOOST_AUTO_TEST_CASE(T8_node_constructor_rejects_invalid_local_config_domains) {
     for (const Rational epsilon : {Rational{0, 1}, Rational{1, 1}, Rational{2, 1}, Rational{5, 5}, Rational{top, top}, Rational{1, 0}, Rational{0, 0}}) {
         rejects([&](Config &c) { c.epsilon = epsilon; });
     }
-    constexpr std::uint64_t largest = ((std::uint64_t{1} << 21) - 256) / 8;
+    constexpr std::uint64_t largest = std::uint64_t{1} << 30;
     for (const std::uint64_t size : {std::uint64_t{0}, largest + 1, top}) {
         rejects([&](Config &c) { c.max_set_size = size; });
     }

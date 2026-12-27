@@ -1,3 +1,18 @@
+# Lotus, next release: before you upgrade
+
+No consensus change and no change to the messages nodes send.
+
+- **There is no limit on how many waiting transactions nodes agree on between
+  blocks.** A node tracked 65,536 at most and ignored the rest until the next
+  block, so a block held no more than about that many agreed transactions.
+  Now the mempool's own size (`-maxmempool`) is what limits them. Nodes that
+  run 20.0.2 or earlier keep the old limit: while more than 65,536
+  transactions wait, they stop taking part in the agreement.
+- **A block is filled when more is agreed on than fits in it.** The miner
+  takes the agreed transactions that fit, by size and by the block's minimum
+  fee, and leaves the later ones for the next block. It could offer a block
+  without any agreed transaction before.
+
 # Lotus 20.0.2: before you upgrade
 
 No consensus change. A 20.0.0 or 20.0.1 node stays compatible.

@@ -263,7 +263,7 @@ void SnowstormNode::Impl::handle_fallback(std::size_t slot_index, const Reply &r
     }
     slot.root_vote = reply.root_vote;
     // Q9 as for a poll. An exclusion list longer than Ref plus every claim could never be valid.
-    if (reply.set_size > detail::LARGEST_CONFIGURABLE_M || reply.cells.size() > limits_.max_cells ||
+    if (reply.set_size > MAX_SET_SIZE || reply.cells.size() > limits_.max_cells ||
         reply.exclusions.size() > limits_.max_set_size + limits_.max_outbound_claims) {
         resolve_terminal(slot, TerminalCause::over_limit);
         return;

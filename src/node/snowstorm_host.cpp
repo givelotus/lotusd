@@ -85,7 +85,9 @@ constexpr double SERVE_PER_SECOND{4096};
 //! Body requests from one peer waiting for its allowance. Beyond this, they're dropped.
 constexpr size_t MAX_SERVE_QUEUE{65536};
 
-constexpr int64_t DEFAULT_MAX_SET{65536};
+//! No limit of our own on how many transactions are agreed on: the mempool's
+//! size governs that. This is only what the format's 32-bit counts can hold.
+constexpr int64_t DEFAULT_MAX_SET{int64_t(ss::MAX_SET_SIZE)};
 constexpr int64_t DEFAULT_IDLE_POLL_MS{1000};
 constexpr int64_t DEFAULT_MIN_CUT_MS{0};
 constexpr int64_t DEFAULT_FETCH_TIMEOUT_MS{5000};
@@ -785,6 +787,8 @@ private:
     //! The core's longest round: a poll with no reply after this has timed out.
     snowstorm::Time m_reply_window{0};
     const uint64_t m_max_set;
+    //! Bodies waiting for validation at once: one for each the core may ask for.
+    size_t m_admission_cap{MIN_ADMISSION_QUEUE};
     uint64_t m_max_body_inputs{0};
     const bool m_exclusive;
     const int64_t m_stalled_relay_s;
@@ -1302,6 +1306,7 @@ SnowstormHost::SnowstormHost(const ArgsManager &args, SnowstormDependencies deps
                           config.max_indexed_inputs, config.max_inputs_per_body,
                           limits, config.sample_size) == ss::ApiError::ok) {
         m_max_body_inputs = limits.max_inputs_per_body;
+        m_admission_cap = std::max<size_t>(MIN_ADMISSION_QUEUE, limits.max_pending);
     }
     m_core = factory(std::move(config));
     const int64_t journal_capacity{args.GetIntArg(
@@ -1309,7 +1314,8 @@ SnowstormHost::SnowstormHost(const ArgsManager &args, SnowstormDependencies deps
     m_journal = std::make_unique<SnowstormJournal>(size_t(journal_capacity),
                                                    [this] { WakeForJournal(); });
     {
-        SnowstormHolding::Limits limits{SnowstormHolding::LimitsFor(m_max_set)};
+        SnowstormHolding::Limits limits{SnowstormHolding::LimitsFor(
+            std::min<uint64_t>(m_max_set, ss::MAX_WINDOW_SET))};
         limits.max_per_donor = size_t(std::max<int64_t>(
             1, args.GetIntArg("-snowstormholdperdonor", int64_t(limits.max_per_donor))));
         limits.budget_rate = uint64_t(std::max<int64_t>(
@@ -2199,7 +2205,7 @@ void SnowstormHost::EnqueueAdmission(uint64_t fetch_id, Fetch &fetch) {
     bool queued{false};
     {
         LOCK(m_admission_mutex);
-        if (m_admission_queue.size() < std::max<size_t>(MIN_ADMISSION_QUEUE, 2 * m_max_set)) {
+        if (m_admission_queue.size() < m_admission_cap) {
             m_admission_queue.push_back(AdmissionWork{fetch_id, fetch.tx, fetch.peer, m_tip});
             m_diag.admission_queue_high_water = std::max<uint64_t>(
                 m_diag.admission_queue_high_water, m_admission_queue.size());
@@ -2785,7 +2791,7 @@ std::vector<ss::AdmittedEntry> SnowstormHost::BuildLiveSet() {
                   return a->entry_id < b->entry_id;
               });
     std::vector<ss::AdmittedEntry> live;
-    live.reserve(std::min<uint64_t>(ordered.size(), m_max_set));
+    live.reserve(ordered.size());
     for (ShadowEntry *entry : ordered) {
         if (live.size() >= m_max_set) break;
         if (ShadowParentUntracked(*entry->tx)) continue;
@@ -3323,7 +3329,7 @@ void SnowstormHost::AdmitAbsentBody(const ss::TxKey &key) {
     bool queued{false};
     {
         LOCK(m_admission_mutex);
-        if (m_admission_queue.size() < std::max<size_t>(MIN_ADMISSION_QUEUE, 2 * m_max_set)) {
+        if (m_admission_queue.size() < m_admission_cap) {
             m_admission_queue.push_back(
                 AdmissionWork{member.fetch_id, member.waiting_body, member.waiting_donor, m_tip});
             queued = true;
@@ -3372,7 +3378,7 @@ void SnowstormHost::HandleAbsentBody(EvBody &ev) {
     bool queued{false};
     {
         LOCK(m_admission_mutex);
-        if (m_admission_queue.size() < std::max<size_t>(MIN_ADMISSION_QUEUE, 2 * m_max_set)) {
+        if (m_admission_queue.size() < m_admission_cap) {
             m_admission_queue.push_back(
                 AdmissionWork{ev.body.fetch_id, ev.body.tx, ev.peer, m_tip});
             queued = true;

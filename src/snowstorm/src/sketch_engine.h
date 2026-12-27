@@ -46,7 +46,8 @@ constexpr std::uint64_t cached_cell_limit(std::uint64_t max_cells, std::uint64_t
     return limit;
 }
 /** Single cache implementation shared by public SketchCache and SetStore.
- * Only explicit reserve_symbols may grow storage; updates/encode never allocate.
+ * Item storage grows by doubling as add() needs it, up to max_items, and clear() gives the growth back.
+ * Only explicit reserve_symbols may grow the cells; encode never allocates.
  */
 class SketchEngine {
     class Impl;
