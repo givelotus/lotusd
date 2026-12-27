@@ -58,6 +58,7 @@ ParseError check_exclusion_payload(const ReplyDiff &m) noexcept {
 } // namespace
 void write_reply_v3(Writer &w, const Reply &message) noexcept {
     const auto *m = &message;
+    if (m->header.version != WIRE_VERSION) w.failed = true;
     write_header(w, Kind::reply, m->header);
     w.put(m->root_vote); w.integer(m->set_size);
     write_ids(w, m->exclusions);
@@ -67,6 +68,7 @@ void write_reply_v3(Writer &w, const Reply &message) noexcept {
 }
 void write_reply_diff_v3(Writer &w, const ReplyDiff &message) noexcept {
     const auto *m = &message;
+    if (m->header.version != WIRE_VERSION) w.failed = true;
     write_header(w, Kind::reply_diff, m->header);
     w.put(m->root_vote); w.integer(m->set_size); w.integer(m->basis_check);
     write_ids(w, m->missing); write_ids(w, m->wanted);

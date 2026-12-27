@@ -1,6 +1,6 @@
 // Copyright (c) 2026 The Lotus developers
 // Distributed under the MIT software license, see COPYING.
-// Wire version 3 (§6.1) and its proofs and exclusion encodings (§§6.2, 6.3).
+// Wire versions 3 and 4 (§6.1) and its proofs and exclusion encodings (§§6.2, 6.3).
 #include <snowstorm/v2/wire.h>
 #include "siphash.h"
 #include "wire_v3.h"
@@ -19,12 +19,36 @@ std::uint64_t probe_length(std::uint64_t set_size) noexcept {
     if (set_size == std::numeric_limits<std::uint64_t>::max()) return 1 + 64;
     return 1 + (std::bit_width(set_size + 1) - 1);
 }
+/** §6.1 [v5.46]. */
+void write_section(Writer &w, const SetSection &section) noexcept {
+    w.integer(section.size);
+    w.integer(static_cast<std::uint8_t>(section.form));
+    switch (section.form) {
+    case SectionForm::difference:
+        w.integer(section.check);
+        write_ids(w, section.added); write_ids(w, section.removed);
+        break;
+    case SectionForm::sketch:
+        w.compact(section.cells.size());
+        for (const auto &cell : section.cells) write_cell(w, cell);
+        break;
+    case SectionForm::list:
+        write_ids(w, section.added);
+        break;
+    case SectionForm::same:
+        break;
+    }
+}
 void write_message(Writer &w, const Message &message) noexcept {
     if (const auto *m = std::get_if<Poll>(&message)) {
         write_header(w, Kind::poll, m->header);
         w.put(m->nonce); w.put(m->root); w.integer(m->set_size);
         w.integer(static_cast<std::uint8_t>(m->mode)); w.integer(m->n); w.compact(m->cells.size());
         for (const auto &cell : m->cells) write_cell(w, cell);
+        if (m->header.version == WIRE_VERSION_DIFFERENCES) {
+            w.integer(m->candidate_count); w.compact(m->candidate_cells.size());
+            for (const auto &cell : m->candidate_cells) write_cell(w, cell);
+        }
     } else if (const auto *m = std::get_if<ReplyMatch>(&message)) {
         write_header(w, Kind::reply_match, m->header);
         w.put(m->proof);
@@ -32,6 +56,11 @@ void write_message(Writer &w, const Message &message) noexcept {
         write_reply_v3(w, *m);
     } else if (const auto *m = std::get_if<ReplyDiff>(&message)) {
         write_reply_diff_v3(w, *m);
+    } else if (const auto *m = std::get_if<SetReply>(&message)) {
+        if (m->header.version != WIRE_VERSION_DIFFERENCES) w.failed = true;
+        write_header(w, Kind::reply, m->header);
+        w.put(m->root_vote);
+        write_section(w, m->set); write_section(w, m->candidates);
     } else if (const auto *m = std::get_if<ReplyAbstain>(&message)) {
         write_header(w, Kind::reply_abstain, m->header);
         w.integer(static_cast<std::uint8_t>(m->reason));
@@ -51,16 +80,57 @@ void write_message(Writer &w, const Message &message) noexcept {
         }
     }
 }
+/** §6.1 [v5.46]. */
+void read_section(Reader &r, bool candidates, SetSection &section) {
+    section.size = r.integer<std::uint64_t>();
+    const auto form = r.integer<std::uint8_t>();
+    if (r.error != ParseError::ok) return;
+    if (form > static_cast<std::uint8_t>(candidates ? SectionForm::same : SectionForm::sketch)) { r.fail(ParseError::invalid_field); return; }
+    section.form = static_cast<SectionForm>(form);
+    switch (section.form) {
+    case SectionForm::difference:
+        section.check = r.integer<std::uint64_t>();
+        read_ids(r, r.compact(), section.added);
+        read_ids(r, r.compact(), section.removed);
+        if (r.error == ParseError::ok && (section.added.size() > section.size || !sets_disjoint(section.added, section.removed))) r.fail(ParseError::invalid_field);
+        break;
+    case SectionForm::sketch: {
+        const auto count = r.compact();
+        if (r.error == ParseError::ok && count < 1) r.fail(ParseError::invalid_field);
+        read_cells(r, count, section.size, section.cells);
+        break;
+    }
+    case SectionForm::list:
+        read_ids(r, r.compact(), section.added);
+        if (r.error == ParseError::ok && section.added.size() != section.size) r.fail(ParseError::invalid_field);
+        break;
+    case SectionForm::same:
+        break;
+    }
+}
+SetReply read_set_reply(Reader &r, const Header &header) {
+    SetReply m;
+    m.header = header;
+    r.fixed(m.root_vote);
+    read_section(r, false, m.set);
+    read_section(r, true, m.candidates);
+    if (r.error == ParseError::ok &&
+        (m.candidates.size > m.set.size || (m.candidates.form == SectionForm::same && m.candidates.size != m.set.size))) {
+        r.fail(ParseError::invalid_field);
+    }
+    return m;
+}
 constexpr std::uint64_t REPAIR_MAX_RANGES{16}, REPAIR_MAX_HASHES{4};  // §6.1.
 ParseResult parse_impl(ByteSpan bytes) {
     ParseResult result;
     if (bytes.empty()) { result.error = ParseError::truncated; return result; }
-    if (bytes[0] != WIRE_VERSION) { result.error = ParseError::unsupported_version; return result; }
+    if (!speaks(bytes[0])) { result.error = ParseError::unsupported_version; return result; }
     if (bytes.size() > MAX_MESSAGE_BYTES) { result.error = ParseError::oversize; return result; }
     Reader r(bytes);
-    r.take(1);
-    const auto kind = r.integer<std::uint8_t>();
     Header header;
+    header.version = r.integer<std::uint8_t>();
+    const bool differences = header.version == WIRE_VERSION_DIFFERENCES;
+    const auto kind = r.integer<std::uint8_t>();
     r.fixed(header.tip_context);
     header.epoch = r.integer<std::uint64_t>();
     r.fixed(header.prefix_root);
@@ -89,6 +159,12 @@ ParseResult parse_impl(ByteSpan bytes) {
             if (m.mode == PollMode::probe && (m.n != 0 || count < 1 || count > probe_length(m.set_size))) r.fail(ParseError::invalid_field);
         }
         read_cells(r, count, m.set_size, m.cells);
+        if (differences) {
+            m.candidate_count = r.integer<std::uint64_t>();
+            const auto cells = r.compact();
+            if (r.error == ParseError::ok && (m.candidate_count > m.set_size || (cells == 0) != (m.candidate_count == m.set_size))) r.fail(ParseError::invalid_field);
+            read_cells(r, cells, m.candidate_count, m.candidate_cells);
+        }
         finish(std::move(m));
         break;
     }
@@ -100,9 +176,11 @@ ParseResult parse_impl(ByteSpan bytes) {
         break;
     }
     case Kind::reply:
-        finish(read_reply_v3(r, header));
+        if (differences) finish(read_set_reply(r, header));
+        else finish(read_reply_v3(r, header));
         break;
     case Kind::reply_diff:
+        if (differences) r.fail(ParseError::unknown_kind);
         finish(read_reply_diff_v3(r, header));
         break;
     case Kind::reply_abstain: {
@@ -171,7 +249,7 @@ ParseResult parse(ByteSpan bytes) noexcept {
     }
 }
 std::optional<Correlation> peek_correlation(ByteSpan bytes) noexcept {
-    if (bytes.size() < COMMON_HEADER_BYTES || bytes[0] != WIRE_VERSION) return std::nullopt;
+    if (bytes.size() < COMMON_HEADER_BYTES || !speaks(bytes[0])) return std::nullopt;
     const auto kind = bytes[KIND_OFFSET];
     if (kind == static_cast<std::uint8_t>(Kind::poll) || kind > static_cast<std::uint8_t>(Kind::reply_abstain)) return std::nullopt;
     return Correlation{static_cast<Kind>(kind), read_le<std::uint64_t>(bytes.subspan(POLL_ID_OFFSET))};

@@ -175,8 +175,8 @@ BOOST_AUTO_TEST_CASE(T11_100000_malformed_messages_per_wire_type) {
                 input = malformed;
                 break;
             case 2: {
-                auto version = rng.bounded(255);
-                if (version >= 3) ++version;
+                auto version = rng.bounded(254);
+                if (version >= 3) version += 2;  // 3 and 4 are spoken.
                 malformed[0] = static_cast<Byte>(version);
                 input = malformed;
                 wrong_version = true;
@@ -1074,7 +1074,7 @@ BOOST_AUTO_TEST_CASE(T11_literal_valid_version_malformed_fields) {
     }
     // §6.1: a wrong version is ignored without penalty, for any kind and however it continues.
     for (const auto &frame : {poll_frame(), match_frame(), abstain_frame()}) {
-        for (const Byte version : {Byte{0}, Byte{1}, Byte{2}, Byte{4}, Byte{255}}) {
+        for (const Byte version : {Byte{0}, Byte{1}, Byte{2}, Byte{5}, Byte{255}}) {
             auto wrong = frame;
             wrong[0] = version;
             const auto before = reports_against(h, 0, bad);

@@ -79,7 +79,7 @@ inline std::size_t compact_bytes(std::uint64_t value) noexcept {
     return value < COMPACT_U16 ? 1 : value <= 0xffff ? 3 : value <= 0xffffffff ? 5 : 9;
 }
 inline void write_header(Writer &w, Kind kind, const Header &h) noexcept {
-    w.integer(WIRE_VERSION);
+    w.integer(h.version);
     w.integer(static_cast<std::uint8_t>(kind));
     w.put(h.tip_context);
     w.integer(h.epoch);

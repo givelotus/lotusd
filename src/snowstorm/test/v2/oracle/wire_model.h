@@ -28,6 +28,7 @@ struct Header {
     u64 epoch{1};
     Hash32 prefix{};
     u64 poll_id{1};
+    u8 version{3};
     bool operator==(const Header &) const = default;
 };
 struct Poll {
@@ -38,6 +39,9 @@ struct Poll {
     u8 mode{};
     u64 n{1};
     std::vector<Cell> cells;
+    // Version 4 only.
+    u64 candidate_count{};
+    std::vector<Cell> candidate_cells;
     bool operator==(const Poll &) const = default;
 };
 struct Match {
@@ -93,7 +97,23 @@ struct RepairReply {
     std::vector<RepairRangeReply> ranges;
     bool operator==(const RepairReply &) const = default;
 };
-using Message = std::variant<Poll, Match, Reply, Diff, Abstain, RepairReq, RepairReply>;
+/** §6.1 [v5.46]: one set of a version 4 reply. */
+enum Form : u8 { DIFFERENCE = 0, SKETCH = 1, LIST = 2, SAME = 3 };
+struct Section {
+    u64 size{};
+    u8 form{};
+    u64 check{};
+    std::vector<u64> added, removed;
+    std::vector<Cell> cells;
+    bool operator==(const Section &) const = default;
+};
+struct SetReply {
+    Header header;
+    Hash32 root_vote{};
+    Section set, candidates;
+    bool operator==(const SetReply &) const = default;
+};
+using Message = std::variant<Poll, Match, Reply, Diff, Abstain, RepairReq, RepairReply, SetReply>;
 
 /** §6.1: canonical (minimal) CompactSize. */
 void put_compact(Bytes &out, u64 value);
@@ -109,7 +129,7 @@ struct Parsed {
     Verdict verdict{Verdict::malformed};
     std::optional<Message> message;
 };
-/** §6.1: every stateless rule. wrong_version is the ignored-without-penalty class. */
+/** §6.1: every stateless rule, of versions 3 and 4. wrong_version is the ignored-without-penalty class. */
 Parsed parse(ByteView bytes);
 /** §6.1: the probe index list {0} ∪ {2^j-1 <= set_size : j>=1}, ascending. */
 std::vector<u64> probe_list(u64 set_size);
