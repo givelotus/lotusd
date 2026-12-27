@@ -24,48 +24,6 @@ std::uint64_t fresh_encoding_cost(std::uint64_t items, std::uint64_t cells, std:
     const auto cost = static_cast<unsigned __int128>(items) * (1 + 2 * std::bit_width(last_index + 1)) + cells;
     return cost > UINT64_MAX ? UINT64_MAX : static_cast<std::uint64_t>(cost);
 }
-void put_compact(Bytes &out, std::uint64_t value) {
-    if (value < 253) { out.push_back(static_cast<Byte>(value)); return; }
-    const int width = value <= 0xffff ? 2 : value <= 0xffffffff ? 4 : 8;
-    out.push_back(width == 2 ? 253 : width == 4 ? 254 : 255);
-    for (int i = 0; i < width; ++i) out.push_back(static_cast<Byte>(value >> (8 * i)));
-}
-/** §6.2: the sender's payload. `exclusions` is a subset of the ascending `basis`. */
-Bytes exclusion_payload(ExclusionEncoding encoding, std::span<const ShortId> basis, std::span<const ShortId> exclusions) {
-    Bytes out;
-    switch (encoding) {
-    case ExclusionEncoding::raw:
-        out.reserve(exclusions.size() * 8);
-        for (const auto id : exclusions) {
-            for (int i = 0; i < 8; ++i) out.push_back(static_cast<Byte>(id >> (8 * i)));
-        }
-        break;
-    case ExclusionEncoding::bitmap: {
-        out.assign(basis.size() / 8 + (basis.size() % 8 != 0 ? 1 : 0), 0);
-        auto cursor = basis.begin();
-        for (const auto id : exclusions) {
-            cursor = std::lower_bound(cursor, basis.end(), id);
-            const auto rank = static_cast<std::size_t>(cursor - basis.begin());
-            out[rank / 8] = static_cast<Byte>(out[rank / 8] | (1u << (rank % 8)));
-        }
-        break;
-    }
-    case ExclusionEncoding::rank: {
-        auto cursor = basis.begin();
-        std::size_t previous{};
-        bool first = true;
-        for (const auto id : exclusions) {
-            cursor = std::lower_bound(cursor, basis.end(), id);
-            const auto rank = static_cast<std::size_t>(cursor - basis.begin());
-            put_compact(out, first ? rank : rank - previous - 1);
-            previous = rank;
-            first = false;
-        }
-        break;
-    }
-    }
-    return out;
-}
 } // namespace
 
 void SnowstormNode::Impl::send_message(PeerId peer, const Message &message) {
@@ -236,6 +194,20 @@ void SnowstormNode::Impl::encode_ids(std::span<const ShortId> ids, std::span<con
         }
     }
 }
+/** §6.8: min(room, max(floor, policy)). The policy gets only facts from this call. */
+std::uint64_t SnowstormNode::Impl::fallback_length(const detail::PollAnswer &answer) const {
+    const auto wanted = std::max(config_.sizing.fallback_floor_cells, sizing_policy_->fallback_cells(answer.fallback, answer.room));
+    return std::clamp<std::uint64_t>(wanted, 1, answer.room);
+}
+/** The first `length` cells of the selected raw set. False means the budget can't pay for them. */
+bool SnowstormNode::Impl::encode_raw(const detail::PollAnswer &answer, std::uint64_t length, std::vector<Cell> &out) {
+    out.assign(static_cast<std::size_t>(length), Cell{});
+    if (answer.history == nullptr) return prepare_prefix(answer.state, length) && sketch_.encode(Range{0, length}, out) == Error::ok;
+    std::vector<SymbolIndex> prefix(static_cast<std::size_t>(length));
+    for (std::size_t i = 0; i < prefix.size(); ++i) prefix[i] = i;
+    encode_ids(answer.raw, prefix, out);
+    return true;
+}
 /** §6.4 step 3 [D15], the one place that decides which state a prefix root names. False means no
  * state: the caller abstains and no peel or fetch follows. The epoch is only a hint and never
  * selects or rejects. `history` stays null for the active state. */
@@ -395,59 +367,25 @@ void SnowstormNode::Impl::handle_poll(PeerId peer, detail::PeerState &state, Byt
     }
     if (contradiction) ++counters_.peel_contradictions;
     const auto decoded = contradiction ? std::span<const SignedItem>{} : std::span<const SignedItem>(peel_items_.data(), peeled.item_count);
-    bool replied = false;
-    if (!contradiction && peeled.done) {
-        ReplyDiff diff;
-        diff.header = header;
-        diff.root_vote = selected_root;
-        diff.set_size = raw.size();
-        diff.basis_check = basis_check(poll.nonce, raw);
-        for (const auto &item : decoded) (item.sign == Sign::positive ? diff.wanted : diff.missing).push_back(item.item);
-        std::sort(diff.missing.begin(), diff.missing.end());
-        std::sort(diff.wanted.begin(), diff.wanted.end());
-        diff.encoding = choose_encoding(raw, exclusions);
-        diff.exclusion_count = exclusions.size();
-        diff.exclusion_payload = exclusion_payload(diff.encoding, raw, exclusions);
-        std::size_t size{};
-        if (serialized_size(diff, size) && size <= MAX_MESSAGE_BYTES) {
-            send_message(peer, diff);
-            refund(state, room);
-            replied = true;
-        }
-    }
-    if (!replied) {
-        // §6.8: min(room, max(floor, policy)). The policy gets only facts from this call.
-        const auto remote = poll.set_size;
-        FallbackInput input;
-        input.mode = poll.mode;
-        input.poll_cells = cells_in;
-        input.poll_n = poll.n;
-        input.local_set_size = raw.size();
-        input.remote_set_size = remote;
-        input.decoded_before_stall = decoded.size();
-        input.zero_residuals = zero_residuals;
-        input.nonzero_residuals = nonzero_residuals;
-        input.probe_bracket = bracket;
-        input.residual_cells = sizing_cells_;
-        input.workspace = sizing_terms_;
-        const auto wanted = std::max(config_.sizing.fallback_floor_cells, sizing_policy_->fallback_cells(input, room));
-        const auto length = std::clamp<std::uint64_t>(wanted, 1, room);
-        Reply reply;
-        reply.header = header;
-        reply.root_vote = selected_root;
-        reply.set_size = raw.size();
-        reply.exclusions = exclusions;
-        reply.cells.assign(static_cast<std::size_t>(length), Cell{});
-        if (history != nullptr) {
-            std::vector<SymbolIndex> prefix(static_cast<std::size_t>(length));
-            for (std::size_t i = 0; i < prefix.size(); ++i) prefix[i] = i;
-            encode_ids(raw, prefix, reply.cells);
-        } else if (!prepare_prefix(state, length) || sketch_.encode(Range{0, length}, reply.cells) != Error::ok) {
-            limited();
-            return;
-        }
-        send_message(peer, reply);
-        refund(state, room - length);
+    const detail::PollAnswer answer{
+        poll, state, history, selected_root, raw, exclusions, decoded, !contradiction && peeled.done,
+        FallbackInput{
+            .mode = poll.mode,
+            .poll_cells = cells_in,
+            .poll_n = poll.n,
+            .local_set_size = raw.size(),
+            .remote_set_size = poll.set_size,
+            .decoded_before_stall = decoded.size(),
+            .zero_residuals = zero_residuals,
+            .nonzero_residuals = nonzero_residuals,
+            .probe_bracket = bracket,
+            .residual_cells = sizing_cells_,
+            .workspace = sizing_terms_,
+        },
+        room};
+    if (!answer_v3(peer, answer)) {
+        limited();
+        return;
     }
     // Step 7: effects, for the active state only. A historical responder never fetches.
     if (!contradiction && history == nullptr) {

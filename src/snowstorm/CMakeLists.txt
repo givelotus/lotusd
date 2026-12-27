@@ -23,6 +23,7 @@ add_library(snowstorm STATIC
     src/wave.cpp
     src/occupancy_estimate.cpp
     src/v2/wire.cpp
+    src/v2/wire_v3.cpp
     src/v2/limits.cpp
     src/v2/evidence.cpp
     src/v2/run_table.cpp
@@ -35,6 +36,7 @@ add_library(snowstorm STATIC
     src/v2/node_recovery.cpp
     src/v2/node_responder.cpp
     src/v2/node_poller.cpp
+    src/v2/node_v3.cpp
     src/v2/node_round.cpp
     src/v2/node_journal.cpp
     src/v2/testing.cpp

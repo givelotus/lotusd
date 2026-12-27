@@ -252,6 +252,20 @@ struct Round {
     std::vector<RetainedReply> retained;
     RoundSizingSummary sizing;
 };
+/** §6.4 step 6: what a responder has worked out when it builds its reply. */
+struct BatchRecord;
+struct PollAnswer {
+    const Poll &poll;
+    PeerState &state;
+    const BatchRecord *history;  // Null for the active state.
+    const Root &root;
+    std::span<const ShortId> raw;         // The selected raw set, ascending.
+    std::span<const ShortId> exclusions;  // Its members outside W, ascending.
+    std::span<const SignedItem> decoded;  // The poll's cells minus raw.
+    bool complete;                        // `decoded` is the whole difference.
+    FallbackInput fallback;               // §6.8, for when it isn't.
+    std::uint64_t room;                   // Cells charged for.
+};
 /** §5.6: one frozen batch. Bodies stay in the tracked table; this holds distinct IDs. */
 struct BatchRecord {
     EpochNumber epoch{};
@@ -501,6 +515,8 @@ private:
     bool prepare_prefix(detail::PeerState &state, std::uint64_t end);
     bool encode_probe(detail::PeerState &state, std::span<const SymbolIndex> indices, std::vector<Cell> &out);
     bool reserve_sketch(std::uint64_t cells);
+    std::uint64_t fallback_length(const detail::PollAnswer &answer) const;
+    bool encode_raw(const detail::PollAnswer &answer, std::uint64_t length, std::vector<Cell> &out);
     bool encode_own_prefix(std::uint64_t cells, std::vector<Cell> &out);
     static void encode_ids(std::span<const ShortId> ids, std::span<const SymbolIndex> indices, std::span<Cell> out) noexcept;
 
@@ -523,9 +539,11 @@ private:
     void repair_summary(const Nonce &nonce, std::span<const BodyPtr> bodies, RepairRange range, RepairRangeReply &out, bool list_hashes) const;
     void collect_candidate_bodies(const detail::BatchRecord *history, std::vector<BodyPtr> &out) const;
     void handle_match(detail::Slot &slot, const ReplyMatch &reply);
+    // --- node_v3.cpp: wire version 3's replies.
     void handle_diff(detail::Slot &slot, const ReplyDiff &reply);
     void handle_fallback(std::size_t slot_index, const Reply &reply);
     void vote_all(detail::Slot &slot, std::span<const ShortId> asserted_candidates);
+    bool answer_v3(PeerId peer, const detail::PollAnswer &answer);
     void vote(detail::CaptureRecord &record, detail::Slot &slot, rules::ItemVote vote);
     PeelResult run_peeler(std::span<const ShortId> reference, std::span<const IndexedCell> residual, std::uint64_t claim_limit);
     void commit_decodes(const PeelResult &result, PeerId peer, bool inbound);
