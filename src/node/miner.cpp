@@ -382,24 +382,65 @@ bool BlockAssembler::addPolicyOverlay(const CTxMemPool &mempool,
     // Older overlays are prefixes of this one, so a few attempts cover the
     // usual case of a recent bad batch.
     static constexpr int MAX_OVERLAYS_TRIED{8};
-    for (int attempt{0}; overlay && attempt < MAX_OVERLAYS_TRIED;
-         overlay = overlay->prev, ++attempt) {
+    // More can be frozen than one block holds, by its size or by the fee
+    // floor, which rises with it. Then the newest overlay that fits fills the
+    // block, and its later layers wait for the next.
+    const auto newest_that_fits = [&](decltype(overlay) newest)
+                                      EXCLUSIVE_LOCKS_REQUIRED(mempool.cs) {
+        std::vector<decltype(overlay)> layers;
+        for (auto layer{std::move(newest)}; layer; layer = layer->prev) layers.push_back(layer);
+        auto fitter = blockFitter;
+        MinableOnTip minable{m_chainstate.m_blockman, pindexPrev};
+        decltype(overlay) fits;
+        for (auto layer{layers.rbegin()}; layer != layers.rend(); ++layer) {
+            std::vector<OfferedTx> offered;
+            offered.reserve((*layer)->batch.size());
+            for (const CTransactionRef &tx : (*layer)->batch) {
+                int64_t sig_checks{0};
+                Amount fee{Amount::zero()};
+                if (const HeldEntry *held{mempool.FindHeld(PoolKey::Of(*tx))}) {
+                    sig_checks = held->sig_checks;
+                    fee = held->fee;
+                } else if (const auto it{mempool.mapTx.find(tx->GetId())}; it != mempool.mapTx.end()) {
+                    sig_checks = (*it)->GetSigChecks();
+                    fee = (*it)->GetFee();
+                }
+                const auto cost{BlockFitter::ScriptCost(*tx)};
+                if (!fitter.testTxFits(tx->GetTotalSize(), sig_checks, cost)) return fits;
+                fitter.addTx(tx->GetTotalSize(), sig_checks, cost, fee);
+                offered.push_back({tx.get(), fee, sig_checks});
+            }
+            if (!minable.Add(offered)) return fits;
+            fits = *layer;
+        }
+        return fits;
+    };
+    bool measured{false};
+    const auto measure = [&](decltype(overlay) newest) EXCLUSIVE_LOCKS_REQUIRED(mempool.cs) {
+        measured = true;
+        overlay = newest_that_fits(std::move(newest));
+    };
+    for (int attempt{0}; overlay && attempt < MAX_OVERLAYS_TRIED; ++attempt) {
+        const auto current{overlay};
+        overlay = current->prev;
+        bool too_large{false};
         std::vector<CBlockTemplateEntry> selected;
-        selected.reserve(overlay->cumulative_size);
+        selected.reserve(current->cumulative_size);
         std::unordered_set<TxId, SaltedTxIdHasher> members;
-        members.reserve(overlay->cumulative_size);
+        members.reserve(current->cumulative_size);
         auto fitter = blockFitter;
         bool usable{true};
-        for (auto layer{overlay}; layer && usable; layer = layer->prev) {
+        for (auto layer{current}; layer && usable; layer = layer->prev) {
             for (const CTransactionRef &tx : layer->batch) {
                 const auto it = mempool.mapTx.find(tx->GetId());
                 // A member may be resident only in the held set, while the
                 // live pool still has the conflict it is about to drop.
                 if (const HeldEntry *held{mempool.FindHeld(PoolKey::Of(*tx))}) {
-                    if (fitter.isBelowBlockMinFeeRate(CFeeRate(
+                    too_large = !fitter.testTxFits(tx->GetTotalSize(), held->sig_checks,
+                                                   BlockFitter::ScriptCost(*tx));
+                    if (too_large ||
+                        fitter.isBelowBlockMinFeeRate(CFeeRate(
                             held->fee, tx->GetTotalSize())) ||
-                        !fitter.testTxFits(tx->GetTotalSize(), held->sig_checks,
-                                           BlockFitter::ScriptCost(*tx)) ||
                         !CheckTx(*tx)) {
                         usable = false;
                         break;
@@ -413,8 +454,8 @@ bool BlockAssembler::addPolicyOverlay(const CTxMemPool &mempool,
                 if (it == mempool.mapTx.end() ||
                     (*it)->GetTx().GetHash() != tx->GetHash() ||
                     fitter.isBelowBlockMinFeeRate((*it)->GetModifiedFeeRate()) ||
-                    !fitter.testTxFits(tx->GetTotalSize(), (*it)->GetSigChecks(),
-                                       BlockFitter::ScriptCost(*tx)) ||
+                    (too_large = !fitter.testTxFits(tx->GetTotalSize(), (*it)->GetSigChecks(),
+                                                    BlockFitter::ScriptCost(*tx))) ||
                     !CheckTx(*tx)) {
                     usable = false;
                     break;
@@ -424,6 +465,11 @@ bool BlockAssembler::addPolicyOverlay(const CTxMemPool &mempool,
                 selected.emplace_back(tx, (*it)->GetFee(), (*it)->GetSigChecks());
                 members.insert(tx->GetId());
             }
+        }
+        if (too_large && !measured) {
+            measure(current);
+            --attempt;
+            continue;
         }
         for (const auto &entry : selected) {
             if (!usable) {
@@ -456,6 +502,10 @@ bool BlockAssembler::addPolicyOverlay(const CTxMemPool &mempool,
             offered.push_back({entry.tx.get(), entry.fees, entry.sigChecks});
         }
         if (!MinableOnTip{m_chainstate.m_blockman, pindexPrev}.Add(offered)) {
+            if (!measured) {
+                measure(current);
+                --attempt;
+            }
             continue;
         }
         blockFitter = fitter;
