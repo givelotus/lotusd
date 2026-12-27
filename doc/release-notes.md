@@ -1,6 +1,7 @@
 # Lotus, next release: before you upgrade
 
-No consensus change and no change to the messages nodes send.
+No consensus change. New nodes use a new Snowstorm message version with each
+other, and the old one with nodes that run 20.0.2 or earlier.
 
 - **There is no limit on how many waiting transactions nodes agree on between
   blocks.** A node tracked 65,536 at most and ignored the rest until the next
@@ -8,6 +9,12 @@ No consensus change and no change to the messages nodes send.
   Now the mempool's own size (`-maxmempool`) is what limits them. Nodes that
   run 20.0.2 or earlier keep the old limit: while more than 65,536
   transactions wait, they stop taking part in the agreement.
+- **Nodes tell each other only what differs.** A Snowstorm reply listed every
+  transaction its sender voted against, and past about 262,000 there was no
+  reply at all. Now its size follows the difference between the two nodes. A
+  node says which version it speaks when it connects, so nothing needs
+  setting. `getsnowstorminfo` counts the connected peers that speak only the
+  old version, as `version3_peers`. A later release will drop that version.
 - **A block is filled when more is agreed on than fits in it.** The miner
   takes the agreed transactions that fit, by size and by the block's minimum
   fee, and leaves the later ones for the next block. It could offer a block
