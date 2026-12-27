@@ -9034,5 +9034,72 @@ BOOST_AUTO_TEST_CASE(a_batch_frozen_by_adoption_is_carried_like_a_voted_one) {
         BOOST_CHECK_EQUAL(body.body_class == BodyClass::frozen, body.item != id_of(x));
     }
 }
+/** §§1.5, 12: no count stops a set, and no message grows with it. A node with the default limit tracks 270,000
+ * transactions, more than one message can list. A peer that holds 270,000 too, 20 of them others, gets the
+ * exact difference in under 1 kB, and one whose cells don't decode still gets cells and no abstention. */
+BOOST_AUTO_TEST_CASE(a_set_larger_than_a_message_can_list_is_answered) {
+    constexpr std::size_t SIZE = 270000, OTHER = 20;
+    static_assert(SIZE > MAX_WINDOW_SET);
+    SnowstormNode node(base_config(1, Config{}.max_set_size));
+    std::vector<AdmittedEntry> entries;
+    std::vector<ShortId> theirs, wanted, missing;
+    for (std::size_t i = 0; i < SIZE + OTHER; ++i) {
+        const auto body = tx(1 + i);
+        if (i < SIZE) entries.push_back({body, 1 + i});
+        if (i >= OTHER) theirs.push_back(id_of(body));
+        if (i < OTHER) missing.push_back(id_of(body));
+        if (i >= SIZE) wanted.push_back(id_of(body));
+    }
+    std::sort(wanted.begin(), wanted.end());
+    std::sort(missing.begin(), missing.end());
+    on_tip(node, tip_event(std::move(entries)), 1);
+    BOOST_REQUIRE(node.last_error() == ApiError::ok);
+    const auto stats = node.stats();
+    BOOST_REQUIRE_EQUAL(stats.advertised_ids.size(), SIZE);
+    BOOST_CHECK_EQUAL(stats.counters.over_capacity_admissions, 0U);
+    node.apply(PeerConnected{1, {WIRE_VERSION, 100, true}}, 2);
+    // Encoding the cells the first time takes about twenty visits to the set, and one poll's budget pays for
+    // four. The work stays for the next poll, so a peer that asks again gets its answer after a few.
+    Time now = 2;
+    const auto reply = [&](Poll &poll) {
+        for (int asked = 0; asked < 8; ++asked) {
+            now += 1000000;
+            ++poll.header.poll_id;
+            for (const auto &action : node.apply(WireMessage{1, frame(poll)}, now)) {
+                const auto *send = std::get_if<Send>(&action);
+                if (send && !std::holds_alternative<ReplyAbstain>(*parse(send->bytes).message)) return send->bytes;
+            }
+        }
+        BOOST_FAIL("every poll drew an abstention");
+        return Bytes{};
+    };
+    auto poll = prefix_poll(stats, SIZE, 256);
+    poll.cells.assign(256, Cell{});
+    for (const auto id : theirs) {
+        ScheduleIterator iterator(id, 255);
+        while (const auto index = iterator.next()) (void)cell_add(poll.cells[*index], item_powers(id), Sign::positive);
+    }
+    const auto diff_bytes = reply(poll);
+    BOOST_CHECK_LT(diff_bytes.size(), 1000U);
+    const auto parsed = parse(diff_bytes);
+    BOOST_REQUIRE(parsed.error == ParseError::ok);
+    const auto *diff = std::get_if<ReplyDiff>(&*parsed.message);
+    BOOST_REQUIRE(diff != nullptr);
+    BOOST_CHECK_EQUAL(diff->set_size, SIZE);
+    BOOST_CHECK(diff->missing == missing);
+    BOOST_CHECK(diff->wanted == wanted);
+    // Four cells cannot decode 40 differences.
+    poll.n = 4;
+    poll.cells.resize(4);
+    const auto cells = parse(reply(poll));
+    BOOST_REQUIRE(cells.error == ParseError::ok);
+    BOOST_CHECK(std::get_if<Reply>(&*cells.message) != nullptr);
+}
+/** §12: storage follows what is tracked. A node that may track a billion bodies starts no larger than one
+ * that may track 65,536. */
+BOOST_AUTO_TEST_CASE(the_largest_limit_costs_nothing_until_it_is_used) {
+    const auto start = [](std::uint64_t m) { return SnowstormNode(base_config(1, m)).stats().total_requested_bytes; };
+    BOOST_CHECK_EQUAL(start(MAX_SET_SIZE), start(65536));
+}
 BOOST_AUTO_TEST_SUITE_END()
 } // namespace snowstorm::v2

@@ -108,14 +108,8 @@ SnowstormNode::Impl::Impl(Config config)
       peeler_start_(peeler_start(limits_)),
       peeler_(peeler_limits_, peeler_start_) {
     // §12: zero selects each derived default.
-    const auto &budget = config_.responder_budget;
-    poll_base_ = budget.poll_base_units != 0 ? budget.poll_base_units : 64;
-    const auto c = poll_base_ + limits_.max_set_size + 2 * limits_.max_cells;
-    peer_rate_ = budget.peer_units_per_second != 0 ? budget.peer_units_per_second : 16 * c;
-    peer_burst_ = budget.peer_burst_units != 0 ? budget.peer_burst_units : 4 * c;
-    peer_start_ = std::min(peer_burst_, c);
-    node_rate_ = budget.node_units_per_second != 0 ? budget.node_units_per_second : std::max<std::uint64_t>(std::uint64_t{1} << 24, 16 * c);
-    node_burst_ = budget.node_burst_units != 0 ? budget.node_burst_units : std::max<std::uint64_t>(std::uint64_t{1} << 22, 4 * c);
+    poll_base_ = config_.responder_budget.poll_base_units != 0 ? config_.responder_budget.poll_base_units : 64;
+    scale_budgets();
     node_budget_.micro = static_cast<unsigned __int128>(node_burst_) * MICRO;
     prefix_view_ = commitment_->empty();
     working_view_ = prefix_view_;

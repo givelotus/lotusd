@@ -678,10 +678,10 @@ BOOST_AUTO_TEST_CASE(T12_wire_vector_limit_boundaries) {
     BOOST_CHECK_EQUAL(reply_cell_room(small, 0), 12289U);
     BOOST_CHECK_EQUAL(reply_cell_room(small, 128), 12289U);
     Limits largest{};
-    constexpr std::uint64_t MAX_M = 262112; // floor((2^21-256)/8)
+    constexpr std::uint64_t MAX_M = 262112; // floor((2^21-256)/8): the most IDs a full raw list leaves cells for.
     BOOST_REQUIRE(v537::derive_at_k37(MAX_M, 1024, 0, 0, largest) == ApiError::ok);
     Limits refused{};
-    BOOST_CHECK(v537::derive_at_k37(MAX_M + 1, 1024, 0, 0, refused) == ApiError::invalid_argument);
+    BOOST_CHECK(v537::derive_at_k37((std::uint64_t{1} << 30) + 1, 1024, 0, 0, refused) == ApiError::invalid_argument);
     BOOST_CHECK_EQUAL(largest.max_cells, 74892U);
     BOOST_CHECK_EQUAL(reply_cell_room(largest, 0), 74892U);
     BOOST_CHECK_EQUAL(reply_cell_room(largest, MAX_M), 4U); // (2097012-2096896)/28 = 116/28
