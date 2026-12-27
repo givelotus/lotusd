@@ -305,7 +305,7 @@ struct OrderSetup : public WithSnowstormPolicy, public TestChain100Setup {
         // Nine outbound peers, announced after the first tip went out, so
         // Snowstorm is off for that tip; this scripted core doesn't care.
         for (NodeId peer{PEER_A}; peer < PEER_A + 9; ++peer) {
-            host->OnPeerReady(peer, std::chrono::milliseconds{1}, /*outbound=*/true);
+            host->OnPeerReady(peer, std::chrono::milliseconds{1}, /*outbound=*/true, /*differences=*/true);
         }
         Settle();
     }
@@ -479,7 +479,7 @@ struct OrderSetup : public WithSnowstormPolicy, public TestChain100Setup {
     //! a tip that is on.
     void TurnSnowstormOn() {
         for (NodeId peer{200}; peer < 228; ++peer) {
-            host->OnPeerReady(peer, std::chrono::milliseconds{1}, /*outbound=*/true);
+            host->OnPeerReady(peer, std::chrono::milliseconds{1}, /*outbound=*/true, /*differences=*/true);
         }
         NextTip();
     }
@@ -3980,14 +3980,14 @@ BOOST_AUTO_TEST_CASE(snowstorm_is_on_or_off_for_each_tip) {
     BOOST_CHECK_EQUAL(Info()["host"]["network_size_at_tip"].get_real(), 1000);
     network_size = 0;
     for (NodeId peer{100}; peer < 128; ++peer) {
-        host->OnPeerReady(peer, std::chrono::milliseconds{1}, /*outbound=*/true);
+        host->OnPeerReady(peer, std::chrono::milliseconds{1}, /*outbound=*/true, /*differences=*/true);
     }
     // An inbound peer doesn't count.
-    host->OnPeerReady(99, std::chrono::milliseconds{1}, /*outbound=*/false);
+    host->OnPeerReady(99, std::chrono::milliseconds{1}, /*outbound=*/false, /*differences=*/true);
     Settle();
     BOOST_CHECK_EQUAL(HostCounter("pollable_peers"), 37);
     BOOST_CHECK_EQUAL(polled(), 37);
-    host->OnPeerReady(128, std::chrono::milliseconds{1}, /*outbound=*/true);
+    host->OnPeerReady(128, std::chrono::milliseconds{1}, /*outbound=*/true, /*differences=*/true);
     Settle();
     BOOST_CHECK_EQUAL(HostCounter("pollable_peers"), 38);
     BOOST_CHECK_EQUAL(polled(), 37);
@@ -4002,7 +4002,7 @@ BOOST_AUTO_TEST_CASE(snowstorm_is_on_or_off_for_each_tip) {
     BOOST_CHECK(!may_open());
     BOOST_CHECK(!exclusive());
     BOOST_CHECK_EQUAL(closed(), "polled 8 of minimum 9");
-    host->OnPeerReady(PEER_A, std::chrono::milliseconds{1}, /*outbound=*/true);
+    host->OnPeerReady(PEER_A, std::chrono::milliseconds{1}, /*outbound=*/true, /*differences=*/true);
     Settle();
     BOOST_CHECK(may_open());
     BOOST_CHECK(exclusive());
@@ -4036,8 +4036,8 @@ BOOST_AUTO_TEST_CASE(below_the_sample_size_no_estimate_opens_rounds) {
 // inbound. Inbound peers are still announced, so their polls are answered.
 BOOST_AUTO_TEST_CASE(only_outbound_peers_are_pollable) {
     StartHost();
-    host->OnPeerReady(40, std::chrono::milliseconds{1}, /*outbound=*/false);
-    host->OnPeerReady(41, std::chrono::milliseconds{1}, /*outbound=*/true);
+    host->OnPeerReady(40, std::chrono::milliseconds{1}, /*outbound=*/false, /*differences=*/true);
+    host->OnPeerReady(41, std::chrono::milliseconds{1}, /*outbound=*/true, /*differences=*/true);
     Settle();
     const auto pollable{[&](NodeId peer) -> std::optional<bool> {
         std::lock_guard lock{state->mutex};

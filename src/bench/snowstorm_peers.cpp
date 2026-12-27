@@ -866,7 +866,7 @@ private:
                     if (ev.connect) {
                         ss::PeerConnected pc;
                         pc.peer = ev.peer;
-                        pc.caps.protocol_version = ss::WIRE_VERSION;
+                        pc.caps.protocol_version = ss::WIRE_VERSION_DIFFERENCES;
                         pc.caps.rtt = std::max<snowstorm::Time>(1, ev.rtt);
                         pc.caps.pollable = ev.pollable;
                         Apply(c, pc);
@@ -1151,7 +1151,8 @@ void NodeLinkThread() {
                     // framework's SnowstormPeer: sendinvshort, then ssstate.
                     Queue(l.link, NetMsg::Make(NetMsgType::SENDINVSHORT,
                                                txrelay::SENDINVSHORT_VERSION,
-                                               uint64_t(txrelay::TXRELAY_SNOWSTORM)));
+                                               uint64_t(txrelay::TXRELAY_SNOWSTORM |
+                                                        txrelay::TXRELAY_SNOWSTORM_DIFFERENCES)));
                     Queue(l.link, NetMsg::Make(std::string{node::SNOWSTORM_MSG_STATE},
                                                uint8_t(node::SNOWSTORM_STATE_READY |
                                                        node::SNOWSTORM_STATE_EXCLUSIVE)));
@@ -1771,7 +1772,7 @@ int Run(int argc, char **argv) {
             if (m.HostOf(j) == c.index) continue;
             ss::PeerConnected pc;
             pc.peer = OutPeer(j);
-            pc.caps = {ss::WIRE_VERSION, 2 * m.Between(c.index, j), true};
+            pc.caps = {ss::WIRE_VERSION_DIFFERENCES, 2 * m.Between(c.index, j), true};
             w.Apply(c, pc);
         }
         for (int from = 0; from < m.cores; ++from) {
@@ -1779,7 +1780,7 @@ int Run(int argc, char **argv) {
             for (int j : c.identities) {
                 ss::PeerConnected pc;
                 pc.peer = InPeer(from, j);
-                pc.caps = {ss::WIRE_VERSION, 2 * m.Between(from, j), false};
+                pc.caps = {ss::WIRE_VERSION_DIFFERENCES, 2 * m.Between(from, j), false};
                 w.Apply(c, pc);
             }
         }

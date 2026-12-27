@@ -221,6 +221,8 @@ struct AbsentMember {
 struct PeerState {
     //! Announced to the core as one it may sample.
     bool pollable{false};
+    //! Speaks wire version 4, not version 3 only.
+    bool differences{false};
     //! A poll has been sent to it, and no reply has come since.
     bool awaiting_reply{false};
     //! When the window that the oldest unanswered poll opened began.
@@ -247,6 +249,7 @@ struct EvPeerReady {
     NodeId peer;
     int64_t rtt_us;
     bool outbound;
+    bool differences;
 };
 struct EvPeerGone {
     NodeId peer;
@@ -500,7 +503,8 @@ public:
         // is withheld.
         return m_exclusive && IsOnForTip() && m_rounds_open.load(std::memory_order_relaxed);
     }
-    void OnPeerReady(NodeId peer, std::chrono::microseconds rtt, bool outbound) override
+    void OnPeerReady(NodeId peer, std::chrono::microseconds rtt, bool outbound,
+                     bool differences) override
         EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex);
     void OnPeerGone(NodeId peer) override EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex);
     std::optional<std::string> OnMessage(NodeId peer, const std::string &type,
@@ -1457,8 +1461,9 @@ bool SnowstormHost::PushJob(Job job) {
 // Producers: called on daemon threads, possibly holding daemon locks.
 
 void SnowstormHost::OnPeerReady(NodeId peer, std::chrono::microseconds rtt,
-                                bool outbound) {
-    Push(EvPeerReady{peer, std::max<int64_t>(rtt.count(), 1), outbound});
+                                bool outbound, bool differences) {
+    Push(EvPeerReady{peer, std::max<int64_t>(rtt.count(), 1), outbound,
+                     differences});
 }
 
 void SnowstormHost::OnPeerGone(NodeId peer) {
@@ -1811,7 +1816,7 @@ void SnowstormHost::Execute(ss::Actions &actions) {
                 if constexpr (std::is_same_v<T, ss::Send>) {
                     const NodeId to{NodeId(a.peer) - 1};
                     const bool poll{a.bytes.size() >= ss::COMMON_HEADER_BYTES &&
-                                    a.bytes[0] == ss::WIRE_VERSION &&
+                                    ss::speaks(a.bytes[0]) &&
                                     ss::Kind(a.bytes[1]) == ss::Kind::poll};
                     // The poll ID ends the header every message starts with.
                     const snowstorm::PollId poll_id{
@@ -1875,9 +1880,11 @@ void SnowstormHost::Handle(EvPeerReady &ev) {
     // Polls go only to outbound peers. Inbound ones are still announced, so
     // their polls are answered.
     peer->second.pollable = ev.outbound;
+    peer->second.differences = ev.differences;
     ss::PeerConnected connected;
     connected.peer = snowstorm::PeerId(ev.peer) + 1;
-    connected.caps.protocol_version = ss::WIRE_VERSION;
+    connected.caps.protocol_version =
+        ev.differences ? ss::WIRE_VERSION_DIFFERENCES : ss::WIRE_VERSION;
     connected.caps.rtt = ev.rtt_us;
     connected.caps.pollable = peer->second.pollable;
     if (Apply(connected) == ss::ApiError::ok && connected.caps.pollable) {
@@ -2028,7 +2035,7 @@ void SnowstormHost::NoteReply(PeerState &state, Span<const uint8_t> frame) {
 }
 
 bool SnowstormHost::TakeReplyBytes(PeerState &peer, Span<const uint8_t> frame) {
-    if (frame.size() < 2 || frame[0] != ss::WIRE_VERSION) return true;
+    if (frame.size() < 2 || !ss::speaks(frame[0])) return true;
     switch (ss::Kind(frame[1])) {
         case ss::Kind::reply_match:
         case ss::Kind::reply:
@@ -5309,6 +5316,10 @@ UniValue SnowstormHost::BuildInfo() const {
     host.pushKV("silent_peers_replaced", o.silent_peers_replaced);
     host.pushKV("in_rounds", m_snowstorm_on.load());
     host.pushKV("pollable_peers", uint64_t(m_pollable));
+    host.pushKV("version3_peers",
+                uint64_t(std::count_if(m_peers.begin(), m_peers.end(), [](const auto &peer) {
+                    return !peer.second.differences;
+                })));
     host.pushKV("sample_size", uint64_t(m_sample_size));
     host.pushKV("polled_per_round",
                 uint64_t(ss::polled_peers(uint32_t(m_pollable), uint32_t(m_sample_size))));
