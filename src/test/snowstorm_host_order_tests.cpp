@@ -21,6 +21,7 @@
 #include <consensus/merkle.h>
 #include <core_io.h>
 #include <core_memusage.h>
+#include <crypto/common.h>
 #include <pow/pow.h>
 #include <rpc/request.h>
 #include <rpc/server.h>
@@ -3939,6 +3940,64 @@ BOOST_AUTO_TEST_CASE(a_large_reply_every_second_is_taken) {
         Settle();
     }
     BOOST_CHECK_EQUAL(HostCounter("replies_over_limit"), 0);
+    BOOST_CHECK_EQUAL(HostCounter("inbox_drops"), 0);
+}
+
+// A reply far larger than this node has reason to expect waits until the owner has
+// read what came after it. Its bytes stay charged meanwhile, and then it is read.
+BOOST_AUTO_TEST_CASE(a_reply_larger_than_expected_waits_for_the_others) {
+    StartHost();
+    const auto frame_of{[&](NodeId peer, ss::Kind kind, size_t size) {
+        std::vector<uint8_t> frame(size);
+        frame[0] = ss::WIRE_VERSION_DIFFERENCES;
+        frame[1] = uint8_t(kind);
+        WriteLE64(&frame[ss::COMMON_HEADER_BYTES - 8], 100 + uint64_t(peer));
+        return frame;
+    }};
+    const auto send{[&](NodeId peer, size_t size) {
+        const auto frame{frame_of(peer, ss::Kind::reply, size)};
+        DataStream recv{MakeByteSpan(frame)};
+        host->OnMessage(peer, std::string{node::SNOWSTORM_MSG_CORE}, recv);
+    }};
+    // A round of all nine peers.
+    {
+        std::lock_guard lock{state->mutex};
+        for (NodeId peer{PEER_A}; peer < PEER_A + 9; ++peer) {
+            state->script.push_back(ss::Send{snowstorm::PeerId(peer) + 1,
+                                             frame_of(peer, ss::Kind::poll, 200)});
+        }
+    }
+    SendCore(PEER_A);
+    Settle();
+    size_t before{0};
+    {
+        std::lock_guard lock{state->mutex};
+        before = state->events.size();
+        state->stall_on = Index<ss::WireMessage>();
+    }
+    SendCore(PEER_A);
+    BOOST_REQUIRE(state->WaitFor([&] { return state->stalled; }));
+    send(PEER_A, 1'500'000);
+    for (NodeId peer{PEER_B}; peer < PEER_A + 5; ++peer) send(peer, 1000);
+    state->Open();
+    Settle();
+    std::vector<snowstorm::PeerId> read;
+    {
+        std::lock_guard lock{state->mutex};
+        for (size_t i{before}; i < state->events.size(); ++i) {
+            if (const auto *w{std::get_if<ss::WireMessage>(&state->events[i])}) read.push_back(w->peer);
+        }
+    }
+    // The first is the frame that stalled the owner.
+    const auto id{[](NodeId peer) { return snowstorm::PeerId(peer) + 1; }};
+    BOOST_CHECK((read == std::vector<snowstorm::PeerId>{id(PEER_A), id(PEER_B), id(PEER_A + 2),
+                                                        id(PEER_A + 3), id(PEER_A + 4), id(PEER_A)}));
+    BOOST_CHECK_EQUAL(HostCounter("replies_waited"), 1);
+    BOOST_CHECK_EQUAL(HostCounter("replies_waiting"), 0);
+    // Five of the nine as far away is most of them: nobody waits.
+    for (NodeId peer{PEER_B}; peer < PEER_A + 5; ++peer) send(peer, 1'600'000);
+    Settle();
+    BOOST_CHECK_EQUAL(HostCounter("expected_reply_bytes"), 1'500'000);
     BOOST_CHECK_EQUAL(HostCounter("inbox_drops"), 0);
 }
 

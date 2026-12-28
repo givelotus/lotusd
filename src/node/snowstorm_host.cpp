@@ -32,6 +32,7 @@
 
 #include <snowstorm/short_id.h>
 #include <snowstorm/v2/node.h>
+#include <snowstorm/v2/reply_order.h>
 
 #include <univalue.h>
 
@@ -86,6 +87,14 @@ constexpr size_t MAX_JOB_QUEUE{64};
 constexpr double REPLY_BYTES_BURST{4.0 * ss::MAX_MESSAGE_BYTES};
 static_assert(REPLY_BYTES_BURST >= REPLY_BYTES);
 constexpr double REPLY_BYTES_PER_SECOND{REPLY_BYTES};
+//! Two honest nodes differ by about what this one admitted in this many seconds.
+//! See DECISIONS.md for the measurement.
+constexpr double REPLY_LAG_SECONDS{4};
+//! Waiting replies stay charged to the receive queue. Past half of it they are
+//! read however busy the owner is, so they can't crowd out the other peers'.
+constexpr size_t MAX_WAITING_REPLY_BYTES{MAX_INBOX_BYTES / 2};
+//! How long the owner reads waiting replies before it looks at its other work.
+constexpr snowstorm::Time WAITING_REPLIES_SLICE_US{10000};
 constexpr size_t MAX_SCHEDULED_TIMERS{4096};
 constexpr size_t LATENCY_SAMPLES{4096};
 //! Bodies served to one peer: a burst, and a refill per second. A local limit;
@@ -626,6 +635,11 @@ private:
     //! reply window, an abstention included.
     void NoteReply(PeerState &peer, Span<const uint8_t> frame);
     bool TakeReplyBytes(PeerState &peer, Span<const uint8_t> frame);
+    //! Gives the core the replies that waited because they were larger than expected.
+    void ReadWaitingReplies() EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex, !m_jobs_mutex, !m_admission_mutex);
+    //! Charges a peer's queued bytes, or gives them back.
+    void ChargeInbox(NodeId peer, size_t bytes) EXCLUSIVE_LOCKS_REQUIRED(m_inbox_mutex);
+    void ReleaseInbox(NodeId peer, size_t bytes) EXCLUSIVE_LOCKS_REQUIRED(m_inbox_mutex);
     void Handle(EvPeerReady &ev) EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex, !m_jobs_mutex, !m_admission_mutex);
     void RetryLostLoserJob() EXCLUSIVE_LOCKS_REQUIRED(!m_jobs_mutex);
     void RunStalledRelay() EXCLUSIVE_LOCKS_REQUIRED(!m_frozen_mutex, !m_mempool.cs);
@@ -827,6 +841,13 @@ private:
     std::atomic<bool> m_rounds_open{false};
     //! Peers announced to the core as pollable: D.
     size_t m_pollable{0};
+    //! Which replies the core gets first.
+    ss::ReplyOrder m_reply_order{ss::ReplyOrder::Config{
+        .bytes_per_difference = REPLY_BYTES_PER_DIFFERENCE,
+        .lag = snowstorm::Time(REPLY_LAG_SECONDS * 1e6),
+        .full_bytes = uint64_t(REPLY_BYTES)}};
+    //! What the inbox item being handled was charged.
+    size_t m_item_charged{0};
     //! K, the core's Config::sample_size: -snowstormsamplesize or the network's.
     size_t m_sample_size{ss::SAMPLE_SIZE};
     //! The fewest peers a round may poll, the core's Config::min_polled as the
@@ -1200,6 +1221,7 @@ private:
         uint64_t replies_over_limit{0};
         uint64_t reply_bytes_dropped{0};
         uint64_t reply_bytes_peak_second{0};
+        uint64_t replies_waited{0};
         uint64_t not_found{0};
         uint64_t invalid{0};
         uint64_t unbound{0};
@@ -1436,8 +1458,7 @@ bool SnowstormHost::Push(InboxEvent event, NodeId charged_peer, size_t bytes,
                 if (peer_bytes == 0) m_peer_inbox_bytes.erase(charged_peer);
                 return false;
             }
-            peer_bytes += bytes;
-            m_inbox_bytes += bytes;
+            ChargeInbox(charged_peer, bytes);
         } else {
             bytes = 0;
         }
@@ -1567,6 +1588,36 @@ void SnowstormHost::FillInfo(UniValue &out) {
 // ---------------------------------------------------------------------------
 // Owner thread.
 
+void SnowstormHost::ChargeInbox(NodeId peer, size_t bytes) {
+    m_peer_inbox_bytes[peer] += bytes;
+    m_inbox_bytes += bytes;
+}
+
+void SnowstormHost::ReleaseInbox(NodeId peer, size_t bytes) {
+    if (bytes == 0) return;
+    m_inbox_bytes -= bytes;
+    auto it{m_peer_inbox_bytes.find(peer)};
+    if (it == m_peer_inbox_bytes.end()) return;
+    it->second -= std::min(it->second, bytes);
+    if (it->second == 0) m_peer_inbox_bytes.erase(it);
+}
+
+void SnowstormHost::ReadWaitingReplies() {
+    const snowstorm::Time from{ClockNow()};
+    while (m_reply_order.waiting_frames() != 0 && !m_stop.load()) {
+        const bool idle{WITH_LOCK(m_inbox_mutex, return m_inbox.empty() && !m_journal_dirty)};
+        const snowstorm::Time began{ClockNow()};
+        const auto reply{m_reply_order.next(
+            began, idle, m_reply_order.waiting_bytes() > MAX_WAITING_REPLY_BYTES)};
+        if (!reply) return;
+        WITH_LOCK(m_inbox_mutex, ReleaseInbox(NodeId(reply->peer) - 1, reply->charged));
+        Apply(ss::WireMessage{reply->peer, snowstorm::ByteSpan{reply->frame}});
+        const snowstorm::Time now{ClockNow()};
+        m_reply_order.took(began, now);
+        if (now - from >= WAITING_REPLIES_SLICE_US) return;
+    }
+}
+
 void SnowstormHost::OwnerThread() {
     RequestCapture();
     while (!m_stop.load()) {
@@ -1590,6 +1641,7 @@ void SnowstormHost::OwnerThread() {
             if (m_hold_space_due) {
                 wake = std::min(wake, m_last_hold_space + HOLD_SPACE_INTERVAL_US);
             }
+            if (m_reply_order.waiting_frames() != 0) wake = 0;
             const auto wake_at{m_epoch + std::chrono::microseconds{wake}};
             WAIT_LOCK(m_inbox_mutex, lock);
             if (m_inbox.empty() && !m_journal_dirty && !m_stop.load()) {
@@ -1599,14 +1651,7 @@ void SnowstormHost::OwnerThread() {
             drained_at = ClockNow();
             m_journal_dirty = false;
             for (const auto &item : items) {
-                if (item.charged_bytes > 0) {
-                    m_inbox_bytes -= item.charged_bytes;
-                    auto it{m_peer_inbox_bytes.find(item.charged_peer)};
-                    if (it != m_peer_inbox_bytes.end()) {
-                        it->second -= std::min(it->second, item.charged_bytes);
-                        if (it->second == 0) m_peer_inbox_bytes.erase(it);
-                    }
-                }
+                ReleaseInbox(item.charged_peer, item.charged_bytes);
             }
         }
         if (m_stop.load()) {
@@ -1633,6 +1678,7 @@ void SnowstormHost::OwnerThread() {
             m_diag.inbox_lag_max_us = std::max(m_diag.inbox_lag_max_us, lag);
             ++m_diag.inbox_items;
             const snowstorm::Time item_from{ClockNow()};
+            m_item_charged = item.charged_bytes;
             std::visit([this](auto &ev) { Handle(ev); }, item.event);
             if (ClockNow() - item_from > slowest_item_us) {
                 slowest_item_us = ClockNow() - item_from;
@@ -1700,6 +1746,7 @@ void SnowstormHost::OwnerThread() {
             now >= m_last_repair + 1000000) {
             RepairMembership();
         }
+        ReadWaitingReplies();
         m_owner_phase.store(5);
         FlushOutboxes();
         for (auto &[id, peer] : m_peers) {
@@ -1818,6 +1865,7 @@ ss::ApiError SnowstormHost::Apply(const ss::Event &event) {
 
 void SnowstormHost::Execute(ss::Actions &actions) {
     std::map<NodeId, std::vector<snowstorm_net::BodyRequestEntry>> requests;
+    std::vector<std::pair<snowstorm::PeerId, snowstorm::PollId>> polls;
     Withdrawals withdrawn;
     for (auto &action : actions) {
         std::visit(
@@ -1832,7 +1880,9 @@ void SnowstormHost::Execute(ss::Actions &actions) {
                     const snowstorm::PollId poll_id{
                         poll ? ReadLE64(&a.bytes[ss::COMMON_HEADER_BYTES - 8]) : 0};
                     SendFrame(to, SNOWSTORM_MSG_CORE, std::move(a.bytes));
-                    if (poll) NotePollSent(to, poll_id);
+                    if (!poll) return;
+                    NotePollSent(to, poll_id);
+                    polls.emplace_back(a.peer, poll_id);
                 } else if constexpr (std::is_same_v<T, ss::FetchBody>) {
                     // a.displace only comes with Config.evidence_gate, which is off.
                     Register(a, requests);
@@ -1866,6 +1916,12 @@ void SnowstormHost::Execute(ss::Actions &actions) {
                 }
             },
             action);
+    }
+    // A round's polls go out together, and last in their call. Fewer than a round
+    // has are proof polls, whose few answers never wait.
+    if (const size_t round{ss::polled_peers(uint32_t(m_pollable), uint32_t(m_sample_size))};
+        round != 0 && polls.size() >= round) {
+        m_reply_order.round_opened(std::span{polls}.last(round));
     }
     ReturnWithdrawn(withdrawn);
     for (auto &[peer, entries] : requests) {
@@ -1957,6 +2013,12 @@ void SnowstormHost::Handle(EvPeerGone &ev) {
         UpdateRoundsGate();
     }
     m_peers.erase(gone_peer);
+    {
+        const size_t waiting{m_reply_order.waiting_bytes()};
+        m_reply_order.peer_gone(snowstorm::PeerId(ev.peer) + 1);
+        LOCK(m_inbox_mutex);
+        ReleaseInbox(ev.peer, waiting - m_reply_order.waiting_bytes());
+    }
     Apply(ss::PeerDisconnected{snowstorm::PeerId(ev.peer) + 1});
     std::vector<uint64_t> absent_gone;
     for (const auto &[id, key] : m_absent_by_fetch) {
@@ -2021,8 +2083,15 @@ void SnowstormHost::Handle(EvWire &ev) {
     if (peer == m_peers.end()) return;
     if (!TakeReplyBytes(peer->second, ev.bytes)) return;
     NoteReply(peer->second, ev.bytes);
-    Apply(ss::WireMessage{snowstorm::PeerId(ev.peer) + 1,
-                          snowstorm::ByteSpan{ev.bytes}});
+    const snowstorm::PeerId from{snowstorm::PeerId(ev.peer) + 1};
+    m_reply_order.arrived(from, ev.bytes);
+    if (m_reply_order.expected(from, ev.bytes, ClockNow())) {
+        Apply(ss::WireMessage{from, snowstorm::ByteSpan{ev.bytes}});
+        return;
+    }
+    ++m_counters.replies_waited;
+    WITH_LOCK(m_inbox_mutex, ChargeInbox(ev.peer, m_item_charged));
+    m_reply_order.wait({from, std::move(ev.bytes), m_item_charged});
 }
 
 void SnowstormHost::NoteReply(PeerState &state, Span<const uint8_t> frame) {
@@ -2110,6 +2179,7 @@ void SnowstormHost::Register(
 void SnowstormHost::Complete(uint64_t fetch_id, ss::BodyOutcome outcome) {
     auto it{m_fetches.find(fetch_id)};
     if (it == m_fetches.end()) return;
+    const NodeId donor{it->second.peer};
     m_fetch_deadlines.erase({it->second.deadline, fetch_id});
     if (it->second.state == FetchState::WAITING_FOR_PARENT) {
         ForgetParentWaits(fetch_id, it->second);
@@ -2130,7 +2200,12 @@ void SnowstormHost::Complete(uint64_t fetch_id, ss::BodyOutcome outcome) {
         case ss::BodyStatus::refused: ++m_counters.refused; break;
     }
     outcome.fetch_id = fetch_id;
-    Apply(outcome);
+    // A stale outcome, of a fetch the tip or the peer's leaving ended, says nothing
+    // of the peer.
+    if (Apply(outcome) != ss::ApiError::ok || !m_peers.count(donor)) return;
+    m_reply_order.fetched(snowstorm::PeerId(donor) + 1,
+                          outcome.status != ss::BodyStatus::not_found &&
+                              outcome.status != ss::BodyStatus::invalid);
 }
 
 void SnowstormHost::CompleteVerdict(uint64_t fetch_id, const Fetch &fetch,
@@ -2941,6 +3016,7 @@ void SnowstormHost::ResetTip(const BlockHash &tip, int height, Carry carry) {
     m_tip_height = height;
     m_keys = snowstorm_policy::DeriveTipKeys(tip, height);
     m_have_tip = true;
+    m_reply_order.round_dropped();
     ++m_counters.tips;
     m_retained.clear();
     const auto frozen_before{std::exchange(m_frozen_head, nullptr)};
@@ -3056,6 +3132,7 @@ void SnowstormHost::DrainJournal() {
         switch (record.kind) {
             case SnowstormJournal::Kind::ADD: {
                 ShadowAdd(record.tx, record.entry_id, record.held, record.donor);
+                m_reply_order.admitted(ClockNow());
                 if (m_room_wanted.any_parent ||
                     m_room_wanted.parents.count(Bytes32(record.tx->GetId()))) {
                     m_hold_space_due = true;
@@ -5352,6 +5429,9 @@ UniValue SnowstormHost::BuildInfo() const {
     host.pushKV("replies_over_limit", m_counters.replies_over_limit);
     host.pushKV("reply_bytes_dropped", m_counters.reply_bytes_dropped);
     host.pushKV("reply_bytes_peak_second", m_counters.reply_bytes_peak_second);
+    host.pushKV("replies_waited", m_counters.replies_waited);
+    host.pushKV("replies_waiting", uint64_t(m_reply_order.waiting_frames()));
+    host.pushKV("expected_reply_bytes", m_reply_order.allowance(ClockNow()));
     host.pushKV("held_size", m_shadow_held);
     host.pushKV("bodies_held", o.held);
     host.pushKV("frozen_conflicts", o.frozen_conflicts);
