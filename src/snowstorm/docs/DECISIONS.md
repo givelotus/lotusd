@@ -1121,15 +1121,16 @@ The core lane found that a refused ID is held as its key, sits in `W` and in `Fr
 - **Messages that don't come as they should.** Lost, or its sender stopped: the slot stays unanswered, the round waits for it until its deadline, and what came counts. The items of a missing range abstain. Late, after its round: ignored, as any late reply. Repeated, or about IDs already read: ignored and counted, no penalty. Another `root_vote` than the first message's: a fault, and the slot ends there. Two polls at one peer are told apart by their poll IDs.
 - **What a vote means is unchanged**, and so are the thresholds. `a_reply_in_parts_casts_the_votes_of_a_whole_one` gives two nodes the same replies for 120 rounds, one whole and one cut at random, shuffled and partly repeated. They stand alike after each.
 - **Memory for replies that aren't finished.** The ranges that came, about 48 bytes each, and one undecoded residual for a peer, as before. 37 peers that each sent 31 messages and stopped, 32 MB in all, left 69 KB and 1.5 MB. The most that 37 residuals can take is 111 MB, as with one message. All of it goes with the round.
+- **A reply cut very fine.** A message reads and encodes only its own range of what this node knows, and ranges don't overlap. So 16,384 messages that each name a new ID cost 44 ms with 200,000 transactions.
 - **Work.** Every cell and every listed ID is a unit of the poller's work budget, and is paid for before anything is encoded. When the budget pays for some of the messages, those go. The first is chosen by the poll's nonce, so the next poll brings others.
 - **Measured**, two nodes, whole in the second round in each case. Time is one core's, for one reply, at the receiver.
 
   | Differences | In common | Messages | Size | Time |
   |---|---|---|---|---|
-  | 10,000 | 300,000 | 1 | 0.23 MB | 13 ms |
-  | 150,000 | 500,000 | 2 | 3.2 MB | |
-  | 262,000 | 1,000,000 | 4 | 5.3 MB | 216 ms |
-  | 1,000,000 | 300,000 | 4, lists | 6.4 MB | 216 ms |
-  | 1,000,000 | 3,000,000 | 16 | 24.8 MB | 2,354 ms |
+  | 10,000 | 300,000 | 1 | 0.23 MB | 9 ms |
+  | 150,000 | 500,000 | 2 | 3.2 MB | not timed |
+  | 262,000 | 1,000,000 | 4 | 5.3 MB | 277 ms |
+  | 1,000,000 | 300,000 | 4, lists | 6.4 MB | 217 ms |
+  | 1,000,000 | 3,000,000 | 16 | 24.8 MB | 1,851 ms |
 
 - **Limits of the host that a large reply meets.** Not changed here. The receiver takes 8 MiB of replies from a peer at once and then 2 MiB each second, the sender queues 8 MiB for a peer, and the receiver queues 16 MiB from a peer and 128 MiB in all. What goes over is dropped message by message, so the rest still counts.
