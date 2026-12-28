@@ -5251,6 +5251,9 @@ UniValue SnowstormHost::BuildInfo() const {
     core.pushKV("adoption_retries", c.adoption_retries);
     core.pushKV("responder_budget_abstentions", c.responder_budget_abstentions);
     core.pushKV("node_budget_abstentions", c.node_budget_abstentions);
+    core.pushKV("replies_cut_by_budget", c.replies_cut_by_budget);
+    core.pushKV("reply_parts_received", c.reply_parts_received);
+    core.pushKV("replies_left_partial", c.replies_left_partial);
     core.pushKV("awaiting_admission_expired", c.awaiting_admission_expired);
     core.pushKV("prefix_isolated_rounds", c.prefix_isolated_rounds);
     core.pushKV("run_resets_polled_change", c.run_resets_polled_change);
