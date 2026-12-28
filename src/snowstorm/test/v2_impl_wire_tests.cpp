@@ -118,8 +118,9 @@ BOOST_AUTO_TEST_CASE(golden_version_4) {
     reply.candidates.form = SectionForm::list;
     reply.candidates.added = {7};
     const auto set = "0200000000000000" "00" "0900000000000000" "01" "0201000000000000" "02" "0500000000000000" "0600000000000000";
+    const std::string whole_reply = "00" "0000000000000000";
     const auto golden = to_bytes(reply);
-    BOOST_CHECK_EQUAL(hex(golden), "0402" + common + repeat("cc", 32) + set + "0100000000000000" "02" "01" "0700000000000000");
+    BOOST_CHECK_EQUAL(hex(golden), "0402" + common + repeat("cc", 32) + whole_reply + set + "0100000000000000" "02" "01" "0700000000000000");
     parsed = parse(golden);
     BOOST_REQUIRE(parsed.error == ParseError::ok);
     BOOST_CHECK(to_bytes(*parsed.message) == golden);
@@ -131,12 +132,24 @@ BOOST_AUTO_TEST_CASE(golden_version_4) {
     sketched.candidates.size = 1;
     sketched.candidates.form = SectionForm::sketch;
     sketched.candidates.cells = poll.cells;
-    BOOST_CHECK_EQUAL(hex(to_bytes(sketched)), "0402" + common + repeat("cc", 32) + set + "0100000000000000" "01" "01" + cell);
+    BOOST_CHECK_EQUAL(hex(to_bytes(sketched)), "0402" + common + repeat("cc", 32) + whole_reply + set + "0100000000000000" "01" "01" + cell);
     auto whole = reply;
     whole.candidates = {};
     whole.candidates.size = 2;
     whole.candidates.form = SectionForm::same;
-    BOOST_CHECK_EQUAL(hex(to_bytes(whole)), "0402" + common + repeat("cc", 32) + set + "0200000000000000" "03");
+    BOOST_CHECK_EQUAL(hex(to_bytes(whole)), "0402" + common + repeat("cc", 32) + whole_reply + set + "0200000000000000" "03");
+    // One of eight messages, for the IDs from 0xa000000000000000 to 0xbfffffffffffffff.
+    auto one = reply;
+    one.split = 3;
+    one.part = 5;
+    BOOST_CHECK(id_range(3, 5) == (IdRange{0xa000000000000000, 0xbfffffffffffffff}));
+    BOOST_CHECK(id_range(0, 0) == (IdRange{0, UINT64_MAX}));
+    BOOST_CHECK(id_range(63, UINT64_MAX >> 1) == (IdRange{UINT64_MAX - 1, UINT64_MAX}));
+    one.set.added = {0xa000000000000000};
+    one.set.removed = {0xbfffffffffffffff};
+    one.candidates = {1, SectionForm::list, 0, {0xa000000000000000}, {}, {}};
+    BOOST_CHECK_EQUAL(hex(to_bytes(one)), "0402" + common + repeat("cc", 32) + "03" "0500000000000000" + "0200000000000000" "00" "0900000000000000" "01" "00000000000000a0" "01" "ffffffffffffffbf" + "0100000000000000" "02" "01" "00000000000000a0");
+    BOOST_CHECK(to_bytes(*parse(to_bytes(one)).message) == to_bytes(one));
 
     const auto refused = [&](SetReply changed) { return parse(to_bytes(changed)).error == ParseError::invalid_field; };
     auto other = reply;
@@ -151,11 +164,23 @@ BOOST_AUTO_TEST_CASE(golden_version_4) {
     other = reply;
     other.set.removed = {0x0102};  // Both added and removed.
     BOOST_CHECK(refused(other));
+    other = one;
+    other.set.added = {0x9fffffffffffffff};  // An ID of another range.
+    BOOST_CHECK(refused(other));
+    other = one;
+    other.candidates.added = {0xc000000000000000};
+    BOOST_CHECK(refused(other));
+    other = one;
+    other.part = 8;  // The eighth of eight is 7.
+    BOOST_CHECK(refused(other));
+    other = one;
+    other.split = 64;
+    BOOST_CHECK(refused(other));
     other = reply;
-    other.set = {};
-    other.set.size = 1;
-    other.set.form = SectionForm::list;  // The whole set can't be listed.
-    other.set.added = {7};
+    other.part = 1;  // A whole reply is part 0.
+    BOOST_CHECK(refused(other));
+    other = reply;
+    other.set = {1, SectionForm::same, 0, {}, {}, {}};  // The same as what?
     BOOST_CHECK(refused(other));
     auto kind = golden;
     kind[1] = 3;

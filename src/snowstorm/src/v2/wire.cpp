@@ -59,7 +59,7 @@ void write_message(Writer &w, const Message &message) noexcept {
     } else if (const auto *m = std::get_if<SetReply>(&message)) {
         if (m->header.version != WIRE_VERSION_DIFFERENCES) w.failed = true;
         write_header(w, Kind::reply, m->header);
-        w.put(m->root_vote);
+        w.put(m->root_vote); w.integer(m->split); w.integer(m->part);
         write_section(w, m->set); write_section(w, m->candidates);
     } else if (const auto *m = std::get_if<ReplyAbstain>(&message)) {
         write_header(w, Kind::reply_abstain, m->header);
@@ -80,12 +80,12 @@ void write_message(Writer &w, const Message &message) noexcept {
         }
     }
 }
-/** §6.1 [v5.46]. */
-void read_section(Reader &r, bool candidates, SetSection &section) {
+/** §6.1 [v5.46]. Every ID named is in `range`. */
+void read_section(Reader &r, bool candidates, const IdRange &range, SetSection &section) {
     section.size = r.integer<std::uint64_t>();
     const auto form = r.integer<std::uint8_t>();
     if (r.error != ParseError::ok) return;
-    if (form > static_cast<std::uint8_t>(candidates ? SectionForm::same : SectionForm::sketch)) { r.fail(ParseError::invalid_field); return; }
+    if (form > static_cast<std::uint8_t>(candidates ? SectionForm::same : SectionForm::list)) { r.fail(ParseError::invalid_field); return; }
     section.form = static_cast<SectionForm>(form);
     switch (section.form) {
     case SectionForm::difference:
@@ -107,13 +107,22 @@ void read_section(Reader &r, bool candidates, SetSection &section) {
     case SectionForm::same:
         break;
     }
+    // Both lists ascend.
+    for (const auto *ids : {&section.added, &section.removed}) {
+        if (r.error == ParseError::ok && !ids->empty() && !(range.contains(ids->front()) && range.contains(ids->back()))) r.fail(ParseError::invalid_field);
+    }
 }
 SetReply read_set_reply(Reader &r, const Header &header) {
     SetReply m;
     m.header = header;
     r.fixed(m.root_vote);
-    read_section(r, false, m.set);
-    read_section(r, true, m.candidates);
+    m.split = r.integer<std::uint8_t>();
+    m.part = r.integer<std::uint64_t>();
+    if (r.error == ParseError::ok && (m.split > 63 || m.part >> m.split != 0)) r.fail(ParseError::invalid_field);
+    if (r.error != ParseError::ok) return m;
+    const auto range = id_range(m.split, m.part);
+    read_section(r, false, range, m.set);
+    read_section(r, true, range, m.candidates);
     if (r.error == ParseError::ok &&
         (m.candidates.size > m.set.size || (m.candidates.form == SectionForm::same && m.candidates.size != m.set.size))) {
         r.fail(ParseError::invalid_field);

@@ -89,6 +89,7 @@ void SnowstormNode::Impl::sync_ref(ShortId id, bool before) {
 /** §6.7: one net Ref change is applied exactly once at scheduled indices of every retained reply. */
 void SnowstormNode::Impl::ref_delta(ShortId id, Sign sign) {
     reference_ids_valid_ = false;
+    reference_ranges_.apply(id, sign);
     if (round_.retained.empty() && reference_cells_.empty()) return;
     const auto powers = item_powers(id);
     if (!reference_cells_.empty()) {
@@ -98,6 +99,7 @@ void SnowstormNode::Impl::ref_delta(ShortId id, Sign sign) {
     // Encode_i(Ref) is subtracted in the residual, so adding to Ref subtracts here.
     const auto residual_sign = sign == Sign::positive ? Sign::negative : Sign::positive;
     for (auto &reply : round_.retained) {
+        if (!reply.range.contains(id)) continue;
         ScheduleIterator iterator(id, reply.residual.back().index);
         while (const auto index = iterator.next()) {
             auto &cell = reply.residual[static_cast<std::size_t>(*index)].cell;
@@ -1692,9 +1694,10 @@ void SnowstormNode::Impl::collect_exclusions(std::vector<ShortId> &out) const {
     out.clear();
     for (const auto &[id, item] : items_) if (item.active_bodies > 0 && item.w_bodies == 0) out.push_back(id);
 }
-void SnowstormNode::Impl::collect_reference(std::vector<ShortId> &out) const {
+void SnowstormNode::Impl::collect_reference(std::vector<ShortId> &out, const IdRange &range) const {
     out.clear();
-    for (const auto &[id, item] : items_) {
+    for (auto at = items_.lower_bound(range.first); at != items_.end() && at->first <= range.last; ++at) {
+        const auto &[id, item] = *at;
         if (item.active_bodies > 0 || (item.pending && probation_.count(id) == 0)) out.push_back(id);
     }
 }
@@ -2070,7 +2073,7 @@ bool SnowstormNode::Impl::handle_adoption_proof(PeerId peer, const Correlation &
         confirms = reply->root_vote != run.root;
     } else if (const auto *set = std::get_if<SetReply>(&*parsed.message)) {
         confirms = set->root_vote != run.root &&
-            (set->set.form != SectionForm::difference || differs_by(set->set.added, set->set.removed, set->set.size, set->set.check));
+            (set->split != 0 || set->set.form != SectionForm::difference || differs_by(set->set.added, set->set.removed, set->set.size, set->set.check));
     }
     if (!confirms) {
         misbehaved(peer, Misbehavior::inconsistent_reply);

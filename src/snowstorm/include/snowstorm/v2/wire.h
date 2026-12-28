@@ -37,8 +37,8 @@ inline constexpr std::size_t WIRE_MAX_CELLS{(MAX_MESSAGE_BYTES - POLL_HEADER_MAX
 inline constexpr std::size_t WIRE_MAX_IDS{(MAX_MESSAGE_BYTES - DIFF_HEADER_MAX) / 8};
 /** §6.1 [v5.46]: the fixed part of a version 4 poll, and of a version 4 reply with its two sections. */
 inline constexpr std::size_t POLL_V4_HEADER_MAX{POLL_HEADER_MAX + 8 + 9};
-inline constexpr std::size_t SET_REPLY_HEADER_MAX{COMMON_HEADER_BYTES + 32 + 2 * (8 + 1 + 8 + 9 + 9)};
-static_assert(POLL_V4_HEADER_MAX == 173 && SET_REPLY_HEADER_MAX == 184);
+inline constexpr std::size_t SET_REPLY_HEADER_MAX{COMMON_HEADER_BYTES + 32 + 1 + 8 + 2 * (8 + 1 + 8 + 9 + 9)};
+static_assert(POLL_V4_HEADER_MAX == 173 && SET_REPLY_HEADER_MAX == 193);
 static_assert(POLL_HEADER_MAX == 156 && REPLY_HEADER_MAX == 140 && DIFF_HEADER_MAX == 167);
 static_assert(WIRE_MAX_CELLS == 74892 && WIRE_MAX_IDS == 262123);
 
@@ -106,7 +106,7 @@ struct ReplyDiff {
 enum class SectionForm : std::uint8_t {
     difference = 0,  ///< Against the set the poll encoded, decoded whole from its cells.
     sketch = 1,      ///< A dense prefix of the set's encoding, for the poller to decode.
-    list = 2,        ///< The IDs themselves. Candidates only.
+    list = 2,        ///< The IDs themselves.
     same = 3,        ///< The set above it, whole. Candidates only.
 };
 /** §6.1 [v5.46]: one set of a version 4 reply. Its size follows the difference, never the set. */
@@ -118,10 +118,27 @@ struct SetSection {
     std::vector<ShortId> removed;  ///< In the poll's and not the sender's.
     std::vector<Cell> cells;
 };
-/** §6.1 [v5.46]: kind 2 of version 4, the only reply that names another root. */
+/** §6.1 [v5.47]: the IDs whose top `split` bits are `part`, both ends included. */
+struct IdRange {
+    ShortId first{};
+    ShortId last{UINT64_MAX};
+    bool contains(ShortId id) const noexcept { return first <= id && id <= last; }
+    bool operator==(const IdRange &) const = default;
+};
+constexpr IdRange id_range(std::uint8_t split, std::uint64_t part) noexcept {
+    if (split == 0) return {};
+    const auto first = part << (64 - split);
+    return {first, first | (UINT64_MAX >> split)};
+}
+/** §6.1 [v5.46]: kind 2 of version 4, the only reply that names another root. A reply too large for one
+ * message comes in several [v5.47]. Each covers a range of IDs that no other does and can be read alone:
+ * both sections, their sizes and their checks are about that range. A reply is whole when its ranges
+ * cover every ID. No field says how many there are. */
 struct SetReply {
     Header header;
     Root root_vote{};
+    std::uint8_t split{};   ///< At most 63. 0 is the whole reply in one message.
+    std::uint64_t part{};   ///< Below 2^split.
     SetSection set;         ///< The advertised IDs.
     SetSection candidates;  ///< Those the sender votes for. They alone settle every vote.
 };

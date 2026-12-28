@@ -201,7 +201,7 @@ inline bool same_message(const Message &production, const oracle_wire::Message &
     if (const auto *p = std::get_if<SetReply>(&production)) {
         const auto &m = std::get<oracle_wire::SetReply>(model);
         return same_header(p->header, m.header) && std::equal(p->root_vote.begin(), p->root_vote.end(), m.root_vote.begin()) &&
-               same_section(p->set, m.set) && same_section(p->candidates, m.candidates);
+               p->split == m.split && p->part == m.part && same_section(p->set, m.set) && same_section(p->candidates, m.candidates);
     }
     if (const auto *p = std::get_if<RepairReq>(&production)) {
         const auto &m = std::get<oracle_wire::RepairReq>(model);

@@ -159,6 +159,10 @@ bool valid_exclusions(const Diff &d, u64 listed_ids) {
     }
     return r.left() == 0 && listed_ids + d.exclusion_count <= MAX_IDS;
 }
+/** §6.1 [v5.47]: every ID has `part` as its top `split` bits. */
+bool in_part(const std::vector<u64> &ids, u8 split, u64 part) {
+    return std::all_of(ids.begin(), ids.end(), [&](u64 id) { return split == 0 || (id >> (64 - split)) == part; });
+}
 /** §6.1 [v5.46]. `limit` is the largest size the set may state, and `inner` marks the candidates. */
 bool read_section(Reader &r, u64 limit, bool inner, Section &out) {
     out.size = r.le(8);
@@ -166,7 +170,7 @@ bool read_section(Reader &r, u64 limit, bool inner, Section &out) {
     if (!r.ok || out.size > limit) return false;
     if (out.form == SAME) return inner && out.size == limit;
     u64 ignored = 0;
-    if (out.form == LIST) return inner && read_ids(r, ignored, out.added) && out.added.size() == out.size;
+    if (out.form == LIST) return read_ids(r, ignored, out.added) && out.added.size() == out.size;
     if (out.form == SKETCH) {
         const u64 count = r.compact();
         return r.ok && count >= 1 && read_cells(r, count, out.size, out.cells);
@@ -220,6 +224,8 @@ Bytes encode(const Message &message) {
             } else if constexpr (std::is_same_v<T, SetReply>) {
                 put_header(out, REPLY, m.header, m.header.version);
                 out.insert(out.end(), m.root_vote.begin(), m.root_vote.end());
+                out.push_back(m.split);
+                put_u64(out, m.part);
                 for (const Section *part : {&m.set, &m.candidates}) {
                     put_u64(out, part->size);
                     out.push_back(part->form);
@@ -319,7 +325,13 @@ Parsed parse(ByteView bytes) {
         SetReply m;
         m.header = h;
         m.root_vote = r.array<32>();
+        m.split = r.byte();
+        m.part = r.le(8);
+        if (!r.ok || m.split >= 64 || (m.split == 0 ? m.part != 0 : m.part >= (u64{1} << m.split))) return bad;
         if (!read_section(r, UINT64_MAX, false, m.set) || !read_section(r, m.set.size, true, m.candidates)) return bad;
+        for (const Section *s : {&m.set, &m.candidates}) {
+            if (!in_part(s->added, m.split, m.part) || !in_part(s->removed, m.split, m.part)) return bad;
+        }
         message = std::move(m);
     } else if (h.version == 4 && kind == DIFF) {
         return bad;

@@ -924,7 +924,17 @@ BOOST_AUTO_TEST_CASE(T23_production_parse_agrees_with_the_independent_parser) {
     whole.candidates = {3, oracle_wire::SAME, 0, {}, {}, {}};
     auto both = sketches;
     both.candidates = {2, oracle_wire::SKETCH, 0, {}, {}, {cell(2)}};
-    const std::array<Bytes, 16> frames{
+    auto one_part = differences;
+    one_part.split = 62;
+    one_part.part = 1;
+    one_part.set.added = {5, 6};
+    one_part.set.removed = {7};
+    one_part.candidates = {2, oracle_wire::LIST, 0, {4, 6}, {}, {}};
+    auto listed = whole;
+    listed.set = {3, oracle_wire::LIST, 0, {1, 2, 3}, {}, {}};
+    const std::array<Bytes, 18> frames{
+        oracle_wire::encode(oracle_wire::Message{one_part}),
+        oracle_wire::encode(oracle_wire::Message{listed}),
         oracle_wire::encode(oracle_wire::Message{second_poll}),
         oracle_wire::encode(oracle_wire::Message{differences}),
         oracle_wire::encode(oracle_wire::Message{sketches}),

@@ -42,7 +42,7 @@ void SnowstormNode::Impl::add_candidates(Poll &poll) {
         poll.cells.resize(static_cast<std::size_t>(total - length));
         poll.n = poll.cells.size();
     }
-    const auto cells = candidate_cells(candidates, static_cast<std::size_t>(length), nullptr);
+    const auto cells = candidate_cells(candidates, {}, static_cast<std::size_t>(length), nullptr);
     poll.candidate_cells.assign(cells.begin(), cells.end());
 }
 void SnowstormNode::Impl::open_round() {
@@ -104,6 +104,7 @@ void SnowstormNode::Impl::open_round() {
     auto &round = round_;
     round.open = true;
     ++epoch_rounds_;
+    ++rounds_opened_;
     round.population = d;
     round.k = k;
     round.threshold = threshold;
@@ -118,6 +119,7 @@ void SnowstormNode::Impl::open_round() {
     round.sizing = {};
     round.candidate_sizing = {};
     round.retained.clear();
+    round.progress.clear();
     round.capture.clear();
     round.advertised.clear();
     round.candidates.clear();
@@ -319,12 +321,16 @@ void SnowstormNode::Impl::release_round() {
     free_vector(round_.advertised);
     free_vector(round_.candidates);
     free_vector(round_.retained);
+    free_vector(round_.progress);
     free_vector(round_.slots);
 }
 /** §8.7's one ordered step. */
 void SnowstormNode::Impl::end_round(Time logical_end) {
     // 1. Arrival observations are now fixed.
     std::vector<detail::RetainedReply>{}.swap(round_.retained);
+    counters_.replies_left_partial += static_cast<std::uint64_t>(std::count_if(round_.progress.begin(), round_.progress.end(), [&](const auto &reply) { return round_.slots[reply.slot].state == SlotState::unanswered; }));
+    std::vector<detail::ReplyProgress>{}.swap(round_.progress);
+    for (auto *kept : {&candidate_ranges_, &advertised_ranges_}) kept->expire();
     round_.open = false;
     scheduled_at_.reset();  // §8.7 step 8: this call always schedules what comes next.
     clear_cut_window();

@@ -110,6 +110,8 @@ struct Section {
 struct SetReply {
     Header header;
     Hash32 root_vote{};
+    u8 split{};
+    u64 part{};
     Section set, candidates;
     bool operator==(const SetReply &) const = default;
 };

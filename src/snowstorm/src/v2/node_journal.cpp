@@ -172,6 +172,8 @@ void SnowstormNode::Impl::reset_for_tip(const TipChanged &event, bool track) {
     // Workspace grown on the old tip goes with it, so per-tip state cannot ratchet across heights.
     std::vector<ShortId>{}.swap(reference_ids_);
     std::vector<Cell>{}.swap(reference_cells_);
+    std::vector<ShortId>{}.swap(reference_part_);
+    for (auto *kept : {&candidate_ranges_, &advertised_ranges_, &reference_ranges_}) *kept = {};
     peeler_ = snowstorm::detail::PeelerEngine(peeler_limits_, peeler_start_);
     std::vector<SignedItem>{}.swap(peel_items_);
     std::vector<DecodeAudit>{}.swap(peel_audits_);

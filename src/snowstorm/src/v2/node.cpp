@@ -234,6 +234,7 @@ void SnowstormNode::Impl::handle(const PeerDisconnected &event) {
         if (slot.peer != event.peer) continue;
         if (round_.open && slot.state == SlotState::unanswered) resolve_terminal(slot, TerminalCause::disconnected);
         drop_retained(i);
+        std::erase_if(round_.progress, [&](const auto &reply) { return reply.slot == i; });
     }
     forget_donor(event.peer);
     forget_repair_peer(event.peer);
@@ -436,7 +437,14 @@ Stats SnowstormNode::Impl::stats() const {
     variable("sketch_rows", sketch.schedule_row_bytes);
     bounded_vector("sketch_symbols", cached_cells_ + (sparse_probe_cached_ ? 1 : 0), sketch.symbol_capacity, sizeof(SymbolIndex) + sizeof(std::int32_t) + 3 * sizeof(std::uint64_t), l.max_cached_cells);
     variable("peeler", peeler_.allocated_bytes());
-    variable("reference_cache", vector_bytes(reference_ids_) + vector_bytes(reference_cells_) + vector_bytes(encoded_candidates_) + vector_bytes(candidate_cells_));
+    variable("reference_cache", vector_bytes(reference_ids_) + vector_bytes(reference_cells_) + vector_bytes(reference_part_) + candidate_ranges_.bytes() + advertised_ranges_.bytes() + reference_ranges_.bytes());
+    {
+        std::uint64_t progress_bytes = vector_bytes(round_.progress);
+        for (const auto &reply : round_.progress) {
+            progress_bytes += vector_bytes(reply.absent) + vector_bytes(reply.extra) + reply.ranges.size() * (sizeof(std::pair<ShortId, ShortId>) + 4 * sizeof(void *));
+        }
+        variable("reply_progress", progress_bytes);
+    }
     bounded_vector("peel_output", peeler_.storage().max_claims, peel_items_.capacity(), sizeof(SignedItem), l.max_outbound_claims);
     bounded_vector("peel_audit", peeler_.storage().max_claims, peel_audits_.capacity(), sizeof(DecodeAudit), l.max_outbound_claims);
     bounded_vector("sizing_workspace", sizing_cells_.size(), sizing_cells_.capacity(), sizeof(ResidualCell) + sizeof(ResidualTerm), l.max_cells);

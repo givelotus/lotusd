@@ -169,6 +169,9 @@ struct Counters {
      * attempt so a whole qualifying run comes before the next. */
     std::uint64_t adoption_retries{};
     std::uint64_t responder_budget_abstentions{};
+    std::uint64_t replies_cut_by_budget{};  ///< §6.4 [v5.47]: sent in several messages, but not all of them.
+    std::uint64_t reply_parts_received{};   ///< §6.6 [v5.47]: messages that each held one range of a reply.
+    std::uint64_t replies_left_partial{};   ///< §6.6 [v5.47]: some of its messages came by the round's end, and not all.
     std::uint64_t recovery_records_refused{};
     std::uint64_t prefix_isolated_rounds{};
     std::uint64_t rejected_id_admissions{};

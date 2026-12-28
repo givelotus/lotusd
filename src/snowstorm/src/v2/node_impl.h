@@ -17,6 +17,7 @@
 #include "../peeler_engine.h"
 #include "../sketch_engine.h"
 #include "reference_check.h"
+#include <algorithm>
 #include <map>
 #include <set>
 namespace snowstorm::v2 {
@@ -229,7 +230,56 @@ struct RetainedReply {
     PeerId peer{};
     std::vector<IndexedCell> residual;
     bool dirty{};
+    IdRange range{};  // [v5.47] The IDs it is about.
 };
+/** §6.6 [v5.47]: what a version 4 reply has said so far. A slot has one from its first message to the one
+ * that completes it. Each message is read when it comes, so nothing waits here to be put together. */
+struct ReplyProgress {
+    std::size_t slot{};
+    Root root_vote{};
+    std::map<ShortId, ShortId> ranges;  // The ranges read, first to last. No two meet.
+    unsigned __int128 covered{};        // How many IDs they hold.
+    bool sketched{}, candidates_sketched{};
+    std::uint64_t agreeing{}, candidate_size{};
+    bool candidates_known{true};  // Every candidate section was read whole.
+    /** §8.3: the reported set is known whole and has no exclusions. Its difference from A_cap is kept only
+     * for the root of the adoption run, which alone reads it. */
+    bool reports{true};
+    std::vector<ShortId> absent, extra;
+    /** §6.8: each section's observation, added up over the messages. */
+    struct Observed { bool same{true}, complete{true}; std::uint64_t cells{}, floor{}, difference{}; } set, own;
+};
+/** §12 [v5.47]: Encode over ranges of one ID list. What was encoded is kept, and moved by what changed in
+ * the list. A range of few IDs isn't kept: a peer may name very many, and the ranges of one reply are
+ * disjoint, so encoding them anew costs no more than one encoding of the list. `expire` drops the ranges
+ * not read since it last ran. */
+class RangeCells {
+public:
+    static constexpr std::size_t KEEP_FROM = 1024;
+    /** One change of the list, for an owner that doesn't use `move_to`. */
+    void apply(ShortId id, Sign sign) noexcept;
+    /** Makes the ascending `ids` the list. Returns the items added or removed in kept encodings. A list that comes again
+     * with the same nonzero `version` isn't read, so a small message about a large set costs little. */
+    std::uint64_t move_to(std::span<const ShortId> ids, std::uint64_t version = 0);
+    /** The first `length` cells of `ids`, the list's part in `range`. They are encoded from nothing only when
+     * longer than any before for it. The length doubles then, to at most `most`, so a peer can't ask step
+     * by step. `work` grows by the items encoded. Good until the next call. */
+    std::span<const Cell> cells(std::span<const ShortId> ids, const IdRange &range, std::size_t length, std::size_t most, std::uint64_t &work);
+    void expire();
+    std::uint64_t bytes() const noexcept;
+
+private:
+    struct Kept { std::vector<Cell> cells; bool read{}; };
+    std::vector<ShortId> ids_;
+    std::vector<Cell> small_;
+    std::uint64_t version_{};
+    std::map<std::pair<ShortId, ShortId>, Kept> kept_;
+};
+/** The IDs of an ascending list that are in `range`. */
+inline std::span<const ShortId> ids_in(std::span<const ShortId> ids, const IdRange &range) {
+    const auto first = std::lower_bound(ids.begin(), ids.end(), range.first);
+    return {first, std::upper_bound(first, ids.end(), range.last)};
+}
 struct Round {
     bool open{};
     std::size_t rescue_cursor{};  // §6.7: the slot after the last one retried.
@@ -250,6 +300,7 @@ struct Round {
     std::vector<ShortId> candidates;  // IDs(W) at capture, ascending.
     std::vector<Slot> slots;
     std::vector<RetainedReply> retained;
+    std::vector<ReplyProgress> progress;  // [v5.47] Of the slots whose reply has begun and not ended.
     RoundSizingSummary sizing;
     RoundSizingSummary candidate_sizing;
 };
@@ -281,6 +332,13 @@ private:
     }
     const SectionView &view_;
     std::size_t plus_{}, minus_{}, held_{};
+};
+/** §6.4 step 6 [v5.46]: how a responder can give one of its sets to a poller. */
+struct SectionPlan {
+    std::span<const ShortId> ids;         // The set, ascending.
+    bool known{};                         // The difference from the set the poll encoded:
+    std::vector<ShortId> added, removed;  // ascending.
+    std::uint64_t cells{};                // Otherwise, the cells expected to decode all of it. Not limited.
 };
 /** §6.4 step 6: what a responder has worked out when it builds its reply. */
 struct BatchRecord;
@@ -468,7 +526,7 @@ private:
     void collect_advertised(std::vector<ShortId> &out) const;
     void collect_candidates(std::vector<ShortId> &out) const;
     void collect_exclusions(std::vector<ShortId> &out) const;
-    void collect_reference(std::vector<ShortId> &out) const;
+    void collect_reference(std::vector<ShortId> &out, const IdRange &range = {}) const;
     void perform_cut();
     void select_open_bodies(std::uint64_t &selected, std::uint64_t &deferred);
     void freeze();
@@ -545,9 +603,10 @@ private:
     bool prepare_prefix(detail::PeerState &state, std::uint64_t end);
     bool encode_probe(detail::PeerState &state, std::span<const SymbolIndex> indices, std::vector<Cell> &out);
     bool reserve_sketch(std::uint64_t cells);
-    std::span<const Cell> candidate_cells(std::span<const ShortId> ids, std::size_t length, std::uint64_t *work);
-    bool answer_differences(PeerId peer, const detail::PollAnswer &answer, SetSection candidates, std::uint64_t candidate_length);
-    SetSection candidate_section(const Poll &poll, detail::PeerState &state, std::span<const ShortId> candidates, bool same, std::uint64_t &cells);
+    std::span<const Cell> candidate_cells(std::span<const ShortId> ids, const IdRange &range, std::size_t length, std::uint64_t *work, std::uint64_t version = 0);
+    bool answer_differences(PeerId peer, const detail::PollAnswer &answer, std::span<const IndexedCell> residual, const detail::SectionPlan &candidates);
+    detail::SectionPlan candidate_plan(const Poll &poll, detail::PeerState &state, std::span<const ShortId> candidates);
+    std::uint64_t cells_wanted(const SizingPolicy &policy, const FallbackInput &input, std::span<const IndexedCell> residual) const;
     std::uint64_t fallback_length(const detail::PollAnswer &answer) const;
     bool encode_raw(const detail::PollAnswer &answer, std::uint64_t length, std::vector<Cell> &out);
     bool encode_own_prefix(std::uint64_t cells, std::vector<Cell> &out);
@@ -573,6 +632,7 @@ private:
     void collect_candidate_bodies(const detail::BatchRecord *history, std::vector<BodyPtr> &out) const;
     void handle_match(detail::Slot &slot, const ReplyMatch &reply);
     void handle_set_reply(std::size_t slot_index, const SetReply &reply);
+    void finish_set_reply(detail::Slot &slot, const detail::ReplyProgress &progress);
     bool read_section(const SetSection &section, const Nonce &nonce, std::span<const ShortId> polled, std::span<const ShortId> reference,
                       std::span<const Cell> mine, detail::Slot &slot, detail::SectionView &view, std::vector<IndexedCell> &residual, bool commit);
     // --- node_v3.cpp: wire version 3's replies.
@@ -762,10 +822,12 @@ private:
     // round don't each encode the whole reference. Peer-chosen IDs reach these only through Ref.
     std::vector<ShortId> reference_ids_;
     bool reference_ids_valid_{};
+    std::vector<ShortId> reference_part_;  // The last range of it that was read.
+    std::uint64_t rounds_opened_{};      // The version of a round's candidates.
     std::vector<Cell> reference_cells_;
-    /** §12 [v5.46]: the encoding of the last candidate set asked for. */
-    std::vector<ShortId> encoded_candidates_;
-    std::vector<Cell> candidate_cells_;
+    /** §12 [v5.47]: encodings kept by range: of W as captured or served, of the advertised IDs as served,
+     * and of Ref for the messages of a reply that comes in several. */
+    detail::RangeCells candidate_ranges_, advertised_ranges_, reference_ranges_;
     std::uint64_t prefix_cells_{};  // §6.8: once nonzero, this epoch never returns to probing.
     std::optional<Time> scheduled_at_;
 

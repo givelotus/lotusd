@@ -9331,8 +9331,7 @@ BOOST_AUTO_TEST_CASE(the_candidates_settle_the_votes) {
 }
 /** §§6.4, 12 [v5.46]: a node that votes against 270,000 transactions, more than one message can list, and
  * for 130,000. A version 3 poll draws an abstention. A version 4 poll that is 20 candidates off gets the
- * 20. One that knows nothing gets all 130,000 as a list, which settles every vote, and what fits beside
- * it of the set's cells. */
+ * 20. One that knows nothing gets both sets whole, as lists in three messages. */
 BOOST_AUTO_TEST_CASE(more_exclusions_than_a_message_can_list_are_answered) {
     constexpr std::size_t SIZE = 400000, AGAINST = 270000;
     static_assert(AGAINST > MAX_WINDOW_SET);
@@ -9366,6 +9365,7 @@ BOOST_AUTO_TEST_CASE(more_exclusions_than_a_message_can_list_are_answered) {
         poll.cells = cells_of(set, 256);
         poll.candidate_count = candidates.size();
         poll.candidate_cells = cells_of(candidates, 256);
+        std::vector<std::pair<SetReply, std::size_t>> replies;
         // The first calls may only extend the set's cells: see a_set_larger_than_a_message_can_list_is_answered.
         for (int asked = 0; asked < 12; ++asked) {
             now += 10000000;
@@ -9375,23 +9375,36 @@ BOOST_AUTO_TEST_CASE(more_exclusions_than_a_message_can_list_are_answered) {
                 if (send == nullptr || send->peer != 1) continue;
                 const auto parsed = parse(send->bytes);
                 BOOST_REQUIRE(parsed.error == ParseError::ok);
-                if (const auto *reply = std::get_if<SetReply>(&*parsed.message)) return std::pair(*reply, send->bytes.size());
+                if (const auto *reply = std::get_if<SetReply>(&*parsed.message)) replies.emplace_back(*reply, send->bytes.size());
             }
+            if (!replies.empty()) return replies;
         }
         BOOST_FAIL("every poll drew an abstention");
-        return std::pair(SetReply{}, std::size_t{});
+        return replies;
     };
-    const auto near = ask(ids, std::vector<ShortId>(ids.begin() + AGAINST + 20, ids.end()));
+    const auto answer = ask(ids, std::vector<ShortId>(ids.begin() + AGAINST + 20, ids.end()));
+    BOOST_REQUIRE_EQUAL(answer.size(), 1U);
+    const auto &near = answer.front();
     BOOST_CHECK(near.first.candidates.form == SectionForm::difference);
     BOOST_CHECK(near.first.candidates.added == std::vector<ShortId>(ids.begin() + AGAINST, ids.begin() + AGAINST + 20));
     BOOST_CHECK(near.first.candidates.removed.empty());
     BOOST_CHECK_EQUAL(near.first.candidates.size, SIZE - AGAINST);
     BOOST_CHECK_LT(near.second, 500U);
-    const auto far = ask({ids[0], ids[1]}, {ids[0]});
-    BOOST_CHECK(far.first.candidates.form == SectionForm::list);
-    BOOST_CHECK(far.first.candidates.added == std::vector<ShortId>(ids.begin() + AGAINST, ids.end()));
-    BOOST_CHECK(far.first.set.form == SectionForm::sketch);
-    BOOST_CHECK_LE(far.second, MAX_MESSAGE_BYTES);
+    auto far = ask({ids[0], ids[1]}, {ids[0]});
+    // The candidates are the highest IDs. The lower half of the IDs fits one message, and the upper doesn't.
+    BOOST_CHECK_EQUAL(far.size(), 3U);
+    const auto first_id = [](const SetReply &reply) { return id_range(reply.split, reply.part).first; };
+    std::sort(far.begin(), far.end(), [&](const auto &a, const auto &b) { return first_id(a.first) < first_id(b.first); });
+    std::vector<ShortId> set, candidates;
+    for (const auto &[reply, size] : far) {
+        BOOST_CHECK_LE(size, MAX_MESSAGE_BYTES);
+        BOOST_REQUIRE(reply.set.form == SectionForm::list && (reply.candidates.form == SectionForm::list || reply.candidates.form == SectionForm::same));
+        const auto &named = reply.candidates.form == SectionForm::same ? reply.set.added : reply.candidates.added;
+        set.insert(set.end(), reply.set.added.begin(), reply.set.added.end());
+        candidates.insert(candidates.end(), named.begin(), named.end());
+    }
+    BOOST_CHECK(set == ids);
+    BOOST_CHECK(candidates == std::vector<ShortId>(ids.begin() + AGAINST, ids.end()));
 }
 /** §§8.3, 8.4: a network of both versions where an old peer has more exclusions than its reply can list,
  * and abstains. A round that polls enough new peers still counts, for less the fewer they are. Of 37
