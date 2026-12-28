@@ -10127,7 +10127,7 @@ BOOST_AUTO_TEST_CASE(measure_hostile_replies, *boost::unit_test::disabled()) {
 /** What hostile peers cost the other 37 - HOSTILE in one round. Not run by default. A node holds SIZE
  * transactions and has lately admitted RATE a second. Each honest peer differs by RATE / 2, or by APART. The
  * hostile replies come first, each the dearest known at 6.3 MB, and all replies are there at once. They are read
- * as they came, and then by ReplyOrder. UNPROVEN=1 has the hostile peers' claims already come to nothing.
+ * as they came, and then by ReplyOrder. FITTED=1 has them just small enough not to wait. UNPROVEN=1 has the hostile peers' claims already come to nothing.
  * Times are the processor's.
  *   SIZE=300000 RATE=1000 HOSTILE=7 snowstorm-impl-tests --run_test=snowstorm_impl_node/measure_attack --log_level=message */
 BOOST_AUTO_TEST_CASE(measure_attack, *boost::unit_test::disabled()) {
@@ -10136,13 +10136,17 @@ BOOST_AUTO_TEST_CASE(measure_attack, *boost::unit_test::disabled()) {
         return value != nullptr ? std::strtoull(value, nullptr, 10) : fallback;
     };
     const auto size = env("SIZE", 300000), rate = env("RATE", 1000), hostile = env("HOSTILE", 7), apart = env("APART", std::max<std::uint64_t>(rate / 2, 2));
+    // Four messages, each of two sketches with 28 bytes for a cell.
+    const auto expected = std::min<std::uint64_t>(6400000, 65536 + static_cast<std::uint64_t>(24.4 * 4 * static_cast<double>(rate)));
+    const bool fitted = env("FITTED", 0) != 0;
+    const auto hostile_cells = fitted ? static_cast<std::size_t>((expected / 4 - 200) / 56) : WIRE_MAX_CELLS / 2 - 10;
     const auto fresh = [](std::uint64_t from, std::uint64_t count) {
         std::vector<ShortId> ids;
         for (std::uint64_t i = 0; i < count; ++i) ids.push_back(id_of(tx(from + i)));
         return ids;
     };
     // What honest peers have and the node lacks is the same for all of them.
-    const auto news = fresh(5000000000, apart / 2), invented = fresh(7000000000, 170000);
+    const auto news = fresh(5000000000, apart / 2), invented = fresh(7000000000, hostile_cells * 4 * 170000 / 149700);
     for (const bool ordered : {false, true}) {
         SnowstormNode node(base_config(1, Config{}.max_set_size));
         for (PeerId peer = 1; peer <= PEERS; ++peer) node.apply(PeerConnected{peer, {WIRE_VERSION_DIFFERENCES, 100, true}}, 0);
@@ -10170,8 +10174,8 @@ BOOST_AUTO_TEST_CASE(measure_attack, *boost::unit_test::disabled()) {
         for (std::uint64_t i = 0; i < hostile; ++i) {
             auto theirs = round.advertised;
             theirs.insert(theirs.end(), invented.begin(), invented.end());
-            // Three of four messages, which are 6.3 MB: the poll stays open.
-            answer(round.polls[i].first, round.polls[i].second, std::move(theirs), 2, WIRE_MAX_CELLS / 2 - 10, true, 3);
+            // Three of four of the largest messages are 6.3 MB, and the peer's limit holds no more at once.
+            answer(round.polls[i].first, round.polls[i].second, std::move(theirs), 2, hostile_cells, true, fitted ? 4 : 3);
         }
         for (std::uint64_t i = hostile; i < round.polls.size(); ++i) {
             // Each lacks others of the node's.
