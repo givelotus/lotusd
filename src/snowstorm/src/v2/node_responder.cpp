@@ -13,6 +13,7 @@
 // front, and leaves the staged work alone. So a peer that parks an extension costs others only
 // their own cells, and the requester never pays for someone else's larger range.
 #include "node_impl.h"
+#include "../schedule_walk.h"
 #include "../wire_bytes.h"
 #include "../occupancy_estimate.h"
 #include <algorithm>
@@ -30,11 +31,9 @@ std::uint64_t fresh_encoding_cost(std::uint64_t items, std::uint64_t cells, std:
 }
 void encode_onto(std::span<const ShortId> ids, Sign sign, std::vector<Cell> &cells) noexcept {
     if (cells.empty()) return;
-    for (const auto id : ids) {
-        const auto powers = item_powers(id);
-        ScheduleIterator iterator(id, cells.size() - 1);
-        while (const auto index = iterator.next()) (void)cell_add(cells[static_cast<std::size_t>(*index)], powers, sign);
-    }
+    snowstorm::detail::walk_schedules(ids, cells.size() - 1, [&](const ItemPowers &powers, SymbolIndex index) {
+        (void)snowstorm::detail::add_to_cell(cells[static_cast<std::size_t>(index)], powers, sign);
+    });
 }
 /** §6.8 [v5.47]: the size of a difference from its counts. An item is in cell i with probability
  * p=2/(i+2), so with g more items on one side than on the other a count has mean g*p, and variance about
@@ -267,18 +266,14 @@ bool SnowstormNode::Impl::encode_own_prefix(std::uint64_t cells, std::vector<Cel
 void SnowstormNode::Impl::encode_ids(std::span<const ShortId> ids, std::span<const SymbolIndex> indices, std::span<Cell> out) noexcept {
     if (indices.empty()) return;
     const bool dense = indices.back() + 1 == indices.size();
-    for (const auto id : ids) {
-        const auto powers = item_powers(id);
-        ScheduleIterator iterator(id, indices.back());
-        while (const auto index = iterator.next()) {
-            if (dense) {
-                (void)cell_add(out[static_cast<std::size_t>(*index)], powers, Sign::positive);
-            } else {
-                const auto pos = std::lower_bound(indices.begin(), indices.end(), *index);
-                if (pos != indices.end() && *pos == *index) (void)cell_add(out[static_cast<std::size_t>(pos - indices.begin())], powers, Sign::positive);
-            }
+    snowstorm::detail::walk_schedules(ids, indices.back(), [&](const ItemPowers &powers, SymbolIndex index) {
+        if (dense) {
+            (void)snowstorm::detail::add_to_cell(out[static_cast<std::size_t>(index)], powers, Sign::positive);
+            return;
         }
-    }
+        const auto pos = std::lower_bound(indices.begin(), indices.end(), index);
+        if (pos != indices.end() && *pos == index) (void)cell_add(out[static_cast<std::size_t>(pos - indices.begin())], powers, Sign::positive);
+    });
 }
 /** §12 [v5.46]: the first `length` cells of the candidates `ids` in `range`, from what is kept. `work` takes
  * the cost of what was encoded. */

@@ -11,6 +11,7 @@
 #include <chrono>
 #include <bit>
 #include <cstdlib>
+#include <ctime>
 #include <string>
 #include <map>
 #include <queue>
@@ -25,6 +26,7 @@
 #include "../src/v2/node_vote_rules.h"
 #include "../src/v2/siphash.h"
 #include "../src/peeler_engine.h"
+#include "../src/schedule_walk.h"
 #include "../src/v2/reference_check.h"
 #include "../src/v2/sizing_builtin.h"
 #include "../src/v2/sizing_calibration.h"
@@ -5132,6 +5134,25 @@ BOOST_AUTO_TEST_CASE(schedule_step_matches_exact_arithmetic) {
     }
     BOOST_CHECK_GT(ok, 1000000U);
 }
+/** Walking many IDs side by side visits what walking each alone does. */
+BOOST_AUTO_TEST_CASE(schedules_walked_together_match_each_alone) {
+    std::mt19937_64 random(7);
+    for (const std::size_t count : {0U, 1U, 7U, 8U, 9U, 3000U}) {
+        for (const SymbolIndex last : {SymbolIndex{0}, SymbolIndex{1}, SymbolIndex{100}, SymbolIndex{74879}}) {
+            std::vector<ShortId> ids;
+            for (std::size_t i = 0; i < count; ++i) ids.push_back(random() | 1);
+            std::vector<std::pair<ShortId, SymbolIndex>> together, alone;
+            snowstorm::detail::walk_schedules(ids, last, [&](const ItemPowers &powers, SymbolIndex index) { together.emplace_back(powers.item, index); });
+            for (const auto id : ids) {
+                ScheduleIterator iterator(id, last);
+                while (const auto index = iterator.next()) alone.emplace_back(id, *index);
+            }
+            std::sort(together.begin(), together.end());
+            std::sort(alone.begin(), alone.end());
+            BOOST_CHECK(together == alone);
+        }
+    }
+}
 namespace {
 /** Random events on one node, with every reply shape that reaches the reference: a digest of all it
  * sends and asks for, and of where it ends. */
@@ -9997,7 +10018,9 @@ BOOST_AUTO_TEST_CASE(measure_hostile_replies, *boost::unit_test::disabled()) {
         std::sort(ids.begin(), ids.end());
         return ids;
     };
+    const char *only = std::getenv("ONLY");
     const auto run = [&](const char *name, const auto &make, bool spent = false) {
+        if (only != nullptr && std::string_view(name) != only) return;
         SnowstormNode node(base_config(1, Config{}.max_set_size));
         for (PeerId peer = 1; peer <= PEERS; ++peer) node.apply(PeerConnected{peer, {WIRE_VERSION_DIFFERENCES, 100, true}}, 0);
         std::vector<AdmittedEntry> entries;
@@ -10026,9 +10049,10 @@ BOOST_AUTO_TEST_CASE(measure_hostile_replies, *boost::unit_test::disabled()) {
             first.candidates.form = SectionForm::same;
             node.apply(WireMessage{peer, frame(first)}, 1000002);
         }
-        const auto start = std::chrono::steady_clock::now();
+        // Processor time, so that other programs don't count.
+        const auto start = std::clock();
         for (const auto &message : frames) node.apply(WireMessage{peer, message}, 1000002);
-        const auto took = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+        const auto took = 1000.0 * static_cast<double>(std::clock() - start) / CLOCKS_PER_SEC;
         BOOST_TEST_MESSAGE(size << " held, " << name << ": " << frames.size() << " messages, " << bytes << " bytes, " << took << " ms, "
                            << static_cast<double>(bytes) / 1000 / took << " MB/s; duplicates " << node.counters().duplicate_replies << ", IDs known more "
                            << node.stats().reference.size() - size);
