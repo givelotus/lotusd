@@ -11,7 +11,9 @@ other, and the old one with nodes that run 20.0.2 or earlier.
   transactions wait, they stop taking part in the agreement.
 - **Nodes tell each other only what differs.** A Snowstorm reply listed every
   transaction its sender voted against, and past about 262,000 there was no
-  reply at all. Now its size follows the difference between the two nodes. A
+  reply at all. Now its size follows the difference between the two nodes, and
+  a reply too large for one message comes in several. Each of them counts
+  alone, so losing one doesn't lose the others. A
   node says which version it speaks when it connects, so nothing needs
   setting. `getsnowstorminfo` counts the connected peers that speak only the
   old version, as `version3_peers`. A later release will drop that version.
