@@ -121,7 +121,7 @@ void SnowstormNode::Impl::send_repair_request(detail::RepairSession &session) {
         session.nonce[i] = static_cast<std::uint8_t>(first >> (8 * i));
         session.nonce[8 + i] = static_cast<std::uint8_t>(second >> (8 * i));
     }
-    session.header = Header{tip_, epoch_, prefix_root_, session.poll_id};
+    session.header = Header{tip_, epoch_, prefix_root_, session.poll_id, peers_.find(session.peer)->second.version};
     session.deadline = now_ <= INT64_MAX - config_.max_round_duration ? now_ + config_.max_round_duration : INT64_MAX;
     RepairReq request;
     request.header = session.header;

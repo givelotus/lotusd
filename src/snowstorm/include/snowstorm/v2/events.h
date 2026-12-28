@@ -13,7 +13,8 @@
 namespace snowstorm::v2 {
 /** §§1.5,11.6: negotiated out of band by the host before the peer is announced. */
 struct PeerCaps {
-    /** §11.6: must equal WIRE_VERSION to enter protocol handling. */
+    /** §11.6: the highest version both ends speak. Any other than WIRE_VERSION and
+     * WIRE_VERSION_DIFFERENCES keeps the peer out of protocol handling. */
     std::uint8_t protocol_version{};
     /** §6.9: positive host-measured round-trip fallback, in microseconds. */
     Time rtt{};

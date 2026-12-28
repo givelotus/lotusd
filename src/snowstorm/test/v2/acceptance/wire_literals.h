@@ -162,7 +162,12 @@ inline bool same_cells(std::span<const Cell> a, std::span<const oracle_wire::Cel
 }
 inline bool same_header(const Header &a, const oracle_wire::Header &b) {
     return std::equal(a.tip_context.begin(), a.tip_context.end(), b.tip.begin()) && a.epoch == b.epoch &&
-           std::equal(a.prefix_root.begin(), a.prefix_root.end(), b.prefix.begin()) && a.poll_id == b.poll_id;
+           std::equal(a.prefix_root.begin(), a.prefix_root.end(), b.prefix.begin()) && a.poll_id == b.poll_id && a.version == b.version;
+}
+inline bool same_section(const SetSection &a, const oracle_wire::Section &b) {
+    return a.size == b.size && static_cast<std::uint8_t>(a.form) == b.form && a.check == b.check &&
+           std::equal(a.added.begin(), a.added.end(), b.added.begin(), b.added.end()) &&
+           std::equal(a.removed.begin(), a.removed.end(), b.removed.begin(), b.removed.end()) && same_cells(a.cells, b.cells);
 }
 /** Field-by-field agreement between a production parse and the oracle's. */
 inline bool same_message(const Message &production, const oracle_wire::Message &model) {
@@ -171,7 +176,8 @@ inline bool same_message(const Message &production, const oracle_wire::Message &
         const auto &m = std::get<oracle_wire::Poll>(model);
         return same_header(p->header, m.header) && std::equal(p->nonce.begin(), p->nonce.end(), m.nonce.begin()) &&
                std::equal(p->root.begin(), p->root.end(), m.root.begin()) && p->set_size == m.set_size &&
-               static_cast<std::uint8_t>(p->mode) == m.mode && p->n == m.n && same_cells(p->cells, m.cells);
+               static_cast<std::uint8_t>(p->mode) == m.mode && p->n == m.n && same_cells(p->cells, m.cells) &&
+               p->candidate_count == m.candidate_count && same_cells(p->candidate_cells, m.candidate_cells);
     }
     if (const auto *p = std::get_if<ReplyMatch>(&production)) {
         const auto &m = std::get<oracle_wire::Match>(model);
@@ -191,6 +197,11 @@ inline bool same_message(const Message &production, const oracle_wire::Message &
                std::equal(p->wanted.begin(), p->wanted.end(), m.wanted.begin(), m.wanted.end()) &&
                static_cast<std::uint8_t>(p->encoding) == m.encoding && p->exclusion_count == m.exclusion_count &&
                std::equal(p->exclusion_payload.begin(), p->exclusion_payload.end(), m.payload.begin(), m.payload.end());
+    }
+    if (const auto *p = std::get_if<SetReply>(&production)) {
+        const auto &m = std::get<oracle_wire::SetReply>(model);
+        return same_header(p->header, m.header) && std::equal(p->root_vote.begin(), p->root_vote.end(), m.root_vote.begin()) &&
+               p->split == m.split && p->part == m.part && same_section(p->set, m.set) && same_section(p->candidates, m.candidates);
     }
     if (const auto *p = std::get_if<RepairReq>(&production)) {
         const auto &m = std::get<oracle_wire::RepairReq>(model);

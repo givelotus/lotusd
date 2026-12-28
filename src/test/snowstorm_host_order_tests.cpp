@@ -21,6 +21,7 @@
 #include <consensus/merkle.h>
 #include <core_io.h>
 #include <core_memusage.h>
+#include <crypto/common.h>
 #include <pow/pow.h>
 #include <rpc/request.h>
 #include <rpc/server.h>
@@ -305,7 +306,7 @@ struct OrderSetup : public WithSnowstormPolicy, public TestChain100Setup {
         // Nine outbound peers, announced after the first tip went out, so
         // Snowstorm is off for that tip; this scripted core doesn't care.
         for (NodeId peer{PEER_A}; peer < PEER_A + 9; ++peer) {
-            host->OnPeerReady(peer, std::chrono::milliseconds{1}, /*outbound=*/true);
+            host->OnPeerReady(peer, std::chrono::milliseconds{1}, /*outbound=*/true, /*differences=*/true);
         }
         Settle();
     }
@@ -479,7 +480,7 @@ struct OrderSetup : public WithSnowstormPolicy, public TestChain100Setup {
     //! a tip that is on.
     void TurnSnowstormOn() {
         for (NodeId peer{200}; peer < 228; ++peer) {
-            host->OnPeerReady(peer, std::chrono::milliseconds{1}, /*outbound=*/true);
+            host->OnPeerReady(peer, std::chrono::milliseconds{1}, /*outbound=*/true, /*differences=*/true);
         }
         NextTip();
     }
@@ -3847,13 +3848,12 @@ BOOST_AUTO_TEST_CASE(inbox_limits_each_peer_and_the_whole) {
     for (int i{0}; i < 16; ++i) {
         SendCore(PEER_B, frame);
     }
-    // Eight peers at their share reach the global limit, so a ninth is refused.
-    for (NodeId peer{20}; peer < 26; ++peer) {
-        for (int i{0}; i < 16; ++i) {
-            SendCore(peer, frame);
-        }
+    // All peers together have 200 MB. 190 of these frames fit with their overhead, and
+    // the 191st doesn't, whichever peer sends it.
+    for (int i{0}; i < 190 - 32; ++i) {
+        SendCore(/*peer=*/20 + i / 16, frame);
     }
-    SendCore(/*peer=*/30, MIB);
+    SendCore(/*peer=*/40, frame);
     state->Open();
     Settle();
     BOOST_CHECK_EQUAL(HostCounter("inbox_drops"), 2);
@@ -3924,6 +3924,83 @@ BOOST_AUTO_TEST_CASE(replies_past_a_peers_byte_limit_are_dropped) {
     BOOST_CHECK_EQUAL(HostCounter("replies_over_limit"), 1);
 }
 
+//! Two nodes 262,000 transactions apart: one peer's reply is 6.39 MB in four
+//! messages, and it sends one a second.
+BOOST_AUTO_TEST_CASE(a_large_reply_every_second_is_taken) {
+    StartHost();
+    std::vector<uint8_t> frame(1'598'200);
+    frame[0] = ss::WIRE_VERSION_DIFFERENCES;
+    frame[1] = uint8_t(ss::Kind::reply);
+    for (int second{0}; second < 4; ++second) {
+        if (second > 0) std::this_thread::sleep_for(std::chrono::milliseconds{1000});
+        for (int i{0}; i < 4; ++i) {
+            DataStream recv{MakeByteSpan(frame)};
+            BOOST_CHECK(!host->OnMessage(PEER_A, std::string{node::SNOWSTORM_MSG_CORE}, recv));
+        }
+        Settle();
+    }
+    BOOST_CHECK_EQUAL(HostCounter("replies_over_limit"), 0);
+    BOOST_CHECK_EQUAL(HostCounter("inbox_drops"), 0);
+}
+
+// A reply far larger than this node has reason to expect waits until the owner has
+// read what came after it. Its bytes stay charged meanwhile, and then it is read.
+BOOST_AUTO_TEST_CASE(a_reply_larger_than_expected_waits_for_the_others) {
+    StartHost();
+    const auto frame_of{[&](NodeId peer, ss::Kind kind, size_t size) {
+        std::vector<uint8_t> frame(size);
+        frame[0] = ss::WIRE_VERSION_DIFFERENCES;
+        frame[1] = uint8_t(kind);
+        WriteLE64(&frame[ss::COMMON_HEADER_BYTES - 8], 100 + uint64_t(peer));
+        return frame;
+    }};
+    const auto send{[&](NodeId peer, size_t size) {
+        const auto frame{frame_of(peer, ss::Kind::reply, size)};
+        DataStream recv{MakeByteSpan(frame)};
+        host->OnMessage(peer, std::string{node::SNOWSTORM_MSG_CORE}, recv);
+    }};
+    // A round of all nine peers.
+    {
+        std::lock_guard lock{state->mutex};
+        for (NodeId peer{PEER_A}; peer < PEER_A + 9; ++peer) {
+            state->script.push_back(ss::Send{snowstorm::PeerId(peer) + 1,
+                                             frame_of(peer, ss::Kind::poll, 200)});
+        }
+    }
+    SendCore(PEER_A);
+    Settle();
+    size_t before{0};
+    {
+        std::lock_guard lock{state->mutex};
+        before = state->events.size();
+        state->stall_on = Index<ss::WireMessage>();
+    }
+    SendCore(PEER_A);
+    BOOST_REQUIRE(state->WaitFor([&] { return state->stalled; }));
+    send(PEER_A, 1'500'000);
+    for (NodeId peer{PEER_B}; peer < PEER_A + 5; ++peer) send(peer, 1000);
+    state->Open();
+    Settle();
+    std::vector<snowstorm::PeerId> read;
+    {
+        std::lock_guard lock{state->mutex};
+        for (size_t i{before}; i < state->events.size(); ++i) {
+            if (const auto *w{std::get_if<ss::WireMessage>(&state->events[i])}) read.push_back(w->peer);
+        }
+    }
+    // The first is the frame that stalled the owner.
+    const auto id{[](NodeId peer) { return snowstorm::PeerId(peer) + 1; }};
+    BOOST_CHECK((read == std::vector<snowstorm::PeerId>{id(PEER_A), id(PEER_B), id(PEER_A + 2),
+                                                        id(PEER_A + 3), id(PEER_A + 4), id(PEER_A)}));
+    BOOST_CHECK_EQUAL(HostCounter("replies_waited"), 1);
+    BOOST_CHECK_EQUAL(HostCounter("replies_waiting"), 0);
+    // Five of the nine as far away is most of them: nobody waits.
+    for (NodeId peer{PEER_B}; peer < PEER_A + 5; ++peer) send(peer, 1'600'000);
+    Settle();
+    BOOST_CHECK_EQUAL(HostCounter("expected_reply_bytes"), 1'500'000);
+    BOOST_CHECK_EQUAL(HostCounter("inbox_drops"), 0);
+}
+
 BOOST_AUTO_TEST_CASE(body_requests_over_the_allowance_wait) {
     StartHost();
     const auto tx{NewTx()};
@@ -3980,14 +4057,14 @@ BOOST_AUTO_TEST_CASE(snowstorm_is_on_or_off_for_each_tip) {
     BOOST_CHECK_EQUAL(Info()["host"]["network_size_at_tip"].get_real(), 1000);
     network_size = 0;
     for (NodeId peer{100}; peer < 128; ++peer) {
-        host->OnPeerReady(peer, std::chrono::milliseconds{1}, /*outbound=*/true);
+        host->OnPeerReady(peer, std::chrono::milliseconds{1}, /*outbound=*/true, /*differences=*/true);
     }
     // An inbound peer doesn't count.
-    host->OnPeerReady(99, std::chrono::milliseconds{1}, /*outbound=*/false);
+    host->OnPeerReady(99, std::chrono::milliseconds{1}, /*outbound=*/false, /*differences=*/true);
     Settle();
     BOOST_CHECK_EQUAL(HostCounter("pollable_peers"), 37);
     BOOST_CHECK_EQUAL(polled(), 37);
-    host->OnPeerReady(128, std::chrono::milliseconds{1}, /*outbound=*/true);
+    host->OnPeerReady(128, std::chrono::milliseconds{1}, /*outbound=*/true, /*differences=*/true);
     Settle();
     BOOST_CHECK_EQUAL(HostCounter("pollable_peers"), 38);
     BOOST_CHECK_EQUAL(polled(), 37);
@@ -4002,7 +4079,7 @@ BOOST_AUTO_TEST_CASE(snowstorm_is_on_or_off_for_each_tip) {
     BOOST_CHECK(!may_open());
     BOOST_CHECK(!exclusive());
     BOOST_CHECK_EQUAL(closed(), "polled 8 of minimum 9");
-    host->OnPeerReady(PEER_A, std::chrono::milliseconds{1}, /*outbound=*/true);
+    host->OnPeerReady(PEER_A, std::chrono::milliseconds{1}, /*outbound=*/true, /*differences=*/true);
     Settle();
     BOOST_CHECK(may_open());
     BOOST_CHECK(exclusive());
@@ -4036,8 +4113,8 @@ BOOST_AUTO_TEST_CASE(below_the_sample_size_no_estimate_opens_rounds) {
 // inbound. Inbound peers are still announced, so their polls are answered.
 BOOST_AUTO_TEST_CASE(only_outbound_peers_are_pollable) {
     StartHost();
-    host->OnPeerReady(40, std::chrono::milliseconds{1}, /*outbound=*/false);
-    host->OnPeerReady(41, std::chrono::milliseconds{1}, /*outbound=*/true);
+    host->OnPeerReady(40, std::chrono::milliseconds{1}, /*outbound=*/false, /*differences=*/true);
+    host->OnPeerReady(41, std::chrono::milliseconds{1}, /*outbound=*/true, /*differences=*/true);
     Settle();
     const auto pollable{[&](NodeId peer) -> std::optional<bool> {
         std::lock_guard lock{state->mutex};

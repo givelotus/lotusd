@@ -7,8 +7,11 @@
 #include "node_vote_rules.h"
 #include "../difference_floor.h"
 #include <algorithm>
+#include <iterator>
+#include <utility>
 namespace snowstorm::v2 {
 using detail::CaptureRecord;
+using detail::ids_in;
 using detail::Slot;
 
 void SnowstormNode::Impl::resolve_terminal(Slot &slot, TerminalCause cause) {
@@ -142,7 +145,7 @@ void SnowstormNode::Impl::handle_reply(PeerId peer, detail::PeerState &state, co
     }
     const auto header_of = [](const auto &message) -> const Header & { return message.header; };
     const auto &header = std::visit(header_of, *parsed.message);
-    if (header.tip_context != tip_ || header.epoch != round_.epoch || header.prefix_root != round_.prefix_root || header.poll_id != slot.poll_id) {
+    if (header.version != state.version || header.tip_context != tip_ || header.epoch != round_.epoch || header.prefix_root != round_.prefix_root || header.poll_id != slot.poll_id) {
         measure();
         resolve_terminal(slot, TerminalCause::header_mismatch);
         misbehaved(peer, Misbehavior::inconsistent_reply);
@@ -168,6 +171,8 @@ void SnowstormNode::Impl::handle_reply(PeerId peer, detail::PeerState &state, co
         handle_diff(slot, *diff);
     } else if (const auto *reply = std::get_if<Reply>(&*parsed.message)) {
         handle_fallback(slot_index, *reply);
+    } else if (const auto *set = std::get_if<SetReply>(&*parsed.message)) {
+        handle_set_reply(slot_index, *set);
     } else {
         // peek_correlation never reports a POLL; kept total in case of a kind byte mismatch.
         resolve_terminal(slot, TerminalCause::malformed);
@@ -187,97 +192,42 @@ void SnowstormNode::Impl::handle_match(Slot &slot, const ReplyMatch &reply) {
     for (auto &record : round_.capture) vote(record, slot, rules::match_vote(record.candidate));
     ++round_.sizing.match_or_diff_replies;
     sizing_policy_->record(DecodedObservation{0, 0});
+    candidate_policy_->record(DecodedObservation{0, 0});
 }
-/** §6.6: a captured item votes YES exactly when it is in the asserted candidate set. */
-void SnowstormNode::Impl::vote_all(Slot &slot, std::span<const ShortId> asserted) {
-    std::size_t agreeing{};
-    for (auto &record : round_.capture) {
-        const bool yes = std::binary_search(asserted.begin(), asserted.end(), record.id);
-        vote(record, slot, rules::asserted_vote(yes));
-        if (yes && record.candidate) ++agreeing;
+/** §§6.6, 6.7 [v5.46]: one section of a version 4 reply, against the set the poll encoded for a difference
+ * and against `reference` for a sketch. `mine` is the reference's encoding and `residual` what is left
+ * for a sketch that doesn't decode whole. False means the slot is over: the section can't be true. */
+bool SnowstormNode::Impl::read_section(const SetSection &section, const Nonce &nonce, std::span<const ShortId> polled, std::span<const ShortId> reference,
+                                       std::span<const Cell> mine, Slot &slot, detail::SectionView &view, std::vector<IndexedCell> &residual, bool commit) {
+    const auto held = [&](ShortId id) { return std::binary_search(polled.begin(), polled.end(), id); };
+    if (section.form == SectionForm::list) {
+        view.complete = true;
+        view.plus = section.added;
+        return true;
     }
-    if (agreeing == round_.candidates.size() && asserted.size() == round_.candidates.size()) {
-        ++counters_.same_ids_different_root;
-        slot.same_ids = true;
+    if (section.form == SectionForm::difference) {
+        view.complete = true;
+        view.reference = polled;
+        view.plus = section.added;
+        view.minus = section.removed;
+        const auto expected = static_cast<unsigned __int128>(polled.size()) + view.plus.size() - view.minus.size();
+        if (view.minus.size() > polled.size() || expected != section.size ||
+            !std::all_of(view.minus.begin(), view.minus.end(), held) || std::any_of(view.plus.begin(), view.plus.end(), held)) {
+            resolve_terminal(slot, TerminalCause::diff_mismatch);
+            return false;
+        }
+        if ((basis_check(nonce, polled) ^ basis_check(nonce, view.plus) ^ basis_check(nonce, view.minus)) != section.check) {
+            resolve_terminal(slot, TerminalCause::basis_check_mismatch);
+            return false;
+        }
+        return true;
     }
-}
-void SnowstormNode::Impl::handle_diff(Slot &slot, const ReplyDiff &reply) {
-    if (reply.root_vote == round_.root) {
-        resolve_terminal(slot, TerminalCause::inconsistent_reply);
-        misbehaved(slot.peer, Misbehavior::inconsistent_reply);
-        return;
-    }
-    slot.root_vote = reply.root_vote;
-    // set_size needs no limit here: the checked sum below ties it to lists that are limited.
-    if (reply.missing.size() + reply.wanted.size() > limits_.max_outbound_claims) {
-        resolve_terminal(slot, TerminalCause::over_limit);
-        return;
-    }
-    const auto &a_cap = round_.advertised;
-    const auto diff_failed = [&] { resolve_terminal(slot, TerminalCause::diff_mismatch); };
-    const auto in_a = [&](ShortId id) { return std::binary_search(a_cap.begin(), a_cap.end(), id); };
-    if (!std::all_of(reply.wanted.begin(), reply.wanted.end(), in_a) || std::any_of(reply.missing.begin(), reply.missing.end(), in_a)) {
-        diff_failed();
-        return;
-    }
-    const auto expected = static_cast<unsigned __int128>(a_cap.size()) + reply.missing.size() - reply.wanted.size();
-    if (expected != reply.set_size) {
-        diff_failed();
-        return;
-    }
-    // §6.2: the immutable basis: (A_cap \ wanted) ∪ missing, ascending.
-    std::vector<ShortId> without, basis, excluded;
-    std::set_difference(a_cap.begin(), a_cap.end(), reply.wanted.begin(), reply.wanted.end(), std::back_inserter(without));
-    std::set_union(without.begin(), without.end(), reply.missing.begin(), reply.missing.end(), std::back_inserter(basis));
-    if (basis_check(slot.nonce, basis) != reply.basis_check) {
-        resolve_terminal(slot, TerminalCause::basis_check_mismatch);
-        return;
-    }
-    if (!decode_exclusions(reply, basis, excluded)) {
-        diff_failed();
-        return;
-    }
-    std::vector<ShortId> asserted;
-    std::set_difference(basis.begin(), basis.end(), excluded.begin(), excluded.end(), std::back_inserter(asserted));
-    slot.state = SlotState::voted;
-    vote_all(slot, asserted);
-    if (excluded.empty()) {
-        std::vector<ShortId> absent(reply.wanted.begin(), reply.wanted.end()), extra(reply.missing.begin(), reply.missing.end());
-        std::sort(absent.begin(), absent.end());
-        std::sort(extra.begin(), extra.end());
-        record_reported(slot, absent, extra);
-    }
-    ++round_.sizing.match_or_diff_replies;
-    const std::uint64_t difference = reply.missing.size() + reply.wanted.size();
-    sizing_policy_->record(DecodedObservation{difference, difference});
-    const auto donor = slot.peer;
-    discover_all(std::vector<ShortId>(reply.missing.begin(), reply.missing.end()), donor);
-}
-/** §§6.6, 6.7. */
-void SnowstormNode::Impl::handle_fallback(std::size_t slot_index, const Reply &reply) {
-    auto &slot = round_.slots[slot_index];
-    if (reply.root_vote == round_.root) {
-        resolve_terminal(slot, TerminalCause::inconsistent_reply);
-        misbehaved(slot.peer, Misbehavior::inconsistent_reply);
-        return;
-    }
-    slot.root_vote = reply.root_vote;
-    // Q9 as for a poll. An exclusion list longer than Ref plus every claim could never be valid.
-    if (reply.set_size > MAX_SET_SIZE || reply.cells.size() > limits_.max_cells ||
-        reply.exclusions.size() > limits_.max_set_size + limits_.max_outbound_claims) {
-        resolve_terminal(slot, TerminalCause::over_limit);
-        return;
-    }
-    ++round_.sizing.fallback_replies;
-    const auto donor = slot.peer;
-    const auto &reference = current_reference();
-    // §6.7: Encode(Ref) is kept between replies.
-    ensure_reference_cells(reply.cells.size());
-    const auto mine = std::span<const Cell>(reference_cells_).first(reply.cells.size());
-    std::vector<IndexedCell> residual(reply.cells.size());
+    view.reference = reference;
+    view.cells = section.cells.size();
+    residual.resize(section.cells.size());
     bool contradiction = false;
     for (std::size_t i = 0; i < residual.size(); ++i) {
-        residual[i] = {i, reply.cells[i]};
+        residual[i] = {i, section.cells[i]};
         if (cell_subtract(residual[i].cell, mine[i]) != Error::ok) contradiction = true;
     }
     PeelResult peeled;
@@ -288,69 +238,184 @@ void SnowstormNode::Impl::handle_fallback(std::size_t slot_index, const Reply &r
     if (contradiction) {
         ++counters_.peel_contradictions;
         resolve_terminal(slot, TerminalCause::inconsistent_reply);
+        return false;
+    }
+    for (std::size_t i = 0; i < peeled.item_count; ++i) (peel_items_[i].sign == Sign::positive ? view.plus : view.minus).push_back(peel_items_[i].item);
+    std::sort(view.plus.begin(), view.plus.end());
+    std::sort(view.minus.begin(), view.minus.end());
+    if (commit) commit_decodes(peeled, slot.peer, false);
+    view.complete = peeled.done;
+    if (peeled.done && static_cast<unsigned __int128>(reference.size()) + view.plus.size() - view.minus.size() != section.size) {
+        ++counters_.reconstruction_mismatches;
+        resolve_terminal(slot, TerminalCause::reconstruction_mismatch);
+        return false;
+    }
+    if (!peeled.done) {
+        const auto floor = snowstorm::detail::honest_difference_floor(peeled.item_count, std::max<std::uint64_t>(peeled.stuck, 1), Error::ok);
+        view.floor = floor ? floor->at_least : 0;
+    }
+    return true;
+}
+/** §6.6 [v5.46]: YES for an ID in the sender's candidate set and NO for any other, as for a version 3
+ * reply. The candidates settle that alone, so a set too different to decode costs no vote. An ID that
+ * the candidates leave in doubt draws NO when it is known to be missing from the set, or else abstains.
+ *
+ * [v5.47] A message speaks for its own range of IDs, and settles that range when it comes: a reply of
+ * several is never put together. Until its ranges cover every ID the slot stays unanswered, so the round
+ * waits for the rest, at most to its deadline, and what came counts. An item in a range that didn't come
+ * abstains, and none draws two votes, since a message about IDs already read is a duplicate. */
+void SnowstormNode::Impl::handle_set_reply(std::size_t slot_index, const SetReply &reply) {
+    using Known = detail::SectionWalk::Known;
+    auto &slot = round_.slots[slot_index];
+    const auto range = id_range(reply.split, reply.part);
+    auto progress = std::find_if(round_.progress.begin(), round_.progress.end(), [&](const auto &p) { return p.slot == slot_index; });
+    if (reply.root_vote == round_.root || (progress != round_.progress.end() && reply.root_vote != progress->root_vote)) {
+        resolve_terminal(slot, TerminalCause::inconsistent_reply);
+        misbehaved(slot.peer, Misbehavior::inconsistent_reply);
         return;
     }
-    const auto decoded = std::span<const SignedItem>(peel_items_.data(), peeled.item_count);
-    // §10: how the first peel ended. An over-limit peel committed nothing, so it decoded none.
-    if (peeled.done) ++counters_.fallback_decoded_full;
-    else if (decoded.empty()) ++counters_.fallback_undecoded;
-    else ++counters_.fallback_decoded_partial;
-    std::vector<ShortId> plus, minus;
-    for (const auto &item : decoded) (item.sign == Sign::positive ? plus : minus).push_back(item.item);
-    std::sort(plus.begin(), plus.end());
-    std::sort(minus.begin(), minus.end());
-    const auto in = [](const std::vector<ShortId> &list, ShortId id) { return std::binary_search(list.begin(), list.end(), id); };
-    commit_decodes(peeled, donor, false);
-    if (peeled.done) {
-        // Ŝ = (Ref ∪ D+) \ D-, and every exclusion must name a member of it.
-        const auto size = static_cast<unsigned __int128>(reference.size()) + plus.size() - minus.size();
-        const auto present = [&](ShortId id) { return in(plus, id) || (in(reference, id) && !in(minus, id)); };
-        const bool sane = size == reply.set_size && std::all_of(reply.exclusions.begin(), reply.exclusions.end(), present);
-        if (!sane) {
+    if (progress == round_.progress.end()) {
+        progress = round_.progress.emplace(round_.progress.end());
+        progress->slot = slot_index;
+        progress->root_vote = slot.root_vote = reply.root_vote;
+    }
+    const auto after = progress->ranges.lower_bound(range.first);
+    if ((after != progress->ranges.end() && after->first <= range.last) || (after != progress->ranges.begin() && std::prev(after)->second >= range.first)) {
+        ++counters_.duplicate_replies;
+        return;
+    }
+    // A list isn't a claim: as in version 3, one longer than Ref plus every claim could never be valid.
+    const auto over = [&](const SetSection &section) {
+        const auto most = section.form == SectionForm::list ? limits_.max_set_size + limits_.max_outbound_claims : limits_.max_outbound_claims;
+        return section.cells.size() > limits_.max_cells || section.added.size() + section.removed.size() > most;
+    };
+    if (reply.set.size > MAX_SET_SIZE || over(reply.set) || over(reply.candidates)) {
+        resolve_terminal(slot, TerminalCause::over_limit);
+        return;
+    }
+    const auto donor = slot.peer;
+    const bool sketched = reply.set.form == SectionForm::sketch;
+    const bool same = reply.candidates.form == SectionForm::same;
+    if (sketched && !std::exchange(progress->sketched, true)) ++round_.sizing.fallback_replies;
+    if (reply.candidates.form == SectionForm::sketch && !std::exchange(progress->candidates_sketched, true)) ++round_.candidate_sizing.fallback_replies;
+    const auto voted_for = ids_in(round_.candidates, range), offered = ids_in(round_.advertised, range);
+    detail::SectionView set, own;
+    std::vector<IndexedCell> residual;
+    if (!same) {
+        std::span<const Cell> mine;
+        if (reply.candidates.form == SectionForm::sketch) mine = candidate_cells(round_.candidates, range, reply.candidates.cells.size(), nullptr, rounds_opened_);
+        if (!read_section(reply.candidates, slot.nonce, voted_for, voted_for, mine, slot, own, residual, false)) return;
+        residual.clear();
+    }
+    {
+        // §6.7: Encode(Ref) is kept between replies.
+        std::span<const Cell> mine;
+        std::span<const ShortId> reference;
+        if (sketched && reply.split == 0) {
+            ensure_reference_cells(reply.set.cells.size());
+            mine = std::span<const Cell>(reference_cells_).first(reply.set.cells.size());
+            reference = current_reference();
+        } else if (sketched) {
+            // Only the range is read: every message may change Ref, and a peer may send very many.
+            std::uint64_t encoded{};
+            collect_reference(reference_part_, range);
+            reference = reference_part_;
+            mine = reference_ranges_.cells(reference, range, reply.set.cells.size(), static_cast<std::size_t>(limits_.max_cells), encoded);
+        }
+        if (!read_section(reply.set, slot.nonce, offered, reference, mine, slot, set, residual, true)) return;
+    }
+    const auto &candidates = same ? set : own;
+    if (sketched) {
+        if (set.complete) ++counters_.fallback_decoded_full;
+        else if (set.plus.empty() && set.minus.empty()) ++counters_.fallback_undecoded;
+        else ++counters_.fallback_decoded_partial;
+    }
+    if (!same && set.complete && candidates.complete) {
+        // Every candidate must name a member of the set.
+        std::vector<ShortId> kept;
+        std::set_difference(own.reference.begin(), own.reference.end(), own.minus.begin(), own.minus.end(), std::back_inserter(kept));
+        const auto members = [&](const std::vector<ShortId> &ids) {
+            detail::SectionWalk walk(set);
+            return std::all_of(ids.begin(), ids.end(), [&](ShortId id) { return walk.at(id) == Known::member; });
+        };
+        if (!members(kept) || !members(own.plus)) {
             ++counters_.reconstruction_mismatches;
             resolve_terminal(slot, TerminalCause::reconstruction_mismatch);
-        } else {
-            slot.state = SlotState::voted;
-            std::size_t agreeing{};
-            for (auto &record : round_.capture) {
-                const bool yes = present(record.id) && !in(reply.exclusions, record.id);
-                vote(record, slot, rules::asserted_vote(yes));
-                if (yes && record.candidate) ++agreeing;
-            }
-            const auto asserted = static_cast<unsigned __int128>(reply.set_size) - reply.exclusions.size();
-            if (agreeing == round_.candidates.size() && asserted == round_.candidates.size()) {
-                ++counters_.same_ids_different_root;
-                slot.same_ids = true;
-            }
-            if (reply.exclusions.empty()) {
-                // §8.3 [v5.44]: the reported set against A_cap, kept only within the claim limit.
-                std::vector<ShortId> reported, kept;
-                std::set_difference(reference.begin(), reference.end(), minus.begin(), minus.end(), std::back_inserter(kept));
-                std::set_union(kept.begin(), kept.end(), plus.begin(), plus.end(), std::back_inserter(reported));
-                const auto &a_cap = round_.advertised;
-                std::vector<ShortId> absent, extra;
-                std::set_difference(a_cap.begin(), a_cap.end(), reported.begin(), reported.end(), std::back_inserter(absent));
-                std::set_difference(reported.begin(), reported.end(), a_cap.begin(), a_cap.end(), std::back_inserter(extra));
-                if (absent.size() + extra.size() <= limits_.max_outbound_claims) record_reported(slot, absent, extra);
-            }
-            ++round_.sizing.decoded_replies;
-            const std::uint64_t count = plus.size() + minus.size();
-            sizing_policy_->record(DecodedObservation{count, count});
+            return;
         }
-    } else {
-        slot.state = SlotState::voted;
-        // §6.6: with nothing decoded the reply is undecoded, and all items abstain.
-        if (!decoded.empty()) for (auto &record : round_.capture) {
-            vote(record, slot, rules::partial_vote(in(reply.exclusions, record.id), in(minus, record.id), in(plus, record.id)));
-        }
-        const auto floor = snowstorm::detail::honest_difference_floor(peeled.item_count, std::max<std::uint64_t>(peeled.stuck, 1), Error::ok);
-        sizing_policy_->record(CensoredFailure{reply.cells.size(), floor ? floor->at_least : 0});
-        // The residual stays invariant against Ref from here on, with its own index per cell.
-        round_.retained.push_back({slot_index, donor, std::move(residual), false});
     }
-    // §6.7: committed positives start fetches. They may mark retained replies dirty.
-    const std::vector<SignedItem> committed(decoded.begin(), decoded.end());
-    discover_positives(committed, donor);
+    // The capture ascends too, so a small range costs what it holds.
+    const auto by_id = [](const CaptureRecord &record, ShortId id) { return record.id < id; };
+    detail::SectionWalk in_set(set), in_candidates(candidates);
+    for (auto record = std::lower_bound(round_.capture.begin(), round_.capture.end(), range.first, by_id);
+         record != round_.capture.end() && record->id <= range.last; ++record) {
+        const auto held = in_set.at(record->id), candidate = in_candidates.at(record->id);
+        const bool yes = candidate == Known::member;
+        const bool no = !yes && (candidate == Known::absent || held == Known::absent);
+        vote(*record, slot, no ? rules::ItemVote::no : yes ? rules::ItemVote::yes : rules::ItemVote::abstain);
+        if (yes && record->candidate) ++progress->agreeing;
+    }
+    progress->candidate_size += reply.candidates.size;
+    progress->candidates_known = progress->candidates_known && candidates.complete;
+    progress->reports = progress->reports && set.complete && candidates.complete && reply.candidates.size == reply.set.size;
+    if (progress->reports && adoption_run_.length != 0 && reply.root_vote == adoption_run_.root) {
+        // §8.3 [v5.44]: the reported set against A_cap, kept only within the claim limit.
+        std::vector<ShortId> kept, reported;
+        std::set_difference(set.reference.begin(), set.reference.end(), set.minus.begin(), set.minus.end(), std::back_inserter(kept));
+        std::set_union(kept.begin(), kept.end(), set.plus.begin(), set.plus.end(), std::back_inserter(reported));
+        std::set_difference(offered.begin(), offered.end(), reported.begin(), reported.end(), std::back_inserter(progress->absent));
+        std::set_difference(reported.begin(), reported.end(), offered.begin(), offered.end(), std::back_inserter(progress->extra));
+        progress->reports = progress->absent.size() + progress->extra.size() <= limits_.max_outbound_claims;
+    }
+    const auto observe = [](detail::ReplyProgress::Observed &seen, const SetSection &section, const detail::SectionView &view, std::span<const ShortId> base) {
+        seen.complete = seen.complete && view.complete;
+        seen.cells += view.cells;
+        seen.floor += view.floor;
+        seen.difference += view.plus.size() + view.minus.size();
+        if (section.form != SectionForm::list) return;
+        const auto common = static_cast<std::uint64_t>(std::count_if(view.plus.begin(), view.plus.end(), [&](ShortId id) { return std::binary_search(base.begin(), base.end(), id); }));
+        seen.difference += base.size() - 2 * common;
+    };
+    observe(progress->set, reply.set, set, offered);
+    if (!same) {
+        progress->own.same = false;
+        observe(progress->own, reply.candidates, own, voted_for);
+    }
+    if (reply.split != 0) {
+        ++counters_.reply_parts_received;
+        progress->ranges.emplace_hint(after, range.first, range.last);
+    }
+    progress->covered += static_cast<unsigned __int128>(range.last - range.first) + 1;
+    if (progress->covered >> 64 != 0) {
+        finish_set_reply(slot, *progress);
+        round_.progress.erase(progress);
+    }
+    // The residual stays invariant against Ref from here on, with its own index per cell. One is kept for
+    // a slot, however many messages its reply has (§12).
+    const bool room = std::none_of(round_.retained.begin(), round_.retained.end(), [&](const auto &kept) { return kept.slot == slot_index; });
+    if (!set.complete && room) round_.retained.push_back({slot_index, donor, std::move(residual), false, range});
+    // §6.7: committed positives start fetches. They may mark retained replies dirty. The sender holds its
+    // candidates too, and names some that a set not decoded whole leaves out.
+    std::vector<ShortId> held;
+    if (set.complete) held = set.plus;
+    else std::set_union(set.plus.begin(), set.plus.end(), own.plus.begin(), own.plus.end(), std::back_inserter(held));
+    discover_all(std::move(held), donor);
+}
+/** §§6.6, 6.8, 8.3: what only a whole reply tells. */
+void SnowstormNode::Impl::finish_set_reply(Slot &slot, const detail::ReplyProgress &progress) {
+    slot.state = SlotState::voted;
+    if (progress.candidates_known && progress.agreeing == round_.candidates.size() && progress.candidate_size == round_.candidates.size()) {
+        ++counters_.same_ids_different_root;
+        slot.same_ids = true;
+    }
+    if (progress.reports) record_reported(slot, progress.absent, progress.extra);
+    const auto observe = [](SizingPolicy &policy, RoundSizingSummary &summary, const detail::ReplyProgress::Observed &seen) {
+        if (!seen.complete) { policy.record(CensoredFailure{seen.cells, seen.floor}); return; }
+        ++(seen.cells != 0 ? summary.decoded_replies : summary.match_or_diff_replies);
+        policy.record(DecodedObservation{seen.difference, seen.difference});
+    };
+    observe(*sizing_policy_, round_.sizing, progress.set);
+    if (!progress.own.same) observe(*candidate_policy_, round_.candidate_sizing, progress.own);
 }
 const std::vector<ShortId> &SnowstormNode::Impl::current_reference() {
     if (!reference_ids_valid_ || detail::reference_cache_disabled.load(std::memory_order_relaxed)) {
@@ -392,6 +457,7 @@ void SnowstormNode::Impl::ensure_reference_cells(std::size_t length) {
 void SnowstormNode::Impl::invalidate_reference() noexcept {
     reference_ids_valid_ = false;
     reference_cells_.clear();
+    reference_ranges_ = {};
 }
 /** §6.7: retries have a rate. At the end of an apply at least rescue_interval after the last retry,
  * one peel attempt on the next dirty reply in poll order. Changes it causes wait for a later retry. */
@@ -412,7 +478,7 @@ void SnowstormNode::Impl::run_rescue() {
     }
     last_rescue_ = now_;
     retained[next].dirty = false;
-    const auto &reference = current_reference();
+    const auto reference = ids_in(current_reference(), retained[next].range);
     const auto slot = retained[next].slot;
     const auto donor = retained[next].peer;
     round_.rescue_cursor = slot + 1;

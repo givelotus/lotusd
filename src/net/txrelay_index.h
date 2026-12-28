@@ -48,6 +48,10 @@ enum Feature : uint64_t {
     // Accept compact sealedheader (SnapBlock) block announcements.
     TXRELAY_SEALEDHEADER = 1 << 3,
     TXRELAY_SNOWSTORM = 1 << 16,
+    // Also speaks Snowstorm wire version 4, whose replies carry differences
+    // only. A node masks the flags it gets with its own, so one that doesn't
+    // know this bit drops it, and the two use version 3.
+    TXRELAY_SNOWSTORM_DIFFERENCES = 1 << 17,
 };
 /** Version of the sendinvshort message we send */
 static constexpr uint32_t SENDINVSHORT_VERSION{1};

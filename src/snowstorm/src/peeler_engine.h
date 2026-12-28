@@ -42,7 +42,7 @@ class PeelerEngine {
     std::vector<std::size_t> work_;
     std::vector<Candidate> snapshot_, pairs_;
     std::vector<Staged> staged_;
-    std::vector<Change> changes_;
+    std::vector<Change> changes_, merged_;
     std::vector<std::uint64_t> cubes_, inverses_, inverse_scratch_;
     std::uint64_t steps_{}, pass_{1};
     bool raw_valid_{true};

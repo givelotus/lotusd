@@ -13,9 +13,14 @@
 // front, and leaves the staged work alone. So a peer that parks an extension costs others only
 // their own cells, and the requester never pays for someone else's larger range.
 #include "node_impl.h"
+#include "../schedule_walk.h"
+#include "../wire_bytes.h"
+#include "../occupancy_estimate.h"
 #include <algorithm>
 #include <bit>
+#include <utility>
 namespace snowstorm::v2 {
+using detail::ids_in;
 namespace {
 constexpr unsigned __int128 MICRO = 1000000;
 /** Fresh cells cost about 2 ln(i) schedule hits per item; 2*bit_width bounds that for ids drawn
@@ -24,50 +29,88 @@ std::uint64_t fresh_encoding_cost(std::uint64_t items, std::uint64_t cells, std:
     const auto cost = static_cast<unsigned __int128>(items) * (1 + 2 * std::bit_width(last_index + 1)) + cells;
     return cost > UINT64_MAX ? UINT64_MAX : static_cast<std::uint64_t>(cost);
 }
-void put_compact(Bytes &out, std::uint64_t value) {
-    if (value < 253) { out.push_back(static_cast<Byte>(value)); return; }
-    const int width = value <= 0xffff ? 2 : value <= 0xffffffff ? 4 : 8;
-    out.push_back(width == 2 ? 253 : width == 4 ? 254 : 255);
-    for (int i = 0; i < width; ++i) out.push_back(static_cast<Byte>(value >> (8 * i)));
+void encode_onto(std::span<const ShortId> ids, Sign sign, std::vector<Cell> &cells) noexcept {
+    if (cells.empty()) return;
+    snowstorm::detail::walk_schedules(ids, cells.size() - 1, [&](const ItemPowers &powers, SymbolIndex index) {
+        (void)snowstorm::detail::add_to_cell(cells[static_cast<std::size_t>(index)], powers, sign);
+    });
 }
-/** §6.2: the sender's payload. `exclusions` is a subset of the ascending `basis`. */
-Bytes exclusion_payload(ExclusionEncoding encoding, std::span<const ShortId> basis, std::span<const ShortId> exclusions) {
-    Bytes out;
-    switch (encoding) {
-    case ExclusionEncoding::raw:
-        out.reserve(exclusions.size() * 8);
-        for (const auto id : exclusions) {
-            for (int i = 0; i < 8; ++i) out.push_back(static_cast<Byte>(id >> (8 * i)));
-        }
-        break;
-    case ExclusionEncoding::bitmap: {
-        out.assign(basis.size() / 8 + (basis.size() % 8 != 0 ? 1 : 0), 0);
-        auto cursor = basis.begin();
-        for (const auto id : exclusions) {
-            cursor = std::lower_bound(cursor, basis.end(), id);
-            const auto rank = static_cast<std::size_t>(cursor - basis.begin());
-            out[rank / 8] = static_cast<Byte>(out[rank / 8] | (1u << (rank % 8)));
-        }
-        break;
+/** §6.8 [v5.47]: the size of a difference from its counts. An item is in cell i with probability
+ * p=2/(i+2), so with g more items on one side than on the other a count has mean g*p, and variance about
+ * D*p*(1-p). Each cell gives one estimate of D, and their mean is off by about sqrt(2/cells). Hostile
+ * counts aim it anywhere, and so it only sizes what is sent. 0 with too few cells to say. */
+std::uint64_t difference_by_counts(std::span<const IndexedCell> residual) noexcept {
+    constexpr std::size_t FEWEST = 64;
+    if (residual.size() < FEWEST || residual.front().index != 0) return 0;
+    const double gap = residual.front().cell.count;
+    double sum{};
+    for (const auto &[index, cell] : residual.subspan(1)) {
+        const double p = 2.0 / (static_cast<double>(index) + 2.0);
+        const double off = static_cast<double>(cell.count) - gap * p;
+        sum += off * off / (p * (1 - p));
     }
-    case ExclusionEncoding::rank: {
-        auto cursor = basis.begin();
-        std::size_t previous{};
-        bool first = true;
-        for (const auto id : exclusions) {
-            cursor = std::lower_bound(cursor, basis.end(), id);
-            const auto rank = static_cast<std::size_t>(cursor - basis.begin());
-            put_compact(out, first ? rank : rank - previous - 1);
-            previous = rank;
-            first = false;
-        }
-        break;
-    }
-    }
-    return out;
+    const double mean = sum / static_cast<double>(residual.size() - 1);
+    return mean < static_cast<double>(snowstorm::detail::MAX_OCCUPANCY_DIFFERENCE) ? static_cast<std::uint64_t>(mean) : snowstorm::detail::MAX_OCCUPANCY_DIFFERENCE;
 }
 } // namespace
 
+std::uint64_t detail::RangeCells::move_to(std::span<const ShortId> ids, std::uint64_t version) {
+    if (version != 0 && version == version_) return 0;
+    version_ = version;
+    if (std::equal(ids.begin(), ids.end(), ids_.begin(), ids_.end())) return 0;
+    std::uint64_t moved{};
+    if (!kept_.empty()) {
+        std::vector<ShortId> added, removed;
+        std::set_difference(ids.begin(), ids.end(), ids_.begin(), ids_.end(), std::back_inserter(added));
+        std::set_difference(ids_.begin(), ids_.end(), ids.begin(), ids.end(), std::back_inserter(removed));
+        for (auto at = kept_.begin(); at != kept_.end();) {
+            const IdRange range{at->first.first, at->first.second};
+            const auto in = ids_in(added, range), out = ids_in(removed, range);
+            // Encoding what is left from nothing is less work, once it is asked for.
+            if (in.size() + out.size() > ids_in(ids, range).size()) { at = kept_.erase(at); continue; }
+            encode_onto(in, Sign::positive, at->second.cells);
+            encode_onto(out, Sign::negative, at->second.cells);
+            moved += in.size() + out.size();
+            ++at;
+        }
+    }
+    ids_.assign(ids.begin(), ids.end());
+    return moved;
+}
+void detail::RangeCells::apply(ShortId id, Sign sign) noexcept {
+    for (std::uint8_t split = 0; split < 64 && !kept_.empty(); ++split) {
+        const auto range = id_range(split, split == 0 ? 0 : id >> (64 - split));
+        if (const auto found = kept_.find({range.first, range.last}); found != kept_.end()) encode_onto(std::span(&id, 1), sign, found->second.cells);
+    }
+}
+std::span<const Cell> detail::RangeCells::cells(std::span<const ShortId> ids, const IdRange &range, std::size_t length, std::size_t most, std::uint64_t &work) {
+    if (ids.size() < KEEP_FROM && kept_.count({range.first, range.last}) == 0) {
+        small_.assign(length, Cell{});
+        encode_onto(ids, Sign::positive, small_);
+        work += ids.size();
+        return small_;
+    }
+    auto &kept = kept_[{range.first, range.last}];
+    kept.read = true;
+    if (length > kept.cells.size()) {
+        const auto grown = std::max(length, std::min(most, 2 * kept.cells.size()));
+        kept.cells.assign(grown, Cell{});
+        encode_onto(ids, Sign::positive, kept.cells);
+        work += ids.size();
+    }
+    return std::span<const Cell>(kept.cells).first(length);
+}
+void detail::RangeCells::expire() {
+    std::erase_if(kept_, [](auto &entry) { return !std::exchange(entry.second.read, false); });
+    if (!kept_.empty()) return;
+    std::vector<ShortId>{}.swap(ids_);
+    version_ = 0;
+}
+std::uint64_t detail::RangeCells::bytes() const noexcept {
+    std::uint64_t total = ids_.capacity() * sizeof(ShortId) + small_.capacity() * sizeof(Cell);
+    for (const auto &[range, kept] : kept_) total += sizeof(range) + sizeof(kept) + 4 * sizeof(void *) + kept.cells.capacity() * sizeof(Cell);
+    return total;
+}
 void SnowstormNode::Impl::send_message(PeerId peer, const Message &message) {
     std::size_t size{};
     if (!serialized_size(message, size)) return;
@@ -223,18 +266,210 @@ bool SnowstormNode::Impl::encode_own_prefix(std::uint64_t cells, std::vector<Cel
 void SnowstormNode::Impl::encode_ids(std::span<const ShortId> ids, std::span<const SymbolIndex> indices, std::span<Cell> out) noexcept {
     if (indices.empty()) return;
     const bool dense = indices.back() + 1 == indices.size();
-    for (const auto id : ids) {
-        const auto powers = item_powers(id);
-        ScheduleIterator iterator(id, indices.back());
-        while (const auto index = iterator.next()) {
-            if (dense) {
-                (void)cell_add(out[static_cast<std::size_t>(*index)], powers, Sign::positive);
-            } else {
-                const auto pos = std::lower_bound(indices.begin(), indices.end(), *index);
-                if (pos != indices.end() && *pos == *index) (void)cell_add(out[static_cast<std::size_t>(pos - indices.begin())], powers, Sign::positive);
-            }
+    snowstorm::detail::walk_schedules(ids, indices.back(), [&](const ItemPowers &powers, SymbolIndex index) {
+        if (dense) {
+            (void)snowstorm::detail::add_to_cell(out[static_cast<std::size_t>(index)], powers, Sign::positive);
+            return;
         }
+        const auto pos = std::lower_bound(indices.begin(), indices.end(), index);
+        if (pos != indices.end() && *pos == index) (void)cell_add(out[static_cast<std::size_t>(pos - indices.begin())], powers, Sign::positive);
+    });
+}
+/** §12 [v5.46]: the first `length` cells of the candidates `ids` in `range`, from what is kept. `work` takes
+ * the cost of what was encoded. */
+std::span<const Cell> SnowstormNode::Impl::candidate_cells(std::span<const ShortId> ids, const IdRange &range, std::size_t length, std::uint64_t *work, std::uint64_t version) {
+    auto encoded = candidate_ranges_.move_to(ids, version);
+    const auto cells = candidate_ranges_.cells(ids_in(ids, range), range, length, static_cast<std::size_t>(limits_.max_cells), encoded);
+    if (work != nullptr) *work = fresh_encoding_cost(encoded, length, length);
+    return cells;
+}
+/** §6.8 [v5.47]: the cells expected to decode the whole difference, whatever a message holds. From 64
+ * cells of a poll on, their counts tell the difference also when none of them is empty, which is where
+ * the policy's estimate ends. The caller never sends more than its own set takes to list. */
+std::uint64_t SnowstormNode::Impl::cells_wanted(const SizingPolicy &policy, const FallbackInput &input, std::span<const IndexedCell> residual) const {
+    const auto most = sizing_model_->required_symbols(snowstorm::detail::MAX_OCCUPANCY_DIFFERENCE);
+    const auto by_policy = std::min(most, policy.fallback_cells(input, most));
+    const auto by_counts = std::min(most, sizing_model_->required_symbols(difference_by_counts(residual)));
+    return std::max({config_.sizing.fallback_floor_cells, by_policy, by_counts});
+}
+/** §6.4 step 6 [v5.46]: the candidates of a version 4 reply, against those the poll encoded. */
+detail::SectionPlan SnowstormNode::Impl::candidate_plan(const Poll &poll, detail::PeerState &state, std::span<const ShortId> candidates) {
+    detail::SectionPlan plan;
+    plan.ids = candidates;
+    plan.cells = std::max<std::uint64_t>(config_.sizing.fallback_floor_cells, sizing_model_->required_symbols(candidates.size() + std::min(poll.candidate_count, MAX_SET_SIZE)));
+    // A list no longer than a floor of cells isn't worth a peel.
+    if (candidates.size() * sizeof(ShortId) <= config_.sizing.fallback_floor_cells * CELL_BYTES) return plan;
+    // Without cells of its own the poller's candidate set is the set its cells encode, from index 0 when
+    // they are a prefix.
+    const bool own = !poll.candidate_cells.empty();
+    const auto &theirs = own ? poll.candidate_cells : poll.cells;
+    if (!own && poll.mode != PollMode::prefix) return plan;
+    std::uint64_t work{};
+    const auto mine = candidate_cells(candidates, {}, theirs.size(), &work);
+    charge(state, work);
+    std::vector<IndexedCell> residual(theirs.size());
+    std::vector<ResidualCell> empties(residual.size());
+    std::vector<ResidualTerm> terms(residual.size());
+    FallbackInput input;
+    input.poll_cells = input.poll_n = residual.size();
+    input.local_set_size = candidates.size();
+    input.remote_set_size = poll.candidate_count;
+    input.residual_cells = empties;
+    input.workspace = terms;
+    for (std::size_t i = 0; i < residual.size(); ++i) {
+        residual[i] = {i, theirs[i]};
+        if (cell_subtract(residual[i].cell, mine[i]) != Error::ok) return plan;
+        empties[i] = {i, cell_is_zero(residual[i].cell)};
+        if (i != 0) ++(empties[i].empty ? input.zero_residuals : input.nonzero_residuals);
     }
+    const auto peeled = run_peeler(candidates, residual, limits_.max_inbound_claims);
+    input.decoded_before_stall = peeled.item_count;
+    if (peeled.error == Error::ok && peeled.done) {
+        plan.known = true;
+        for (std::size_t i = 0; i < peeled.item_count; ++i) (peel_items_[i].sign == Sign::positive ? plan.removed : plan.added).push_back(peel_items_[i].item);
+        std::sort(plan.added.begin(), plan.added.end());
+        std::sort(plan.removed.begin(), plan.removed.end());
+        return plan;
+    }
+    plan.cells = cells_wanted(*candidate_policy_, input, residual);
+    return plan;
+}
+/** §6.4 step 6 [v5.47]. Each set is given in its shortest form: the difference when the poll's cells gave
+ * it, a sketch, or a list. When both don't fit one message, the reply comes in several, each about its
+ * own range of IDs. A range too large is halved until it fits, and nothing is cut short. All the
+ * messages together take no more than listing both sets, so nothing a poll says makes a reply larger
+ * than that, and there is no other limit on how many there are.
+ *
+ * What the peer's budget can't pay for isn't sent. The first range follows from the poll's nonce, so
+ * that messages lost to a budget here or at the poller are of other ranges next time. False means that
+ * not even one could be paid for. */
+bool SnowstormNode::Impl::answer_differences(PeerId peer, const detail::PollAnswer &answer, std::span<const IndexedCell> residual, const detail::SectionPlan &candidates) {
+    constexpr std::uint64_t ROOM = MAX_MESSAGE_BYTES - SET_REPLY_HEADER_MAX;
+    const auto &poll = answer.poll;
+    detail::SectionPlan set;
+    set.ids = answer.raw;
+    set.known = answer.complete;
+    if (answer.complete) {
+        for (const auto &item : answer.decoded) (item.sign == Sign::positive ? set.removed : set.added).push_back(item.item);
+        std::sort(set.added.begin(), set.added.end());
+        std::sort(set.removed.begin(), set.removed.end());
+    } else {
+        set.cells = cells_wanted(*sizing_policy_, answer.fallback, residual);
+    }
+    struct Chosen {
+        SectionForm form{};
+        std::uint64_t cells{}, bytes{};
+    };
+    const auto choose = [&](const detail::SectionPlan &plan, std::uint8_t split, const IdRange &range) {
+        const auto held = ids_in(plan.ids, range).size();
+        Chosen list{SectionForm::list, 0, held * sizeof(ShortId)}, other;
+        if (plan.known) {
+            other = {SectionForm::difference, 0, (ids_in(plan.added, range).size() + ids_in(plan.removed, range).size()) * sizeof(ShortId)};
+        } else {
+            // A range's share of the difference isn't known. It takes its share of the IDs, or of the
+            // list when that is more, and a margin for the spread.
+            auto cells = plan.cells;
+            if (split != 0) {
+                const auto of_list = plan.ids.empty() ? 0 : static_cast<std::uint64_t>(static_cast<unsigned __int128>(plan.cells) * held / plan.ids.size());
+                cells = std::max(plan.cells >> split, of_list);
+                cells += cells / 16 + 8;
+            }
+            other = {SectionForm::sketch, cells, cells * CELL_BYTES};
+        }
+        return other.bytes <= list.bytes ? other : list;
+    };
+    struct Part {
+        std::uint8_t split{};
+        std::uint64_t part{};
+        Chosen set, candidates;
+    };
+    std::vector<Part> parts, halves{{}};
+    while (!halves.empty()) {
+        auto next = halves.back();
+        halves.pop_back();
+        const auto range = id_range(next.split, next.part);
+        next.set = choose(set, next.split, range);
+        const auto held = ids_in(set.ids, range).size();
+        next.candidates = ids_in(candidates.ids, range).size() == held ? Chosen{SectionForm::same, 0, 0} : choose(candidates, next.split, range);
+        const bool fits = next.set.bytes + next.candidates.bytes <= ROOM && std::max(next.set.cells, next.candidates.cells) <= limits_.max_cells;
+        if (fits || next.split == 63) { parts.push_back(next); continue; }
+        const auto split = static_cast<std::uint8_t>(next.split + 1);
+        halves.push_back({split, 2 * next.part + 1, {}, {}});
+        halves.push_back({split, 2 * next.part, {}, {}});
+    }
+    std::rotate(parts.begin(), parts.begin() + static_cast<std::ptrdiff_t>(snowstorm::detail::read_le<std::uint64_t>(ByteSpan(poll.nonce)) % parts.size()), parts.end());
+
+    // §5.6: a historical set is encoded in workspace of its own, for this call only.
+    detail::RangeCells historical;
+    auto &advertised = answer.history != nullptr ? historical : advertised_ranges_;
+    auto &voted = answer.history != nullptr ? historical : candidate_ranges_;
+    const auto encode = [&](detail::RangeCells &kept, const detail::SectionPlan &plan, const IdRange &range, std::uint64_t cells, std::vector<Cell> &out) {
+        auto encoded = kept.move_to(plan.ids);
+        const auto found = kept.cells(ids_in(plan.ids, range), range, static_cast<std::size_t>(cells), static_cast<std::size_t>(limits_.max_cells), encoded);
+        out.assign(found.begin(), found.end());
+        charge(answer.state, fresh_encoding_cost(encoded, cells, cells));
+    };
+    const auto fill = [&](SetSection &section, const Chosen &chosen, const detail::SectionPlan &plan, const IdRange &range) {
+        const auto ids = ids_in(plan.ids, range);
+        const auto copy = [](std::span<const ShortId> from, std::vector<ShortId> &to) { to.assign(from.begin(), from.end()); };
+        section.size = ids.size();
+        section.form = chosen.form;
+        if (chosen.form == SectionForm::list) copy(ids, section.added);
+        if (chosen.form != SectionForm::difference) return;
+        section.check = basis_check(poll.nonce, ids);
+        copy(ids_in(plan.added, range), section.added);
+        copy(ids_in(plan.removed, range), section.removed);
+    };
+    // A cell and a listed ID each cost a unit. The room for one message's cells is paid for already.
+    const auto units = [](const Chosen &chosen) { return chosen.form == SectionForm::list ? chosen.bytes / sizeof(ShortId) : chosen.cells; };
+    // All are paid for before any is encoded: new encodings are charged too, whatever is left.
+    auto paid = answer.room;
+    std::size_t payable{}, sent{};
+    for (; payable < parts.size(); ++payable) {
+        const auto cost = units(parts[payable].set) + units(parts[payable].candidates);
+        if (cost > paid) {
+            if (!can_pay(answer.state, cost - paid)) break;
+            charge(answer.state, cost - paid);
+            paid = cost;
+        }
+        paid -= cost;
+    }
+    for (const auto &part : std::span(parts).first(payable)) {
+        const auto range = id_range(part.split, part.part);
+        SetReply reply;
+        reply.header = poll.header;
+        reply.root_vote = answer.root;
+        reply.split = part.split;
+        reply.part = part.part;
+        fill(reply.set, part.set, set, range);
+        fill(reply.candidates, part.candidates, candidates, range);
+        if (part.set.form == SectionForm::sketch) {
+            // The whole active set has a cache of its own (§12).
+            if (part.split != 0) encode(advertised, set, range, part.set.cells, reply.set.cells);
+            else if (!encode_raw(answer, part.set.cells, reply.set.cells)) break;
+        }
+        if (part.candidates.form == SectionForm::sketch) encode(voted, candidates, range, part.candidates.cells, reply.candidates.cells);
+        send_message(peer, reply);
+        ++sent;
+    }
+    if (sent == 0) return false;
+    if (sent != parts.size()) ++counters_.replies_cut_by_budget;
+    refund(answer.state, paid);
+    return true;
+}
+/** §6.8: min(room, max(floor, policy)). The policy gets only facts from this call. */
+std::uint64_t SnowstormNode::Impl::fallback_length(const detail::PollAnswer &answer) const {
+    const auto wanted = std::max(config_.sizing.fallback_floor_cells, sizing_policy_->fallback_cells(answer.fallback, answer.room));
+    return std::clamp<std::uint64_t>(wanted, 1, answer.room);
+}
+/** The first `length` cells of the selected raw set. False means the budget can't pay for them. */
+bool SnowstormNode::Impl::encode_raw(const detail::PollAnswer &answer, std::uint64_t length, std::vector<Cell> &out) {
+    out.assign(static_cast<std::size_t>(length), Cell{});
+    if (answer.history == nullptr) return prepare_prefix(answer.state, length) && sketch_.encode(Range{0, length}, out) == Error::ok;
+    std::vector<SymbolIndex> prefix(static_cast<std::size_t>(length));
+    for (std::size_t i = 0; i < prefix.size(); ++i) prefix[i] = i;
+    encode_ids(answer.raw, prefix, out);
+    return true;
 }
 /** §6.4 step 3 [D15], the one place that decides which state a prefix root names. False means no
  * state: the caller abstains and no peel or fetch follows. The epoch is only a hint and never
@@ -280,7 +515,8 @@ void SnowstormNode::Impl::handle_poll(PeerId peer, detail::PeerState &state, Byt
     std::vector<SymbolIndex> indices;
     // No peer's set exceeds the largest configurable M. A smaller set above this node's M still gets
     // a useful fallback, within the limits on cells and claims (CONTRACT-QUESTIONS Q9).
-    bool over_limit = poll.set_size > MAX_SET_SIZE || cells_in > limits_.max_cells || poll.n > limits_.max_cells;
+    bool over_limit = poll.set_size > MAX_SET_SIZE || cells_in > limits_.max_cells || poll.n > limits_.max_cells ||
+        poll.candidate_cells.size() > limits_.max_cells;
     if (!over_limit) {
         if (poll.mode == PollMode::probe) {
             // §12 reaches probe indices up to w=min(M,262112), whatever set_size the poller states.
@@ -296,14 +532,15 @@ void SnowstormNode::Impl::handle_poll(PeerId peer, detail::PeerState &state, Byt
     }
     const std::uint64_t raw_count = history != nullptr ? history->ids.size() : sketch_.size();
     const std::uint64_t excluded = history != nullptr ? 0 : raw_count - candidate_ids_;
-    const auto room = reply_cell_room(limits_, excluded);
+    const bool differences = header.version == WIRE_VERSION_DIFFERENCES;
+    const auto room = reply_cell_room(limits_, differences ? 0 : excluded);
     if (room == 0) {
-        // §§6.1, 12: a REPLY lists its exclusions as raw IDs, and a REPLY_DIFF may name no more of them. More
-        // than a message holds can't be sent at all, so this node has no answer until its votes change.
+        // §§6.1, 12: version 3 lists the exclusions. More than a message holds can't be sent at all, so
+        // this node has no answer for a version 3 poll until its votes change.
         send_abstain(peer, header, AbstainReason::resource_limited);
         return;
     }
-    const auto cost = poll_base_ + raw_count + cells_in + room;
+    const auto cost = poll_base_ + raw_count + cells_in + poll.candidate_cells.size() + room;
     refill(state);
     const auto units = static_cast<unsigned __int128>(cost) * MICRO;
     if (state.budget.micro < units || node_budget_.micro < units) {
@@ -347,6 +584,13 @@ void SnowstormNode::Impl::handle_poll(PeerId peer, detail::PeerState &state, Byt
     } else if (!encode_probe(state, indices, mine)) {
         limited();
         return;
+    }
+    // Before the set's own peel, whose results the reply and the effects read.
+    detail::SectionPlan candidate_part;
+    if (differences) {
+        if (history == nullptr && !exclusions.empty()) collect_candidates(candidates);
+        candidate_part.ids = raw;
+        if (!exclusions.empty()) candidate_part = candidate_plan(poll, state, candidates);
     }
     std::vector<IndexedCell> residual(indices.size());
     bool contradiction = false;
@@ -395,59 +639,25 @@ void SnowstormNode::Impl::handle_poll(PeerId peer, detail::PeerState &state, Byt
     }
     if (contradiction) ++counters_.peel_contradictions;
     const auto decoded = contradiction ? std::span<const SignedItem>{} : std::span<const SignedItem>(peel_items_.data(), peeled.item_count);
-    bool replied = false;
-    if (!contradiction && peeled.done) {
-        ReplyDiff diff;
-        diff.header = header;
-        diff.root_vote = selected_root;
-        diff.set_size = raw.size();
-        diff.basis_check = basis_check(poll.nonce, raw);
-        for (const auto &item : decoded) (item.sign == Sign::positive ? diff.wanted : diff.missing).push_back(item.item);
-        std::sort(diff.missing.begin(), diff.missing.end());
-        std::sort(diff.wanted.begin(), diff.wanted.end());
-        diff.encoding = choose_encoding(raw, exclusions);
-        diff.exclusion_count = exclusions.size();
-        diff.exclusion_payload = exclusion_payload(diff.encoding, raw, exclusions);
-        std::size_t size{};
-        if (serialized_size(diff, size) && size <= MAX_MESSAGE_BYTES) {
-            send_message(peer, diff);
-            refund(state, room);
-            replied = true;
-        }
-    }
-    if (!replied) {
-        // §6.8: min(room, max(floor, policy)). The policy gets only facts from this call.
-        const auto remote = poll.set_size;
-        FallbackInput input;
-        input.mode = poll.mode;
-        input.poll_cells = cells_in;
-        input.poll_n = poll.n;
-        input.local_set_size = raw.size();
-        input.remote_set_size = remote;
-        input.decoded_before_stall = decoded.size();
-        input.zero_residuals = zero_residuals;
-        input.nonzero_residuals = nonzero_residuals;
-        input.probe_bracket = bracket;
-        input.residual_cells = sizing_cells_;
-        input.workspace = sizing_terms_;
-        const auto wanted = std::max(config_.sizing.fallback_floor_cells, sizing_policy_->fallback_cells(input, room));
-        const auto length = std::clamp<std::uint64_t>(wanted, 1, room);
-        Reply reply;
-        reply.header = header;
-        reply.root_vote = selected_root;
-        reply.set_size = raw.size();
-        reply.exclusions = exclusions;
-        reply.cells.assign(static_cast<std::size_t>(length), Cell{});
-        if (history != nullptr) {
-            std::vector<SymbolIndex> prefix(static_cast<std::size_t>(length));
-            for (std::size_t i = 0; i < prefix.size(); ++i) prefix[i] = i;
-            encode_ids(raw, prefix, reply.cells);
-        } else if (!prepare_prefix(state, length) || sketch_.encode(Range{0, length}, reply.cells) != Error::ok) {
-            limited();
-            return;
-        }
-        send_message(peer, reply);
-        refund(state, room - length);
+    const detail::PollAnswer answer{
+        poll, state, history, selected_root, raw, exclusions, decoded, !contradiction && peeled.done,
+        FallbackInput{
+            .mode = poll.mode,
+            .poll_cells = cells_in,
+            .poll_n = poll.n,
+            .local_set_size = raw.size(),
+            .remote_set_size = poll.set_size,
+            .decoded_before_stall = decoded.size(),
+            .zero_residuals = zero_residuals,
+            .nonzero_residuals = nonzero_residuals,
+            .probe_bracket = bracket,
+            .residual_cells = sizing_cells_,
+            .workspace = sizing_terms_,
+        },
+        room};
+    if (!(differences ? answer_differences(peer, answer, residual, candidate_part) : answer_v3(peer, answer))) {
+        limited();
+        return;
     }
     // Step 7: effects, for the active state only. A historical responder never fetches.
     if (!contradiction && history == nullptr) {

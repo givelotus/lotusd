@@ -251,9 +251,10 @@ public:
      * has a measured round trip.
      * Only an outbound one may be sampled: who connects inbound is the
      * connecting side's choice, so an attacker could fill a sample that way.
+     * `differences`: it also speaks wire version 4, which the two then use.
      */
     virtual void OnPeerReady(NodeId peer, std::chrono::microseconds rtt,
-                             bool outbound) = 0;
+                             bool outbound, bool differences) = 0;
     //! The connection is gone. Everything it sent earlier is delivered first.
     virtual void OnPeerGone(NodeId peer) = 0;
     /**

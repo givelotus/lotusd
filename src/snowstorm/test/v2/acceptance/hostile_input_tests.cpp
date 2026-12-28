@@ -902,7 +902,44 @@ BOOST_AUTO_TEST_CASE(T23_production_parse_agrees_with_the_independent_parser) {
     oracle_wire::RepairReply repair_reply;
     repair_reply.ranges.push_back({2, {}, {}});
     repair_reply.ranges.push_back({1, {}, {snowstorm_v2_oracle::Hash32{}}});
-    const std::array<Bytes, 11> frames{
+    // Version 4 [v5.46]: a poll with candidates of its own, and a reply in each form of each section.
+    const auto cell = [](std::int32_t count) { oracle_wire::Cell c; c.count = count; c.s1 = 1; c.s3 = 2; c.s5 = 3; return c; };
+    oracle_wire::Poll second_poll;
+    second_poll.header.version = 4;
+    second_poll.set_size = 3;
+    second_poll.cells = {cell(3)};
+    second_poll.candidate_count = 2;
+    second_poll.candidate_cells = {cell(2), cell(1)};
+    oracle_wire::SetReply differences;
+    differences.header.version = 4;
+    differences.set.size = 3;
+    differences.set.added = {7};
+    differences.set.removed = {9};
+    differences.candidates.size = 2;
+    differences.candidates.added = {7, 8};
+    auto sketches = differences;
+    sketches.set = {3, oracle_wire::SKETCH, 0, {}, {}, {cell(3)}};
+    sketches.candidates = {2, oracle_wire::LIST, 0, {5, 6}, {}, {}};
+    auto whole = differences;
+    whole.candidates = {3, oracle_wire::SAME, 0, {}, {}, {}};
+    auto both = sketches;
+    both.candidates = {2, oracle_wire::SKETCH, 0, {}, {}, {cell(2)}};
+    auto one_part = differences;
+    one_part.split = 62;
+    one_part.part = 1;
+    one_part.set.added = {5, 6};
+    one_part.set.removed = {7};
+    one_part.candidates = {2, oracle_wire::LIST, 0, {4, 6}, {}, {}};
+    auto listed = whole;
+    listed.set = {3, oracle_wire::LIST, 0, {1, 2, 3}, {}, {}};
+    const std::array<Bytes, 18> frames{
+        oracle_wire::encode(oracle_wire::Message{one_part}),
+        oracle_wire::encode(oracle_wire::Message{listed}),
+        oracle_wire::encode(oracle_wire::Message{second_poll}),
+        oracle_wire::encode(oracle_wire::Message{differences}),
+        oracle_wire::encode(oracle_wire::Message{sketches}),
+        oracle_wire::encode(oracle_wire::Message{whole}),
+        oracle_wire::encode(oracle_wire::Message{both}),
         oracle_wire::encode(oracle_wire::Message{repair_request}),
         oracle_wire::encode(oracle_wire::Message{repair_reply}),
         poll_frame(),

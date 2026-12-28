@@ -23,6 +23,7 @@ add_library(snowstorm STATIC
     src/wave.cpp
     src/occupancy_estimate.cpp
     src/v2/wire.cpp
+    src/v2/wire_v3.cpp
     src/v2/limits.cpp
     src/v2/evidence.cpp
     src/v2/run_table.cpp
@@ -35,8 +36,10 @@ add_library(snowstorm STATIC
     src/v2/node_recovery.cpp
     src/v2/node_responder.cpp
     src/v2/node_poller.cpp
+    src/v2/node_v3.cpp
     src/v2/node_round.cpp
     src/v2/node_journal.cpp
+    src/v2/reply_order.cpp
     src/v2/testing.cpp
 )
 target_compile_features(snowstorm PUBLIC cxx_std_20)
@@ -91,6 +94,7 @@ add_executable(snowstorm-impl-tests
     test/v2_impl_wire_tests.cpp
     test/v2_impl_node_tests.cpp
     test/v2_impl_sizing_tests.cpp
+    test/v2_impl_reply_order_tests.cpp
 )
 target_compile_features(snowstorm-impl-tests PRIVATE cxx_std_20)
 target_link_libraries(snowstorm-impl-tests PRIVATE snowstorm Boost::boost)

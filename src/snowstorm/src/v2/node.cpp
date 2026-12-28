@@ -84,6 +84,7 @@ SnowstormNode::Impl::Impl(Config config)
       commitment_(config_.commitment),
       sizing_model_(config_.sizing_model),
       sizing_policy_(config_.sizing_policy),
+      candidate_policy_(detail::make_builtin_sizing_policy(config_.sizing_model, config_.sizing)),
       rng_state_(config_.rng_seed),
       bodies_(detail::BodyLess{}, detail::TrackedAlloc<detail::BodyRec>(resources_[detail::R_BODIES])),
       by_id_(detail::TrackedAlloc<std::pair<const ShortId, BodyPtr>>(resources_[detail::R_BY_ID])),
@@ -152,7 +153,7 @@ Actions SnowstormNode::Impl::apply(const Event &event, Time now) {
 }
 std::uint32_t SnowstormNode::Impl::pollable_peers() const noexcept {
     std::uint32_t count{};
-    for (const auto &[peer, state] : peers_) count += state.compatible && state.pollable;
+    for (const auto &[peer, state] : peers_) count += state.version != 0 && state.pollable;
     return count;
 }
 std::uint32_t SnowstormNode::Impl::polled() const noexcept {
@@ -219,7 +220,7 @@ void SnowstormNode::Impl::handle(const PeerConnected &event) {
     if (peers_.size() >= limits_.max_peers) { error_ = ApiError::capacity; return; }
     peer_timing_[event.peer];
     auto &state = peers_[event.peer];
-    state.compatible = event.caps.protocol_version == WIRE_VERSION;
+    state.version = speaks(event.caps.protocol_version) ? event.caps.protocol_version : 0;
     state.pollable = event.caps.pollable;
     state.rtt = event.caps.rtt;
     state.budget.micro = static_cast<unsigned __int128>(peer_start_) * MICRO;
@@ -233,6 +234,7 @@ void SnowstormNode::Impl::handle(const PeerDisconnected &event) {
         if (slot.peer != event.peer) continue;
         if (round_.open && slot.state == SlotState::unanswered) resolve_terminal(slot, TerminalCause::disconnected);
         drop_retained(i);
+        std::erase_if(round_.progress, [&](const auto &reply) { return reply.slot == i; });
     }
     forget_donor(event.peer);
     forget_repair_peer(event.peer);
@@ -247,13 +249,14 @@ void SnowstormNode::Impl::handle(const WireMessage &event) {
         error_ = ApiError::unknown_peer;
         return;
     }
-    if (!found->second.compatible) {
+    if (found->second.version == 0) {
         ++counters_.unknown_peer_messages;
         return;
     }
     const auto bytes = event.bytes;
     if (bytes.empty()) { misbehaved(event.peer, Misbehavior::malformed_message); return; }
-    if (bytes[0] != WIRE_VERSION) return;
+    // §6.1: a peer polls in the highest version both speak, and is answered in the poll's.
+    if (!speaks(bytes[0]) || bytes[0] > found->second.version) return;
     if (bytes.size() < COMMON_HEADER_BYTES) { misbehaved(event.peer, Misbehavior::malformed_message); return; }
     if (bytes[1] == static_cast<Byte>(Kind::poll)) {
         handle_poll(event.peer, found->second, bytes);
@@ -371,7 +374,7 @@ Stats SnowstormNode::Impl::stats() const {
     for (const auto &[peer, state] : peers_) {
         PeerObservation o;
         o.peer = peer;
-        o.compatible = state.compatible;
+        o.compatible = state.version != 0;
         o.pollable = state.pollable;
         o.reply_estimate = state.estimate.value_or(state.rtt);
         o.responder_budget = static_cast<std::uint64_t>(std::min<unsigned __int128>(topped_up(state.budget, peer_rate_, peer_burst_) / MICRO, UINT64_MAX));
@@ -434,7 +437,14 @@ Stats SnowstormNode::Impl::stats() const {
     variable("sketch_rows", sketch.schedule_row_bytes);
     bounded_vector("sketch_symbols", cached_cells_ + (sparse_probe_cached_ ? 1 : 0), sketch.symbol_capacity, sizeof(SymbolIndex) + sizeof(std::int32_t) + 3 * sizeof(std::uint64_t), l.max_cached_cells);
     variable("peeler", peeler_.allocated_bytes());
-    variable("reference_cache", vector_bytes(reference_ids_) + vector_bytes(reference_cells_));
+    variable("reference_cache", vector_bytes(reference_ids_) + vector_bytes(reference_cells_) + vector_bytes(reference_part_) + candidate_ranges_.bytes() + advertised_ranges_.bytes() + reference_ranges_.bytes());
+    {
+        std::uint64_t progress_bytes = vector_bytes(round_.progress);
+        for (const auto &reply : round_.progress) {
+            progress_bytes += vector_bytes(reply.absent) + vector_bytes(reply.extra) + reply.ranges.size() * (sizeof(std::pair<ShortId, ShortId>) + 4 * sizeof(void *));
+        }
+        variable("reply_progress", progress_bytes);
+    }
     bounded_vector("peel_output", peeler_.storage().max_claims, peel_items_.capacity(), sizeof(SignedItem), l.max_outbound_claims);
     bounded_vector("peel_audit", peeler_.storage().max_claims, peel_audits_.capacity(), sizeof(DecodeAudit), l.max_outbound_claims);
     bounded_vector("sizing_workspace", sizing_cells_.size(), sizing_cells_.capacity(), sizeof(ResidualCell) + sizeof(ResidualTerm), l.max_cells);

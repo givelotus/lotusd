@@ -1097,3 +1097,118 @@ The core lane found that a refused ID is held as its key, sits in `W` and in `Fr
 - **A limit on the transactions in flight was built first and dropped.** It counted only bodies not yet agreed, so each freeze made room for more. Nodes whose rooms filled with different transactions never agreed on any: 100 transactions, a room of 16 and nine nodes that took them in different orders froze nothing in two minutes. No count may refuse a body.
 - **Older nodes.** One that runs 20.0.2 or earlier refuses the 65,537th body, tracks nothing after its next tip or resync above that, and abstains on a poll of a set above 262,112. The wire format is the same, so up to 65,536 nothing differs.
 - **Templates.** With no limit on the set, more can be frozen than a block holds, by its size or by its fee floor, which rises with the size. The miner then takes the newest overlay that fits. It gave up after eight before, and its template held no overlay.
+
+## 2026-12-27: wire version 4, replies that carry differences only (§§6.1, 6.2, 6.4, 6.6, 6.8, 11.6, 12)
+
+- **The owner's decision.** Exchange only the differences, and roll it out compatibly: a node speaks both versions, and a later release drops version 3.
+- **Why.** A version 3 reply lists every ID its sender votes against, and a message holds about 262,000. Those are not only double spends: a transaction starts at one node, whose peers vote NO until they have it. A node past that number had no answer at all.
+- **What version 4 changes.** A POLL also encodes the poller's candidate set, as its size and a prefix of cells, unless that is the whole advertised set. One reply, kind 2, replaces REPLY and REPLY_DIFF. It gives two sets, the advertised IDs and the candidates, each as a difference against what the poll encoded or as a sketch. The candidates can also be a list, when that is the shortest, or one byte that says they are the whole set. The other kinds differ in the version byte alone.
+- **Why the candidates are encoded, and not the exclusions.** The exclusions were built first, since they are usually none. A vote then took both sets: YES needs an ID in the one and outside the other. In a run of eight nodes given 300,000 transactions at once, one node's set differed from the others' by 41,000 and its exclusions by 60,000. No message held cells for both, so neither decoded, its votes never moved, and the tip agreed on 227. The candidates settle every vote alone. They differed by 18,000 there, and the advertised set matters only for finding transactions.
+- **What a vote means is unchanged**, and so are the thresholds. An item gets YES when it is in the sender's candidate set and NO when it isn't, as in version 3. `both_versions_cast_the_same_votes` gives two nodes the same sets for 150 rounds, one in each version, and they stand alike after each. One case is better: when the advertised set doesn't decode, a version 3 reply settles few votes or none, and a version 4 reply still settles all that the candidates do. Items the candidates leave in doubt abstain, unless they are known to be missing from the sender's set, which is NO.
+- **There is always an answer.** No size of either set draws an abstention. What doesn't fit in one message goes in several: see the next entry.
+- **Which version a link uses.** The highest both ends speak. A node says that it speaks version 4 with a bit in `sendinvshort`, bit 17, beside Snowstorm's own bit 16. A node keeps only the bits it offers itself, so an older one drops it, and the two use version 3. The bit comes in the message that announces Snowstorm, so the version is known before a peer can be polled. One round polls each peer in its own version, with the same set.
+- **A network of both versions.** On a version 3 link a node still abstains past about 262,000 exclusions. Between new nodes the replies go on. Of 37 polled, a batch freezes in 3 rounds with none silent, 5 rounds with 6 silent, 36 with 10, about 260 with 13, and never with 14. Nodes that run 20.0.2 or earlier refuse the 65,537th transaction, so they stop taking part long before the format does, and what they lack draws NO and not silence.
+- **What stays after version 3 goes.** Its replies are in `wire_v3.cpp`, `wire_v3.h` and `node_v3.cpp`. Removing it is deleting those, the two message structs, the calls to them, and the version 3 frame in `open_round`.
+- **Work.** The encoding of the candidate set is kept between calls and moved by what changed. A peer can make a node encode it from nothing only by asking for a longer prefix than any before, and the length then doubles. It is charged to the peer.
+
+## 2026-12-27: a version 4 reply may take several messages (§§6.1, 6.4, 6.6, 6.7, 6.8, 6.9, 12)
+
+- **The owner's decision.** A reply may be split over several messages. One message decodes about 90,000 differences, which is one second of traffic at 100,000 transactions per second.
+- **A message covers a range of IDs.** `split` and `part` name it: the IDs whose top `split` bits are `part`. Within its range a message is a whole reply, with its own sizes, checks and forms. The receiver decodes it and counts its votes when it comes. Nothing is put together, so the order doesn't matter, and a lost message costs the votes of its own range only.
+- **Why not one long sketch cut into pieces.** That was the other way. Losing a third of it leaves the rest undecodable, so one lost message would cost every vote, and the receiver would hold up to the whole sketch for each peer until it ended.
+- **How a node splits.** It halves a range until the message fits. Every section is in its shortest form, and a list is one of them for the advertised set too. So all the messages together never take more than listing the sender's own two sets, 8 bytes for an ID, whatever the poll says. That is the only bound. Nothing limits how many messages there are.
+- **How long a sketch is.** The estimate by empty cells ends where no cell is empty, a few hundred differences for a small poll. From 64 cells on, the counts of the cells give the difference at any size. Forged counts can only bring more cells, up to the list. A range gets its share and a sixteenth more.
+- **Messages that don't come as they should.** Lost, or its sender stopped: the slot stays unanswered, the round waits for it until its deadline, and what came counts. The items of a missing range abstain. Late, after its round: ignored, as any late reply. Repeated, or about IDs already read: ignored and counted, no penalty. Another `root_vote` than the first message's: a fault, and the slot ends there. Two polls at one peer are told apart by their poll IDs.
+- **What a vote means is unchanged**, and so are the thresholds. `a_reply_in_parts_casts_the_votes_of_a_whole_one` gives two nodes the same replies for 120 rounds, one whole and one cut at random, shuffled and partly repeated. They stand alike after each.
+- **Memory for replies that aren't finished.** The ranges that came, about 48 bytes each, and one undecoded residual for a peer, as before. 37 peers that each sent 31 messages and stopped, 32 MB in all, left 69 KB and 1.5 MB. The most that 37 residuals can take is 111 MB, as with one message. All of it goes with the round.
+- **A reply cut very fine.** A message reads and encodes only its own range of what this node knows, and ranges don't overlap. So 16,384 messages that each name a new ID cost 44 ms with 200,000 transactions.
+- **Work.** Every cell and every listed ID is a unit of the poller's work budget, and is paid for before anything is encoded. When the budget pays for some of the messages, those go. The first is chosen by the poll's nonce, so the next poll brings others.
+- **Measured**, between two nodes. Time is one core's at the receiver. The first reply also records what the receiver lacked, and the later ones of the round find it known.
+
+  | Differences | In common | Messages | Size | First reply | A later one |
+  |---|---|---|---|---|---|
+  | 10,000 | 300,000 | 1 | 0.23 MB | 0.2 s | 0.02 s |
+  | 150,000 | 500,000 | 2 | 3.2 MB | 0.8 s | 0.2 s |
+  | 262,000 | 1,000,000 | 4 | 6.39 MB | 1.1 s | 0.3 s |
+  | 1,000,000 | 300,000 | 4, lists | 6.4 MB | 0.3 s | 0.25 s |
+  | 1,000,000 | 3,000,000 | 16 | 24.8 MB | 3.5 s | 2.2 s |
+
+  From one peer at most 65,532 unknown transactions are recorded at a time (`max_donor_claims`), so a larger gap closes with the help of several peers. Votes don't depend on it.
+
+  A first reply's size goes by an estimate from about 100 cells. For 262,000 differences, ten pairs of sets gave 5.0 to 7.1 MB. Three were too short, and their next reply was whole. From then on it takes 6.35 to 6.39 MB, 24.4 bytes for each difference.
+
+
+## 2026-12-27: the byte limits on replies fit nodes 262,000 transactions apart
+
+- **The owner's decision.** The limits allow for a gap of 262,000 transactions between two nodes, with one such reply from each peer a second and 37 peers. Waiting replies from all peers may take up to about 200 MB.
+- **The values.** All in `snowstorm_host.cpp`, from 262,000 differences at 24.4 bytes each, which is 6.39 MB.
+
+  | Limit | Before | Now | A reply of 6.39 MB |
+  |---|---|---|---|
+  | Replies from a peer, a second | 2 MiB | 6.39 MB | one |
+  | Replies from a peer, at once | 8 MiB | 8 MiB | fits |
+  | Queued at the sender, for a peer | 8 MiB | 8 MiB | fits |
+  | Queued at the receiver, from a peer | 16 MiB | 16 MiB | fits |
+  | Queued at the receiver, from all | 128 MiB | 200 MB | 31 of them, and 37 take 237 MB |
+
+  What is over a limit is dropped message by message, and what came still counts.
+- **When a reply takes more.** It gives two sets, the advertised IDs and the candidates. The figures are for candidates that are the whole of the first set, which take one byte. When both need a sketch, a reply takes up to twice as much.
+- **What it takes of the network.** 37 such replies a second are 237 MB, or 1.9 Gbit/s, each way.
+- **Hostile replies.** The full rate also lets a hostile peer send more. See the next section.
+- **The work budget for answering polls is not changed.** It is in `scale_budgets`, `node_responder.cpp`. With `C` = 64 + the transactions held, 262,112 at least, + 149,784, a node spends `max(2^24, 16 C)` units a second and `max(2^22, 4 C)` at once, over all peers. Each peer has 16 C and 4 C, and starts with C. These were derived and never measured (§12): the work of a poll follows the set and not the bytes that ask for it. Measured with `measure_answers`:
+
+  | Held, poll | Units | Time | The budget pays for | 37 a second take |
+  |---|---|---|---|---|
+  | 300,000, agrees | 300,080 | 23 ms | 55 a second | 0.8 s |
+  | 300,000, 262,000 apart | 674,944 | 33 ms | 24 a second | 1.2 s |
+  | 1,000,000, agrees | 1,000,080 | 83 ms | 18 a second | 3.1 s |
+  | 1,000,000, 262,000 apart | 1,525,936 | 149 ms | 12 a second | 5.5 s |
+
+  For 37 polls a second it would have to be 25 million units with 300,000 held and 56.5 million with 1,000,000. One thread can't do that work in a second, so a larger budget alone doesn't get there. Answering has to cost less first: each answer reads the whole set.
+
+## 2026-12-28: replies larger than this node expects are read last (§12)
+
+- **The owner's decision.** Keep the limits for 262,000 transactions, and make hostile replies cheaper. The owner's idea is the main signal: the transactions a node itself sees say how large a reply should be.
+- **What is expected.** 65,536 bytes, and 24.4 bytes for each transaction this node validated and admitted in the last 4 seconds, up to 6.39 MB. An ID that a peer only names doesn't count, so raising it takes real, valid, paying transactions.
+
+  | Admitted a second | Expected reply |
+  |---|---|
+  | 10 | 66.5 KB |
+  | 1,000 | 163 KB |
+  | 10,000 | 1.04 MB |
+  | 65,000 and more | 6.39 MB |
+
+- **When its own count is too low.** After a cold start, a time apart or a sudden burst, this node is the one that is far away, and so most replies are large. The size that more than half of the peers polled reach is expected too, in that round and the next. A peer not heard from counts as zero. So 18 hostile peers of 37 can't raise it, and 19 can. With 19 they would control the votes as well.
+- **A larger reply waits, and nothing is refused.** It is read when the thread has nothing else to do, or for a tenth of the time when it always has, or once 100 MB wait. It stays charged to the receive queue. Votes, thresholds, samples and penalties are as before. A reply still waiting at the round's deadline counts as late, as one stuck behind others in the queue did.
+- **Claims that come to nothing.** When at least 1,000 bodies asked of a peer never came, and they are more than 16 times those that did, only the 65,536 bytes are expected of it and it is read last. The record fades, so a peer recovers by delivering.
+- **Where 4 seconds comes from.** Eight nodes on one machine, 25 s of steady load, polls once a second. The table gives the reply's size as a part of 24.4 bytes for each transaction admitted in the last 4 seconds, without the 65,536 bytes.
+
+  | Admitted a second | Median | 99 of 100 | Largest |
+  |---|---|---|---|
+  | 200 | 0.01 | 0.04 | 0.05 |
+  | 1,000 | 0.02 | 0.19 | 0.54 |
+  | 3,000 | 0.24 | 6.5 | 36 |
+
+  Up to 1,000 a second no reply waited. At 3,000 the machine was at its limit and transactions came in bursts: 18 replies waited, of about 1,600 of any size, and all were read. Higher rates and real network delays are not measured. An error here costs an honest reply its place in the queue and not its vote.
+- **What it costs now.** `measure_attack`, one round of 37 peers that all answer at once, hostile replies first, each 6.3 MB and the dearest known. Median of three, in ms of processor time. "Before" is the old code with the old order.
+
+  | Held, hostile peers | Honest replies all read after, before | Now | Hostile replies take, before | Now |
+  |---|---|---|---|---|
+  | 300,000, 1 | 812 | 154 | 618 | 386 |
+  | 300,000, 7 | 2,156 | 137 | 1,950 | 1,367 |
+  | 1,000,000, 1 | 1,659 | 511 | 1,088 | 578 |
+  | 1,000,000, 7 | 3,258 | 460 | 2,710 | 1,910 |
+
+  The last column is spare time of the thread. The replies became cheaper because encoding walks eight schedules at once and a decode no longer inserts what it stages.
+- **What a hostile peer still can do.** Stay just within the expected size, and be read in turn. Name IDs as missing that this node holds, for which nothing is fetched, so nothing counts against it. Take the thread's spare time. Delay one round as much as by not answering. One message of 2 MB, once begun, is read to its end: 0.1 to 0.2 s.
+
+  | Admitted a second | Hostile replies of just the expected size take, 300,000 held, 1 peer / 7 | 1,000,000 held |
+  |---|---|---|
+  | 10 | 75 / 262 ms a round | 215 / 731 ms |
+  | 1,000 | 75 / 210 ms | 247 / 753 ms |
+  | 10,000 | 130 / 365 ms | 359 / 1,120 ms |
+  | 100,000 | 678 / 1,674 ms | 771 / 2,126 ms |
+
+  So the ordering helps least at the full rate, where such replies are normal.
+- **A node 262,000 behind everybody** takes 12.5 s of its thread for all 37 replies, and 14.0 s before (medians). For 100,000 it is 3.0 s and 3.7 s. A round may last 16 s.
+- **Not done.** Replacing peers whose claims come to nothing. It changes who is polled, and helps whoever can offer more new peers. Ending a round before every reply is read would change votes.

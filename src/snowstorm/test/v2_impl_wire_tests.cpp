@@ -66,6 +66,140 @@ BOOST_AUTO_TEST_CASE(golden_abstain_and_poll) {
     BOOST_REQUIRE(parsed.error == ParseError::ok);
     BOOST_CHECK(std::get<Poll>(*parsed.message).mode == PollMode::prefix);
 }
+/** §6.1 [v5.46]: version 4. The kinds both versions share differ in the version byte and nothing else. */
+BOOST_AUTO_TEST_CASE(golden_version_4) {
+    const auto common = repeat("aa", 32) + "0200000000000000" + repeat("bb", 32) + "0700000000000000";
+    const auto fixed = "000102030405060708090a0b0c0d0e0f" + repeat("cc", 32);
+    const auto cell = std::string("01000000") + repeat("00", 24);
+    auto header = golden_header();
+    header.version = WIRE_VERSION_DIFFERENCES;
+    BOOST_CHECK_EQUAL(hex(to_bytes(ReplyAbstain{header, AbstainReason::behind_epoch})), "0404" + common + "00");
+    BOOST_CHECK_EQUAL(hex(to_bytes(ReplyMatch{header, {}})), "0401" + common + repeat("00", 16));
+    Poll poll;
+    poll.header = header;
+    poll.nonce = vector_nonce();
+    poll.root.fill(0xcc);
+    poll.set_size = 1;
+    poll.n = 1;
+    poll.cells.resize(1);
+    poll.cells[0].count = 1;
+    const auto shared = "0400" + common + fixed + "0100000000000000" "00" "0100000000000000" "01" + cell;
+    poll.candidate_count = 1;
+    BOOST_CHECK_EQUAL(hex(to_bytes(poll)), shared + "0100000000000000" "00");
+    poll.candidate_count = 0;
+    poll.candidate_cells.resize(1);
+    const auto bytes = to_bytes(poll);
+    BOOST_CHECK_EQUAL(hex(bytes), shared + "0000000000000000" "01" "00000000" + repeat("00", 24));
+    auto parsed = parse(bytes);
+    BOOST_REQUIRE(parsed.error == ParseError::ok);
+    const auto &read = std::get<Poll>(*parsed.message);
+    BOOST_CHECK_EQUAL(read.header.version, WIRE_VERSION_DIFFERENCES);
+    BOOST_CHECK_EQUAL(read.candidate_count, 0U);
+    BOOST_CHECK_EQUAL(read.candidate_cells.size(), 1U);
+    // Cells exactly when the candidates aren't the whole set, and no more of them than it holds.
+    auto bad = poll;
+    bad.candidate_cells.clear();
+    BOOST_CHECK(parse(to_bytes(bad)).error == ParseError::invalid_field);
+    bad = poll;
+    bad.candidate_count = 1;
+    BOOST_CHECK(parse(to_bytes(bad)).error == ParseError::invalid_field);
+    bad = poll;
+    bad.candidate_count = 2;
+    BOOST_CHECK(parse(to_bytes(bad)).error == ParseError::invalid_field);
+
+    SetReply reply;
+    reply.header = header;
+    reply.root_vote.fill(0xcc);
+    reply.set.size = 2;
+    reply.set.check = 9;
+    reply.set.added = {0x0102};
+    reply.set.removed = {5, 6};
+    reply.candidates.size = 1;
+    reply.candidates.form = SectionForm::list;
+    reply.candidates.added = {7};
+    const auto set = "0200000000000000" "00" "0900000000000000" "01" "0201000000000000" "02" "0500000000000000" "0600000000000000";
+    const std::string whole_reply = "00" "0000000000000000";
+    const auto golden = to_bytes(reply);
+    BOOST_CHECK_EQUAL(hex(golden), "0402" + common + repeat("cc", 32) + whole_reply + set + "0100000000000000" "02" "01" "0700000000000000");
+    parsed = parse(golden);
+    BOOST_REQUIRE(parsed.error == ParseError::ok);
+    BOOST_CHECK(to_bytes(*parsed.message) == golden);
+    const auto correlation = peek_correlation(golden);
+    BOOST_REQUIRE(correlation);
+    BOOST_CHECK_EQUAL(correlation->poll_id, 7U);
+    auto sketched = reply;
+    sketched.candidates = {};
+    sketched.candidates.size = 1;
+    sketched.candidates.form = SectionForm::sketch;
+    sketched.candidates.cells = poll.cells;
+    BOOST_CHECK_EQUAL(hex(to_bytes(sketched)), "0402" + common + repeat("cc", 32) + whole_reply + set + "0100000000000000" "01" "01" + cell);
+    auto whole = reply;
+    whole.candidates = {};
+    whole.candidates.size = 2;
+    whole.candidates.form = SectionForm::same;
+    BOOST_CHECK_EQUAL(hex(to_bytes(whole)), "0402" + common + repeat("cc", 32) + whole_reply + set + "0200000000000000" "03");
+    // One of eight messages, for the IDs from 0xa000000000000000 to 0xbfffffffffffffff.
+    auto one = reply;
+    one.split = 3;
+    one.part = 5;
+    BOOST_CHECK(id_range(3, 5) == (IdRange{0xa000000000000000, 0xbfffffffffffffff}));
+    BOOST_CHECK(id_range(0, 0) == (IdRange{0, UINT64_MAX}));
+    BOOST_CHECK(id_range(63, UINT64_MAX >> 1) == (IdRange{UINT64_MAX - 1, UINT64_MAX}));
+    one.set.added = {0xa000000000000000};
+    one.set.removed = {0xbfffffffffffffff};
+    one.candidates = {1, SectionForm::list, 0, {0xa000000000000000}, {}, {}};
+    BOOST_CHECK_EQUAL(hex(to_bytes(one)), "0402" + common + repeat("cc", 32) + "03" "0500000000000000" + "0200000000000000" "00" "0900000000000000" "01" "00000000000000a0" "01" "ffffffffffffffbf" + "0100000000000000" "02" "01" "00000000000000a0");
+    BOOST_CHECK(to_bytes(*parse(to_bytes(one)).message) == to_bytes(one));
+
+    const auto refused = [&](SetReply changed) { return parse(to_bytes(changed)).error == ParseError::invalid_field; };
+    auto other = reply;
+    other.candidates.size = 2;  // A list as long as it says.
+    BOOST_CHECK(refused(other));
+    other = whole;
+    other.candidates.size = 1;  // The whole set, and not as many.
+    BOOST_CHECK(refused(other));
+    other = reply;
+    other.set.size = 0;  // More candidates than the set holds.
+    BOOST_CHECK(refused(other));
+    other = reply;
+    other.set.removed = {0x0102};  // Both added and removed.
+    BOOST_CHECK(refused(other));
+    other = one;
+    other.set.added = {0x9fffffffffffffff};  // An ID of another range.
+    BOOST_CHECK(refused(other));
+    other = one;
+    other.candidates.added = {0xc000000000000000};
+    BOOST_CHECK(refused(other));
+    other = one;
+    other.part = 8;  // The eighth of eight is 7.
+    BOOST_CHECK(refused(other));
+    other = one;
+    other.split = 64;
+    BOOST_CHECK(refused(other));
+    other = reply;
+    other.part = 1;  // A whole reply is part 0.
+    BOOST_CHECK(refused(other));
+    other = reply;
+    other.set = {1, SectionForm::same, 0, {}, {}, {}};  // The same as what?
+    BOOST_CHECK(refused(other));
+    auto kind = golden;
+    kind[1] = 3;
+    BOOST_CHECK(parse(kind).error == ParseError::unknown_kind);
+    // Neither version carries the other's replies.
+    std::size_t size{};
+    Reply old;
+    old.header = header;
+    old.cells.resize(1);
+    BOOST_CHECK(!serialized_size(old, size));
+    reply.header.version = WIRE_VERSION;
+    BOOST_CHECK(!serialized_size(reply, size));
+    for (const Byte version : {0, 2, 5}) {
+        kind = golden;
+        kind[0] = version;
+        BOOST_CHECK(parse(kind).error == ParseError::unsupported_version);
+        BOOST_CHECK(!peek_correlation(kind));
+    }
+}
 BOOST_AUTO_TEST_CASE(proof_vectors) {
     const ShortId ids[] = {1, 2, 3};
     const auto proof = candidate_proof(vector_nonce(), ids);

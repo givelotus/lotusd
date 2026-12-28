@@ -5,15 +5,18 @@
 #include <snowstorm/short_id.h>
 #include <snowstorm/v2/testing.h>
 #include <snowstorm/v2/node.h>
+#include <snowstorm/v2/reply_order.h>
 #include <algorithm>
 #include <limits>
 #include <array>
 #include <chrono>
 #include <bit>
 #include <cstdlib>
+#include <ctime>
 #include <string>
 #include <map>
 #include <queue>
+#include <deque>
 #include <random>
 #include <functional>
 #include <iterator>
@@ -25,6 +28,7 @@
 #include "../src/v2/node_vote_rules.h"
 #include "../src/v2/siphash.h"
 #include "../src/peeler_engine.h"
+#include "../src/schedule_walk.h"
 #include "../src/v2/reference_check.h"
 #include "../src/v2/sizing_builtin.h"
 #include "../src/v2/sizing_calibration.h"
@@ -103,6 +107,8 @@ Actions on_tip(SnowstormNode &node, TipChanged tip, Time now) {
     for (PeerId peer = first; peer < first + PEERS; ++peer) node.apply(PeerDisconnected{peer}, now);
     return actions;
 }
+/** Which of a Net's nodes speak wire version 4: all of them, so every networked case covers it. */
+bool net_speaks_differences(std::size_t) { return true; }
 /** A small deterministic network with one latency, and a host that fetches from a shared pool. */
 struct Net {
     struct Pending {
@@ -139,7 +145,9 @@ struct Net {
     /** `linked`, if given, is the topology: nodes i and j share one link when it holds for them, and
      * `peers` is ignored. It must be symmetric. */
     explicit Net(std::size_t count, std::uint64_t seed = 1, std::function<void(Config &)> tune = {}, std::size_t peers = PEERS,
-                 std::function<bool(std::size_t, std::size_t)> linked = {}) {
+                 std::function<bool(std::size_t, std::size_t)> linked = {}, std::function<bool(std::size_t)> differences = net_speaks_differences) {
+        // Two nodes use version 4 when both speak it.
+        const auto version = [&](std::size_t i, std::size_t j) { return differences(i) && differences(j) ? WIRE_VERSION_DIFFERENCES : WIRE_VERSION; };
         for (std::size_t i = 0; i < count; ++i) {
             auto config = base_config(seed + i);
             if (tune) tune(config);
@@ -155,7 +163,7 @@ struct Net {
         for (std::size_t i = 0; i < count; ++i) {
             for (std::size_t link = 0; link < links; ++link) {
                 for (std::size_t j = 0; j < count; ++j) {
-                    if (i != j && (!linked || linked(i, j))) drive(i, PeerConnected{static_cast<PeerId>(link * count + j + 1), {WIRE_VERSION, 100, true}});
+                    if (i != j && (!linked || linked(i, j))) drive(i, PeerConnected{static_cast<PeerId>(link * count + j + 1), {version(i, j), 100, true}});
                 }
             }
         }
@@ -5128,6 +5136,25 @@ BOOST_AUTO_TEST_CASE(schedule_step_matches_exact_arithmetic) {
     }
     BOOST_CHECK_GT(ok, 1000000U);
 }
+/** Walking many IDs side by side visits what walking each alone does. */
+BOOST_AUTO_TEST_CASE(schedules_walked_together_match_each_alone) {
+    std::mt19937_64 random(7);
+    for (const std::size_t count : {0U, 1U, 7U, 8U, 9U, 3000U}) {
+        for (const SymbolIndex last : {SymbolIndex{0}, SymbolIndex{1}, SymbolIndex{100}, SymbolIndex{74879}}) {
+            std::vector<ShortId> ids;
+            for (std::size_t i = 0; i < count; ++i) ids.push_back(random() | 1);
+            std::vector<std::pair<ShortId, SymbolIndex>> together, alone;
+            snowstorm::detail::walk_schedules(ids, last, [&](const ItemPowers &powers, SymbolIndex index) { together.emplace_back(powers.item, index); });
+            for (const auto id : ids) {
+                ScheduleIterator iterator(id, last);
+                while (const auto index = iterator.next()) alone.emplace_back(id, *index);
+            }
+            std::sort(together.begin(), together.end());
+            std::sort(alone.begin(), alone.end());
+            BOOST_CHECK(together == alone);
+        }
+    }
+}
 namespace {
 /** Random events on one node, with every reply shape that reaches the reference: a digest of all it
  * sends and asks for, and of where it ends. */
@@ -9100,6 +9127,1156 @@ BOOST_AUTO_TEST_CASE(a_set_larger_than_a_message_can_list_is_answered) {
 BOOST_AUTO_TEST_CASE(the_largest_limit_costs_nothing_until_it_is_used) {
     const auto start = [](std::uint64_t m) { return SnowstormNode(base_config(1, m)).stats().total_requested_bytes; };
     BOOST_CHECK_EQUAL(start(MAX_SET_SIZE), start(65536));
+}
+namespace {
+std::vector<Cell> cells_of(const std::vector<ShortId> &ids, std::size_t length) {
+    std::vector<Cell> cells(length);
+    for (const auto id : ids) {
+        ScheduleIterator iterator(id, length - 1);
+        while (const auto index = iterator.next()) (void)cell_add(cells[static_cast<std::size_t>(*index)], item_powers(id), Sign::positive);
+    }
+    return cells;
+}
+std::vector<ShortId> without(const std::vector<ShortId> &ids, const std::vector<ShortId> &less) {
+    std::vector<ShortId> out;
+    std::set_difference(ids.begin(), ids.end(), less.begin(), less.end(), std::back_inserter(out));
+    return out;
+}
+SetSection difference_section(const Nonce &nonce, const std::vector<ShortId> &polled, const std::vector<ShortId> &theirs) {
+    SetSection section;
+    section.size = theirs.size();
+    section.check = basis_check(nonce, theirs);
+    section.added = without(theirs, polled);
+    section.removed = without(polled, theirs);
+    return section;
+}
+SetSection sketch_section(const std::vector<ShortId> &theirs, std::size_t length) {
+    SetSection section;
+    section.size = theirs.size();
+    section.form = SectionForm::sketch;
+    section.cells = cells_of(theirs, length);
+    return section;
+}
+SetSection list_section(const std::vector<ShortId> &theirs) {
+    SetSection section;
+    section.size = theirs.size();
+    section.form = SectionForm::list;
+    section.added = theirs;
+    return section;
+}
+/** The polls of one opened round, by peer, and what the node advertised and voted for in it. */
+struct Exchange {
+    std::vector<std::pair<PeerId, Poll>> polls;
+    std::vector<ShortId> advertised, candidates;
+};
+Exchange exchange(SnowstormNode &node, Time now) {
+    Exchange out;
+    for (const auto &action : node.apply(TimerFired{}, now)) {
+        if (const auto *send = std::get_if<Send>(&action)) out.polls.emplace_back(send->peer, std::get<Poll>(*parse(send->bytes).message));
+    }
+    const auto stats = node.stats();
+    BOOST_REQUIRE(stats.round.open);
+    out.advertised = stats.advertised_ids;
+    out.candidates = without(stats.advertised_ids, stats.exclusions);
+    return out;
+}
+std::vector<std::tuple<ShortId, bool, std::uint64_t, std::uint64_t, std::uint64_t, std::uint64_t, int>> standing(const Stats &stats) {
+    std::vector<std::tuple<ShortId, bool, std::uint64_t, std::uint64_t, std::uint64_t, std::uint64_t, int>> out;
+    for (const auto &item : stats.items) {
+        out.emplace_back(item.item, std::binary_search(stats.exclusions.begin(), stats.exclusions.end(), item.item), item.count_in, item.count_out, item.run_length, item.run_score,
+                         static_cast<int>(item.finality));
+    }
+    return out;
+}
+} // namespace
+/** §11.6 [v5.46]: each peer is polled in the version it speaks, in one round, with one set. A poll is
+ * answered in its own version, and a frame above a peer's version is ignored without a penalty. */
+BOOST_AUTO_TEST_CASE(one_round_polls_each_peer_in_its_own_version) {
+    SnowstormNode node(base_config(1));
+    for (PeerId peer = 1; peer <= PEERS; ++peer) {
+        node.apply(PeerConnected{peer, {peer % 2 == 0 ? WIRE_VERSION_DIFFERENCES : WIRE_VERSION, 100, true}}, 0);
+    }
+    node.apply(tip_event({{tx(1), 1}, {tx(2), 2}}), 1);
+    const auto round = exchange(node, 1000001);
+    BOOST_REQUIRE_EQUAL(round.polls.size(), PEERS);
+    for (const auto &[peer, poll] : round.polls) {
+        BOOST_CHECK_EQUAL(poll.header.version, peer % 2 == 0 ? WIRE_VERSION_DIFFERENCES : WIRE_VERSION);
+        BOOST_CHECK(poll.root == round.polls[0].second.root);
+        BOOST_CHECK_EQUAL(poll.set_size, 2U);
+    }
+    const auto version_of = [&](PeerId peer, std::uint8_t version) -> int {
+        auto poll = prefix_poll(node.stats(), 0, 4);
+        poll.header.version = version;
+        const auto actions = node.apply(WireMessage{peer, frame(poll)}, 1000002);
+        for (const auto &action : actions) {
+            BOOST_CHECK(!std::get_if<PeerMisbehaved>(&action));
+            if (const auto *send = std::get_if<Send>(&action)) return send->bytes[0];
+        }
+        return 0;
+    };
+    BOOST_CHECK_EQUAL(version_of(2, WIRE_VERSION_DIFFERENCES), 4);
+    BOOST_CHECK_EQUAL(version_of(2, WIRE_VERSION), 3);
+    BOOST_CHECK_EQUAL(version_of(1, WIRE_VERSION), 3);
+    BOOST_CHECK_EQUAL(version_of(1, WIRE_VERSION_DIFFERENCES), 0);
+}
+/** §6.6 [v5.46]: what a reply says decides its votes, and not the version or the form that says it. Two
+ * nodes with one seed hear the same sets for many rounds, one in version 3 and one in version 4, in
+ * every form each version has, short sketches among them. They stand alike after each round. */
+BOOST_AUTO_TEST_CASE(both_versions_cast_the_same_votes) {
+    for (std::uint64_t seed = 1; seed <= 6; ++seed) {
+        SnowstormNode older(base_config(seed)), newer(base_config(seed));
+        for (PeerId peer = 1; peer <= PEERS; ++peer) {
+            older.apply(PeerConnected{peer, {WIRE_VERSION, 100, true}}, 0);
+            newer.apply(PeerConnected{peer, {WIRE_VERSION_DIFFERENCES, 100, true}}, 0);
+        }
+        std::vector<AdmittedEntry> entries;
+        for (std::uint64_t i = 0; i < 90; ++i) entries.push_back({tx(1 + i), 1 + i});
+        older.apply(tip_event(entries), 1);
+        newer.apply(tip_event(entries), 1);
+        std::uint64_t random = seed;
+        const auto draw = [&](std::uint64_t below) {
+            random = random * 6364136223846793005ULL + 1442695040888963407ULL;
+            return (random >> 33) % below;
+        };
+        std::size_t against{}, undecoded{};
+        Time now = 1;
+        for (int step = 0; step < 25; ++step) {
+            now += 1000000;
+            const auto a = exchange(older, now), b = exchange(newer, now);
+            BOOST_REQUIRE_EQUAL(a.polls.size(), b.polls.size());
+            BOOST_REQUIRE(a.advertised == b.advertised && a.candidates == b.candidates);
+            against = std::max(against, a.advertised.size() - a.candidates.size());
+            for (const auto &[peer, poll] : b.polls) BOOST_REQUIRE_EQUAL(poll.candidate_count, b.candidates.size());
+            // How many of 100 peers hold each item, and vote for it, this round.
+            std::map<ShortId, std::pair<std::uint64_t, std::uint64_t>> likes;
+            auto known = a.advertised;
+            for (int i = 0; i < 3; ++i) known.push_back(id_of(tx(100000 + 100 * seed + draw(8))));
+            std::sort(known.begin(), known.end());
+            known.erase(std::unique(known.begin(), known.end()), known.end());
+            for (const auto id : known) likes[id] = {60 + draw(41), draw(3) == 0 ? 25 + draw(50) : 90 + draw(11)};
+            for (std::size_t slot = 0; slot < a.polls.size(); ++slot) {
+                const auto &[peer, old_poll] = a.polls[slot];
+                const auto &[other, new_poll] = b.polls[slot];
+                BOOST_REQUIRE(peer == other && old_poll.nonce == new_poll.nonce);
+                // 512 cells decode any of these sets, and a few decode a part of one or nothing. With such a
+                // sketch every item of the set is a candidate: version 4 would otherwise still learn the
+                // candidates, and cast votes that version 3 can't.
+                const bool as_difference = draw(3) == 0;
+                const auto length = as_difference || draw(2) == 0 ? 512 : 1 + draw(60);
+                std::vector<ShortId> set, exclusions;
+                for (const auto id : known) {
+                    if (draw(100) >= likes[id].first) continue;
+                    set.push_back(id);
+                    if (length == 512 && draw(100) >= likes[id].second) exclusions.push_back(id);
+                }
+                Root root;
+                root.fill(static_cast<Byte>(0x80 + slot));
+                SetReply reply;
+                reply.header = new_poll.header;
+                reply.root_vote = root;
+                const auto candidates = without(set, exclusions);
+                switch (exclusions.empty() ? 3 : draw(3)) {
+                case 0: reply.candidates = list_section(candidates); break;
+                case 1: reply.candidates = difference_section(new_poll.nonce, b.candidates, candidates); break;
+                case 2: reply.candidates = sketch_section(candidates, 512); break;
+                default:
+                    reply.candidates.size = set.size();
+                    reply.candidates.form = SectionForm::same;
+                    break;
+                }
+                Message old_reply;
+                if (as_difference) {
+                    auto diff = diff_for(old_poll, a.advertised, set);
+                    diff.root_vote = root;
+                    diff.exclusion_count = exclusions.size();
+                    for (const auto id : exclusions) for (int i = 0; i < 8; ++i) diff.exclusion_payload.push_back(static_cast<Byte>(id >> (8 * i)));
+                    old_reply = diff;
+                    reply.set = difference_section(new_poll.nonce, b.advertised, set);
+                } else {
+                    Reply full;
+                    full.header = old_poll.header;
+                    full.root_vote = root;
+                    full.set_size = set.size();
+                    full.exclusions = exclusions;
+                    full.cells = cells_of(set, length);
+                    old_reply = full;
+                    reply.set = sketch_section(set, length);
+                    undecoded += length < 40;
+                }
+                older.apply(WireMessage{peer, frame(old_reply)}, now + 1);
+                newer.apply(WireMessage{peer, frame(reply)}, now + 1);
+            }
+            const auto x = older.stats(), y = newer.stats();
+            BOOST_REQUIRE_EQUAL(x.epoch, y.epoch);
+            BOOST_REQUIRE(standing(x) == standing(y));
+            BOOST_REQUIRE_EQUAL(x.counters.fallback_decoded_partial, y.counters.fallback_decoded_partial);
+            BOOST_REQUIRE_EQUAL(x.counters.fallback_decoded_full, y.counters.fallback_decoded_full);
+            BOOST_REQUIRE_EQUAL(x.counters.reconstruction_mismatches + y.counters.reconstruction_mismatches, 0U);
+        }
+        BOOST_CHECK_GT(against, 0U);
+        BOOST_CHECK_GT(undecoded, 0U);
+    }
+}
+/** §6.6 [v5.46]: the candidates settle every vote, also when the set doesn't decode. Candidates too many
+ * for the cells that came leave their items in doubt, so those abstain, and an item known to be missing
+ * from the set still draws NO. */
+BOOST_AUTO_TEST_CASE(the_candidates_settle_the_votes) {
+    for (const bool settled : {true, false}) {
+        SnowstormNode node(base_config(1));
+        for (PeerId peer = 1; peer <= PEERS; ++peer) node.apply(PeerConnected{peer, {WIRE_VERSION_DIFFERENCES, 100, true}}, 0);
+        std::vector<AdmittedEntry> entries;
+        for (std::uint64_t i = 0; i < 80; ++i) entries.push_back({tx(1 + i), 1 + i});
+        node.apply(tip_event(std::move(entries)), 1);
+        const auto round = exchange(node, 1000001);
+        const auto &ids = round.advertised;
+        // They lack the first item, and vote against the 40 after it.
+        std::vector<ShortId> theirs(ids.begin() + 1, ids.end());
+        const std::vector<ShortId> candidates(ids.begin() + 41, ids.end());
+        if (settled) for (std::uint64_t i = 0; i < 60; ++i) theirs.push_back(id_of(tx(1000 + i)));
+        std::sort(theirs.begin(), theirs.end());
+        for (const auto &[peer, poll] : round.polls) {
+            SetReply reply;
+            reply.header = poll.header;
+            reply.root_vote.fill(0x77);
+            reply.set = settled ? sketch_section(theirs, 2) : difference_section(poll.nonce, ids, theirs);
+            reply.candidates = sketch_section(candidates, settled ? 512 : 2);
+            for (const auto &action : node.apply(WireMessage{peer, frame(reply)}, 1000002)) BOOST_CHECK(!std::get_if<PeerMisbehaved>(&action));
+        }
+        const auto stats = node.stats();
+        BOOST_CHECK(!stats.round.open);
+        BOOST_CHECK(stats.exclusions == std::vector<ShortId>(ids.begin(), ids.begin() + (settled ? 41 : 1)));
+        for (const auto &item : stats.items) {
+            const auto at = std::lower_bound(ids.begin(), ids.end(), item.item) - ids.begin();
+            BOOST_CHECK_EQUAL(item.count_in, settled && at >= 41 ? 1U : 0U);
+            BOOST_CHECK_EQUAL(item.count_out, at == 0 || (settled && at < 41) ? 1U : 0U);
+        }
+    }
+}
+/** §§6.4, 12 [v5.46]: a node that votes against 270,000 transactions, more than one message can list, and
+ * for 130,000. A version 3 poll draws an abstention. A version 4 poll that is 20 candidates off gets the
+ * 20. One that knows nothing gets both sets whole, as lists in three messages. */
+BOOST_AUTO_TEST_CASE(more_exclusions_than_a_message_can_list_are_answered) {
+    constexpr std::size_t SIZE = 400000, AGAINST = 270000;
+    static_assert(AGAINST > MAX_WINDOW_SET);
+    SnowstormNode node(base_config(1, Config{}.max_set_size));
+    for (PeerId peer = 1; peer <= PEERS; ++peer) node.apply(PeerConnected{peer, {WIRE_VERSION_DIFFERENCES, 100, true}}, 0);
+    node.apply(PeerConnected{PEERS + 1, {WIRE_VERSION, 100, false}}, 0);
+    std::vector<AdmittedEntry> entries;
+    for (std::size_t i = 0; i < SIZE; ++i) entries.push_back({tx(1 + i), 1 + i});
+    node.apply(tip_event(std::move(entries)), 1);
+    // Half of the peers vote against each half of the 270,000. An item stays in only with 24 of 37 (§8.2).
+    Time now = 10000001;
+    const auto round = exchange(node, now);
+    const auto &ids = round.advertised;
+    BOOST_REQUIRE_EQUAL(ids.size(), SIZE);
+    for (const auto &[peer, poll] : round.polls) {
+        SetReply reply;
+        reply.header = poll.header;
+        reply.root_vote.fill(0x77);
+        reply.set = difference_section(poll.nonce, ids, ids);
+        const auto first = ids.begin() + (peer % 2) * (AGAINST / 2);
+        reply.candidates = difference_section(poll.nonce, ids, without(ids, {first, first + AGAINST / 2}));
+        node.apply(WireMessage{peer, frame(reply)}, now + 1);
+    }
+    const auto stats = node.stats();
+    BOOST_REQUIRE_EQUAL(stats.exclusions.size(), AGAINST);
+    BOOST_CHECK(abstain_reason(node.apply(WireMessage{PEERS + 1, frame(prefix_poll(stats, SIZE, 256))}, now + 2)) == AbstainReason::resource_limited);
+    auto poll = prefix_poll(stats, SIZE, 256);
+    poll.header.version = WIRE_VERSION_DIFFERENCES;
+    const auto ask = [&](const std::vector<ShortId> &set, const std::vector<ShortId> &candidates) {
+        poll.set_size = set.size();
+        poll.cells = cells_of(set, 256);
+        poll.candidate_count = candidates.size();
+        poll.candidate_cells = cells_of(candidates, 256);
+        std::vector<std::pair<SetReply, std::size_t>> replies;
+        // The first calls may only extend the set's cells: see a_set_larger_than_a_message_can_list_is_answered.
+        for (int asked = 0; asked < 12; ++asked) {
+            now += 10000000;
+            ++poll.header.poll_id;
+            for (const auto &action : node.apply(WireMessage{1, frame(poll)}, now)) {
+                const auto *send = std::get_if<Send>(&action);
+                if (send == nullptr || send->peer != 1) continue;
+                const auto parsed = parse(send->bytes);
+                BOOST_REQUIRE(parsed.error == ParseError::ok);
+                if (const auto *reply = std::get_if<SetReply>(&*parsed.message)) replies.emplace_back(*reply, send->bytes.size());
+            }
+            if (!replies.empty()) return replies;
+        }
+        BOOST_FAIL("every poll drew an abstention");
+        return replies;
+    };
+    const auto answer = ask(ids, std::vector<ShortId>(ids.begin() + AGAINST + 20, ids.end()));
+    BOOST_REQUIRE_EQUAL(answer.size(), 1U);
+    const auto &near = answer.front();
+    BOOST_CHECK(near.first.candidates.form == SectionForm::difference);
+    BOOST_CHECK(near.first.candidates.added == std::vector<ShortId>(ids.begin() + AGAINST, ids.begin() + AGAINST + 20));
+    BOOST_CHECK(near.first.candidates.removed.empty());
+    BOOST_CHECK_EQUAL(near.first.candidates.size, SIZE - AGAINST);
+    BOOST_CHECK_LT(near.second, 500U);
+    auto far = ask({ids[0], ids[1]}, {ids[0]});
+    // The candidates are the highest IDs. The lower half of the IDs fits one message, and the upper doesn't.
+    BOOST_CHECK_EQUAL(far.size(), 3U);
+    const auto first_id = [](const SetReply &reply) { return id_range(reply.split, reply.part).first; };
+    std::sort(far.begin(), far.end(), [&](const auto &a, const auto &b) { return first_id(a.first) < first_id(b.first); });
+    std::vector<ShortId> set, candidates;
+    for (const auto &[reply, size] : far) {
+        BOOST_CHECK_LE(size, MAX_MESSAGE_BYTES);
+        BOOST_REQUIRE(reply.set.form == SectionForm::list && (reply.candidates.form == SectionForm::list || reply.candidates.form == SectionForm::same));
+        const auto &named = reply.candidates.form == SectionForm::same ? reply.set.added : reply.candidates.added;
+        set.insert(set.end(), reply.set.added.begin(), reply.set.added.end());
+        candidates.insert(candidates.end(), named.begin(), named.end());
+    }
+    BOOST_CHECK(set == ids);
+    BOOST_CHECK(candidates == std::vector<ShortId>(ids.begin() + AGAINST, ids.end()));
+}
+namespace {
+std::vector<ShortId> part_of(const std::vector<ShortId> &ids, const IdRange &range) {
+    std::vector<ShortId> out;
+    std::copy_if(ids.begin(), ids.end(), std::back_inserter(out), [&](ShortId id) { return range.contains(id); });
+    return out;
+}
+/** One message of a reply: `set` and `candidates` in one range, in any form each may take. */
+SetReply message_of(const Poll &poll, const Exchange &round, const Root &root, std::uint8_t split, std::uint64_t part,
+                    const std::vector<ShortId> &set, const std::vector<ShortId> &candidates, unsigned form = 0) {
+    const auto range = id_range(split, part);
+    const auto give = [&](const std::vector<ShortId> &polled, const std::vector<ShortId> &theirs, unsigned how) {
+        const auto here = part_of(theirs, range);
+        return how == 0 ? difference_section(poll.nonce, part_of(polled, range), here) : how == 1 ? list_section(here) : sketch_section(here, 512);
+    };
+    SetReply reply;
+    reply.header = poll.header;
+    reply.root_vote = root;
+    reply.split = split;
+    reply.part = part;
+    reply.set = give(round.advertised, set, form % 3);
+    reply.candidates = give(round.candidates, candidates, form / 3 % 3);
+    return reply;
+}
+Root foreign_root(std::uint8_t value = 0x77) { Root root; root.fill(value); return root; }
+SnowstormNode node_with_items(std::uint64_t items, std::uint64_t seed = 1) {
+    SnowstormNode node(base_config(seed));
+    for (PeerId peer = 1; peer <= PEERS; ++peer) node.apply(PeerConnected{peer, {WIRE_VERSION_DIFFERENCES, 100, true}}, 0);
+    std::vector<AdmittedEntry> entries;
+    for (std::uint64_t i = 0; i < items; ++i) entries.push_back({tx(1 + i), 1 + i});
+    node.apply(tip_event(std::move(entries)), 1);
+    return node;
+}
+std::size_t faults_in(const Actions &actions) {
+    return static_cast<std::size_t>(std::count_if(actions.begin(), actions.end(), [](const auto &action) { return std::get_if<PeerMisbehaved>(&action) != nullptr; }));
+}
+} // namespace
+/** §6.6 [v5.47]: a reply in several messages casts the votes of the same reply in one. They come in any
+ * order, over ranges of any widths, each in a form of its own and some of them twice. Two nodes with one
+ * seed stand alike after every round. */
+BOOST_AUTO_TEST_CASE(a_reply_in_parts_casts_the_votes_of_a_whole_one) {
+    for (std::uint64_t seed = 1; seed <= 6; ++seed) {
+        auto one = node_with_items(90, seed), several = node_with_items(90, seed);
+        std::mt19937_64 random(seed);
+        const auto draw = [&](std::uint64_t below) { return random() % below; };
+        std::uint64_t messages{};
+        for (int step = 0; step < 20; ++step) {
+            const Time now = 1 + 1000000 * (step + 1);
+            const auto a = exchange(one, now), b = exchange(several, now);
+            BOOST_REQUIRE(a.advertised == b.advertised && a.candidates == b.candidates && a.polls.size() == b.polls.size());
+            auto known = a.advertised;
+            for (int i = 0; i < 3; ++i) known.push_back(id_of(tx(100000 + 100 * seed + draw(8))));
+            std::sort(known.begin(), known.end());
+            known.erase(std::unique(known.begin(), known.end()), known.end());
+            for (std::size_t slot = 0; slot < a.polls.size(); ++slot) {
+                std::vector<ShortId> set, candidates;
+                for (const auto id : known) if (draw(100) < 85) { set.push_back(id); if (draw(100) < (id % 3 == 0 ? 50U : 95U)) candidates.push_back(id); }
+                const auto root = foreign_root(static_cast<std::uint8_t>(0x80 + slot));
+                one.apply(WireMessage{a.polls[slot].first, frame(message_of(a.polls[slot].second, a, root, 0, 0, set, candidates, draw(9)))}, now + 1);
+                std::vector<std::pair<std::uint8_t, std::uint64_t>> halves{{0, 0}};
+                std::vector<Bytes> parts;
+                while (!halves.empty()) {
+                    const auto [split, part] = halves.back();
+                    halves.pop_back();
+                    if (split == 0 || (split < 6 && draw(2) == 0)) {
+                        halves.push_back({split + 1, 2 * part});
+                        halves.push_back({split + 1, 2 * part + 1});
+                        continue;
+                    }
+                    parts.push_back(frame(message_of(b.polls[slot].second, b, root, split, part, set, candidates, draw(9))));
+                    if (draw(4) == 0) parts.push_back(parts.back());
+                }
+                std::shuffle(parts.begin(), parts.end(), random);
+                for (const auto &part : parts) BOOST_REQUIRE_EQUAL(faults_in(several.apply(WireMessage{b.polls[slot].first, part}, now + 1)), 0U);
+                messages += parts.size();
+            }
+            const auto x = one.stats(), y = several.stats();
+            BOOST_REQUIRE(!x.round.open && !y.round.open);
+            BOOST_REQUIRE_EQUAL(x.epoch, y.epoch);
+            BOOST_REQUIRE(standing(x) == standing(y));
+        }
+        const auto &counters = several.counters();
+        BOOST_CHECK_GT(counters.reply_parts_received, 0U);
+        BOOST_CHECK_EQUAL(counters.replies_left_partial + counters.reconstruction_mismatches + counters.peel_contradictions, 0U);
+        BOOST_CHECK_GT(counters.duplicate_replies + counters.stale_replies, 0U);
+        BOOST_CHECK_LE(counters.reply_parts_received, messages);
+    }
+}
+/** §6.6 [v5.47]: every peer sends three quarters of its reply, and then stops or loses the rest. The round
+ * waits for it until the deadline. What came counts as it would in a whole reply, and what didn't come
+ * abstains. The rest, late, votes in no round. */
+BOOST_AUTO_TEST_CASE(what_came_of_a_reply_counts) {
+    auto node = node_with_items(80);
+    const auto round = exchange(node, 1000001);
+    const auto lost = id_range(2, 1);
+    const auto &ids = round.advertised;
+    BOOST_REQUIRE(!part_of(ids, lost).empty());
+    // They vote against every other item.
+    std::vector<ShortId> candidates;
+    for (std::size_t i = 0; i < ids.size(); i += 2) candidates.push_back(ids[i]);
+    for (const auto &[peer, poll] : round.polls) {
+        for (const std::uint64_t part : {3, 0, 2}) {
+            BOOST_CHECK_EQUAL(faults_in(node.apply(WireMessage{peer, frame(message_of(poll, round, foreign_root(), 2, part, ids, candidates))}, 1000002)), 0U);
+        }
+    }
+    auto stats = node.stats();
+    BOOST_REQUIRE(stats.round.open);
+    BOOST_CHECK_EQUAL(stats.items.front().count_in + stats.items.front().count_out, 0U);  // Votes are counted at the end.
+    const auto deadline = stats.round.deadline;
+    BOOST_CHECK_EQUAL(faults_in(node.apply(TimerFired{}, deadline)), 0U);
+    stats = node.stats();
+    BOOST_CHECK_EQUAL(node.counters().replies_left_partial, PEERS);
+    for (const auto &item : stats.items) {
+        const bool came = !lost.contains(item.item), yes = std::binary_search(candidates.begin(), candidates.end(), item.item);
+        BOOST_CHECK_EQUAL(item.count_in, came && yes ? 1U : 0U);
+        BOOST_CHECK_EQUAL(item.count_out, came && !yes ? 1U : 0U);
+    }
+    // The next poll goes to the same peers, while the rest of their first replies is still coming.
+    const auto next = exchange(node, std::max(deadline + 1000000, stats.round.start + 1));
+    const auto before = standing(node.stats());
+    for (std::size_t i = 0; i < next.polls.size(); ++i) {
+        const auto &[peer, poll] = next.polls[i];
+        const auto first = std::find_if(round.polls.begin(), round.polls.end(), [&](const auto &entry) { return entry.first == peer; });
+        BOOST_REQUIRE(first != round.polls.end());
+        const auto now = deadline + 1000001;
+        node.apply(WireMessage{peer, frame(message_of(poll, next, foreign_root(), 1, 0, next.advertised, next.candidates))}, now);
+        BOOST_CHECK_EQUAL(faults_in(node.apply(WireMessage{peer, frame(message_of(first->second, round, foreign_root(), 2, 1, ids, candidates))}, now)), 0U);
+        BOOST_CHECK(standing(node.stats()) == before);
+        BOOST_CHECK(node.stats().round.open);
+        node.apply(WireMessage{peer, frame(message_of(poll, next, foreign_root(), 1, 1, next.advertised, next.candidates))}, now);
+    }
+    stats = node.stats();
+    BOOST_CHECK(!stats.round.open);  // Every second reply is whole.
+    BOOST_CHECK_EQUAL(node.counters().replies_left_partial, PEERS);
+    for (const auto &item : stats.items) {
+        const bool candidate = std::binary_search(next.candidates.begin(), next.candidates.end(), item.item);
+        const auto old = std::find_if(before.begin(), before.end(), [&](const auto &entry) { return std::get<0>(entry) == item.item; });
+        BOOST_CHECK_EQUAL(item.count_in, std::get<2>(*old) + (candidate ? 1 : 0) - (candidate ? 0 : std::get<2>(*old)));
+    }
+}
+/** §6.6 [v5.47]: messages of one reply that disagree. Another root is a fault, and ends the slot. IDs
+ * already read are a duplicate, whether or not the range is the same, and change no vote. */
+BOOST_AUTO_TEST_CASE(parts_that_disagree) {
+    auto node = node_with_items(80);
+    const auto round = exchange(node, 1000001);
+    const auto &[peer, poll] = round.polls.front();
+    const auto send = [&](std::uint8_t split, std::uint64_t part, const std::vector<ShortId> &candidates, std::uint8_t root) {
+        return faults_in(node.apply(WireMessage{peer, frame(message_of(poll, round, foreign_root(root), split, part, round.advertised, candidates))}, 1000002));
+    };
+    BOOST_CHECK_EQUAL(send(2, 1, {}, 0x77), 0U);
+    BOOST_CHECK_EQUAL(send(2, 1, round.advertised, 0x77), 0U);
+    BOOST_CHECK_EQUAL(send(1, 0, round.advertised, 0x77), 0U);
+    BOOST_CHECK_EQUAL(send(3, 3, round.advertised, 0x77), 0U);
+    BOOST_CHECK_EQUAL(send(0, 0, round.advertised, 0x77), 0U);
+    BOOST_CHECK_EQUAL(node.counters().duplicate_replies, 4U);
+    BOOST_CHECK_EQUAL(send(2, 2, round.advertised, 0x78), 1U);
+    BOOST_CHECK_EQUAL(send(2, 3, round.advertised, 0x77), 0U);  // The slot is over.
+    BOOST_CHECK_EQUAL(node.counters().duplicate_replies, 5U);
+    const auto deadline = node.stats().round.deadline;
+    node.apply(TimerFired{}, deadline);
+    for (const auto &item : node.stats().items) {
+        BOOST_CHECK_EQUAL(item.count_in, 0U);
+        BOOST_CHECK_EQUAL(item.count_out, 0U);  // One vote of 37 moves no counter.
+    }
+}
+/** §12 [v5.47]: 37 peers each leave a reply unfinished, and each message is an undecodable sketch, which is
+ * the most a peer can have this node keep. One residual is kept for a peer, as for a whole reply, and
+ * beside it only which ranges came. It all goes with the round. */
+BOOST_AUTO_TEST_CASE(unfinished_replies_hold_little) {
+    auto node = node_with_items(80);
+    const auto round = exchange(node, 1000001);
+    constexpr std::uint8_t SPLIT = 5;
+    constexpr std::size_t CELLS = 1000;
+    std::vector<ShortId> far;
+    for (std::uint64_t i = 0; i < 200000; ++i) far.push_back(id_of(tx(1000000 + i)));
+    std::sort(far.begin(), far.end());
+    std::uint64_t received{};
+    std::vector<SetSection> sections;
+    for (std::uint64_t part = 0; part + 1 < 1U << SPLIT; ++part) sections.push_back(sketch_section(part_of(far, id_range(SPLIT, part)), CELLS));
+    for (const auto &[peer, poll] : round.polls) {
+        for (std::uint64_t part = 0; part + 1 < 1U << SPLIT; ++part) {
+            SetReply reply;
+            reply.header = poll.header;
+            reply.root_vote = foreign_root();
+            reply.split = SPLIT;
+            reply.part = part;
+            reply.set = sections[part];
+            reply.candidates.size = reply.set.size;
+            reply.candidates.form = SectionForm::same;
+            const auto bytes = frame(reply);
+            received += bytes.size();
+            node.apply(WireMessage{peer, bytes}, 1000002);
+        }
+    }
+    const auto stats = node.stats();
+    BOOST_REQUIRE(stats.round.open);
+    BOOST_CHECK_EQUAL(stats.round.retained_reply_cells, PEERS * CELLS);
+    const auto held = allocation(stats, "reply_progress")->variable_bytes;
+    BOOST_TEST_MESSAGE("37 unfinished replies, " << received << " bytes received: " << held << " bytes of progress, "
+                       << stats.round.retained_reply_cells * sizeof(IndexedCell) << " of residuals");
+    BOOST_CHECK_LT(held, PEERS * ((1U << SPLIT) * 64 + 1024));
+    node.apply(TimerFired{}, stats.round.deadline);
+    BOOST_CHECK_EQUAL(allocation(node.stats(), "reply_progress")->variable_bytes, 0U);
+    BOOST_CHECK_EQUAL(node.stats().round.retained_reply_cells, 0U);
+}
+namespace {
+/** The messages that answer one poll by a peer that shares nothing with `node`. */
+std::vector<SetReply> answers_to_stranger(SnowstormNode &node, PeerId peer, Time now, std::uint8_t nonce) {
+    auto poll = prefix_poll(node.stats(), 100000, 64);
+    std::vector<ShortId> theirs;
+    for (std::uint64_t i = 0; i < 100000; ++i) theirs.push_back(id_of(tx(50000000 + i)));
+    poll.header.version = WIRE_VERSION_DIFFERENCES;
+    poll.candidate_count = poll.set_size;
+    poll.cells = cells_of(theirs, 64);
+    poll.nonce.fill(nonce);
+    std::vector<SetReply> replies;
+    for (const auto &action : node.apply(WireMessage{peer, frame(poll)}, now)) {
+        const auto *send = std::get_if<Send>(&action);
+        if (send == nullptr) continue;
+        const auto parsed = parse(send->bytes);
+        BOOST_REQUIRE(parsed.error == ParseError::ok);
+        if (const auto *reply = std::get_if<SetReply>(&*parsed.message)) replies.push_back(*reply);
+    }
+    return replies;
+}
+Bytes to_bytes_of_sets(SetReply reply) {
+    reply.header = {};
+    reply.header.version = WIRE_VERSION_DIFFERENCES;
+    reply.header.epoch = 1;
+    reply.set.check = reply.candidates.check = {};
+    return frame(reply);
+}
+} // namespace
+/** §6.4 [v5.47]: a budget that pays for some of a reply's messages sends those, each whole. Which ranges
+ * they are follows from the nonce, so asking again brings others. */
+BOOST_AUTO_TEST_CASE(a_budget_pays_for_some_of_a_reply) {
+    const auto start = [](std::uint64_t node_burst) {
+        auto config = base_config(1, Config{}.max_set_size);
+        config.responder_budget = {UINT64_MAX / 4, UINT64_MAX / 4, 0, UINT64_MAX / 4, node_burst};
+        SnowstormNode node(config);
+        for (PeerId peer = 1; peer <= PEERS; ++peer) node.apply(PeerConnected{peer, {WIRE_VERSION_DIFFERENCES, 100, true}}, 0);
+        std::vector<AdmittedEntry> entries;
+        for (std::uint64_t i = 0; i < 700000; ++i) entries.push_back({tx(1 + i), 1 + i});
+        node.apply(tip_event(std::move(entries)), 1);
+        return node;
+    };
+    auto rich = start(UINT64_MAX / 4);
+    // The first calls may only extend the set's cells: see a_set_larger.
+    const auto settled = [](SnowstormNode &node, Time &now, std::uint8_t nonce) {
+        std::vector<SetReply> replies;
+        for (int call = 0; replies.empty() && call < 60; ++call) replies = answers_to_stranger(node, 1, now += 1000000, nonce);
+        BOOST_REQUIRE(!replies.empty());
+        return replies;
+    };
+    Time now = 1;
+    const auto whole = settled(rich, now, 1);
+    BOOST_REQUIRE_GT(whole.size(), 2U);
+    std::uint64_t covered{};
+    for (const auto &reply : whole) covered += id_range(reply.split, reply.part).last - id_range(reply.split, reply.part).first + 1;
+    BOOST_CHECK_EQUAL(covered, 0U);  // All 2^64.
+    BOOST_CHECK_EQUAL(rich.counters().replies_cut_by_budget, 0U);
+
+    // This poll costs about 775,000 units with the room for one message, and listing 700,000 IDs as many.
+    auto poor = start(1200000);
+    std::set<std::uint64_t> firsts;
+    now = 1;
+    for (std::uint8_t nonce = 1; nonce <= 8; ++nonce) {
+        const auto some = settled(poor, now, nonce);
+        BOOST_CHECK_LT(some.size(), whole.size());
+        for (const auto &reply : some) {
+            const auto same = std::find_if(whole.begin(), whole.end(), [&](const auto &other) { return other.split == reply.split && other.part == reply.part; });
+            BOOST_REQUIRE(same != whole.end());
+            BOOST_CHECK(to_bytes_of_sets(*same) == to_bytes_of_sets(reply));
+            firsts.insert(reply.part);
+        }
+    }
+    BOOST_CHECK_GT(poor.counters().replies_cut_by_budget, 0U);
+    BOOST_CHECK_GT(firsts.size(), 1U);
+}
+/** §12 [v5.47]: a peer may cut its reply as finely as it likes. The work follows the bytes it sends and the
+ * set once over, and not the set for each message. Each of 16,384 messages names an ID of its own, which
+ * changes Ref. */
+BOOST_AUTO_TEST_CASE(a_reply_cut_very_fine_costs_little) {
+    const auto took = [](std::uint64_t items) {
+        auto node = [&] {
+            SnowstormNode out(base_config(1, Config{}.max_set_size));
+            for (PeerId peer = 1; peer <= PEERS; ++peer) out.apply(PeerConnected{peer, {WIRE_VERSION_DIFFERENCES, 100, true}}, 0);
+            std::vector<AdmittedEntry> entries;
+            for (std::uint64_t i = 0; i < items; ++i) entries.push_back({tx(1 + i), 1 + i});
+            out.apply(tip_event(std::move(entries)), 1);
+            return out;
+        }();
+        const auto round = exchange(node, 1000001);
+        const auto &[peer, poll] = round.polls.front();
+        constexpr std::uint8_t SPLIT = 14;
+        std::vector<Bytes> parts;
+        for (std::uint64_t part = 0; part < 1U << SPLIT; ++part) {
+            const auto range = id_range(SPLIT, part);
+            auto theirs = std::vector<ShortId>(std::lower_bound(round.advertised.begin(), round.advertised.end(), range.first),
+                                               std::upper_bound(round.advertised.begin(), round.advertised.end(), range.last));
+            theirs.insert(std::lower_bound(theirs.begin(), theirs.end(), range.first + 12345), range.first + 12345);
+            SetReply reply;
+            reply.header = poll.header;
+            reply.root_vote = foreign_root();
+            reply.split = SPLIT;
+            reply.part = part;
+            reply.set = sketch_section(theirs, 4);
+            reply.candidates = {theirs.size(), SectionForm::same, 0, {}, {}, {}};
+            parts.push_back(frame(reply));
+        }
+        const auto start = std::chrono::steady_clock::now();
+        for (const auto &part : parts) node.apply(WireMessage{peer, part}, 1000002);
+        const auto milliseconds = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+        BOOST_CHECK_EQUAL(node.counters().reply_parts_received, parts.size());
+        BOOST_CHECK_EQUAL(node.counters().fallback_decoded_full, parts.size());
+        BOOST_TEST_MESSAGE(items << " items: " << parts.size() << " messages took " << milliseconds << " ms");
+        return milliseconds;
+    };
+    // Reading Ref for each message would take 16,384 times 200,000 steps, some 20 s.
+    BOOST_CHECK_LT(took(200000), 5000);
+}
+namespace {
+struct Convergence {
+    int rounds{};               // Until every reply of a round came whole and decoded.
+    std::size_t messages{};     // Of one reply in that round.
+    std::uint64_t bytes{};
+    double handling{}, slowest{};  // Milliseconds of the poller for all of that reply, and for one message.
+    double building{};          // Milliseconds of the responder for it.
+};
+/** Two nodes that hold `common` and `apart`/2 more each, and never fetch. One polls, and the other answers
+ * every one of its 7 polls. */
+Convergence converge(std::uint64_t common, std::uint64_t apart, int limit, std::uint64_t salt = 0) {
+    constexpr PeerId K = 7;
+    const auto make = [&](std::uint64_t seed) {
+        auto config = base_config(seed + 2 * salt, Config{}.max_set_size);
+        config.sample_size = K;
+        SnowstormNode node(config);
+        for (PeerId peer = 1; peer <= K; ++peer) node.apply(PeerConnected{peer, {WIRE_VERSION_DIFFERENCES, 100, true}}, 0);
+        std::vector<AdmittedEntry> entries;
+        for (std::uint64_t i = 0; i < common; ++i) entries.push_back({tx(salt * 10000000000 + 1 + i), 1 + i});
+        for (std::uint64_t i = 0; i < apart / 2; ++i) entries.push_back({tx(salt * 10000000000 + seed * 100000000 + i), common + 1 + i});
+        node.apply(tip_event(std::move(entries)), 1);
+        return node;
+    };
+    auto poller = make(1), responder = make(2);
+    const auto milliseconds = [](auto work) {
+        const auto start = std::chrono::steady_clock::now();
+        work();
+        return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+    };
+    // A node keeps its own set encoded as bodies come. Here they came at once, so the first polls pay for it.
+    Time began = 1;
+    for (bool answered = false; !answered;) {
+        began += 1000000;
+        BOOST_REQUIRE_LT(began, 1000000000);
+        const auto abstained = responder.counters().responder_budget_abstentions + responder.counters().node_budget_abstentions;
+        responder.apply(WireMessage{1, frame(prefix_poll(responder.stats(), common + apart, WIRE_MAX_CELLS))}, began);
+        answered = responder.counters().responder_budget_abstentions + responder.counters().node_budget_abstentions == abstained;
+    }
+    // Rounds are at most 16 s long. The polls come 100 ms apart: at one instant a node pays for four (§12).
+    for (int step = 1; step <= limit; ++step) {
+        const Time now = began + 20000000 * static_cast<Time>(step);
+        std::vector<Send> polls;
+        for (auto &action : poller.apply(TimerFired{}, now)) if (auto *send = std::get_if<Send>(&action)) polls.push_back(std::move(*send));
+        BOOST_REQUIRE_EQUAL(polls.size(), K);
+        Convergence out{step, 0, 0, 0, 0, 0};
+        std::size_t whole{};
+        for (std::size_t i = 0; i < polls.size(); ++i) {
+            Actions answers;
+            const auto building = milliseconds([&] { answers = responder.apply(WireMessage{polls[i].peer, polls[i].bytes}, now + 100000 * static_cast<Time>(i)); });
+            std::vector<Bytes> messages;
+            for (auto &action : answers) if (auto *send = std::get_if<Send>(&action); send != nullptr && send->bytes[1] == static_cast<Byte>(Kind::reply)) messages.push_back(std::move(send->bytes));
+            const auto decoded = poller.counters();
+            // The last reply also ends the round, which is measure_reply's subject. The third is taken: by
+            // then both nodes keep their encodings.
+            const bool counted = i == 2;
+            double all{};
+            std::size_t bytes{};
+            for (const auto &message : messages) {
+                BOOST_REQUIRE_LE(message.size(), MAX_MESSAGE_BYTES);
+                const auto took = milliseconds([&] { BOOST_REQUIRE_EQUAL(faults_in(poller.apply(WireMessage{polls[i].peer, message}, now + 2)), 0U); });
+                all += took;
+                bytes += message.size();
+                if (!counted) continue;
+                out.bytes += message.size();
+                out.handling += took;
+                out.slowest = std::max(out.slowest, took);
+            }
+            BOOST_TEST_MESSAGE("    reply " << i << ": " << messages.size() << " messages, " << bytes << " bytes, " << all << " ms, built in " << building << " ms, known now "
+                               << poller.stats().reference.size() - common - apart / 2 << "; slot " << [&] {
+                                      const auto stats = poller.stats();
+                                      std::string out;
+                                      for (const auto &slot : stats.round.slots) if (slot.peer == polls[i].peer) out = std::to_string(int(slot.state)) + "/" + std::to_string(int(slot.cause));
+                                      return out;
+                                  }() << "; messages decoded whole " << poller.counters().fallback_decoded_full - decoded.fallback_decoded_full);
+            if (counted) { out.messages = messages.size(); out.building = building; }
+            const auto &after = poller.counters();
+            whole += !messages.empty() && after.fallback_undecoded == decoded.fallback_undecoded && after.fallback_decoded_partial == decoded.fallback_decoded_partial;
+        }
+        const auto &there = responder.counters();
+        BOOST_TEST_MESSAGE("  round " << step << ": poll of " << polls[0].bytes.size() << " bytes, reply of " << out.messages << " messages and " << out.bytes << " bytes, " << whole
+                           << " of 7 whole; cut by budget " << there.replies_cut_by_budget << ", abstentions " << there.responder_budget_abstentions + there.node_budget_abstentions);
+        if (whole == K && !poller.stats().round.open) return out;
+    }
+    return {};
+}
+} // namespace
+/** §§6.4, 6.8 [v5.47]: two nodes 150,000 transactions apart, more than one message decodes, of 575,000 each,
+ * more than it lists. The replies grow to what it takes within a few rounds, and then all of them decode. */
+BOOST_AUTO_TEST_CASE(a_difference_past_one_message_decodes_whole) {
+    const auto result = converge(500000, 150000, 16);
+    BOOST_TEST_MESSAGE("after " << result.rounds << " rounds: " << result.messages << " messages, " << result.bytes << " bytes");
+    BOOST_CHECK_GT(result.rounds, 0);
+    BOOST_CHECK_GT(result.messages, 1U);
+}
+/** Not run by default: the cost of a whole reply over real messages, at each side.
+ *   COMMON=1000000 DIFFERENCES=262000 snowstorm-impl-tests --run_test=snowstorm_impl_node/measure_parts --log_level=message */
+BOOST_AUTO_TEST_CASE(measure_parts, *boost::unit_test::disabled()) {
+    const auto env = [](const char *name, std::uint64_t fallback) {
+        const char *value = std::getenv(name);
+        return value != nullptr ? std::strtoull(value, nullptr, 10) : fallback;
+    };
+    const auto common = env("COMMON", 300000), apart = env("DIFFERENCES", 262000);
+    const auto result = converge(common, apart, 24, env("SALT", 0));
+    BOOST_TEST_MESSAGE(apart << " differences, " << common << " in common: whole after " << result.rounds << " rounds, in " << result.messages << " messages, " << result.bytes
+                             << " bytes; built in " << result.building << " ms, handled in " << result.handling << " ms, the slowest message " << result.slowest << " ms");
+}
+/** §§8.3, 8.4: a network of both versions where an old peer has more exclusions than its reply can list,
+ * and abstains. A round that polls enough new peers still counts, for less the fewer they are. Of 37
+ * polled, a batch freezes in 3 rounds with none silent, 5 with 6, 36 with 10, about 260 with 13, and
+ * never with 14, though a round needs only 23 matches to succeed. */
+BOOST_AUTO_TEST_CASE(new_nodes_agree_while_enough_of_them_are_polled) {
+    const auto freezes = [](std::size_t silent) {
+        SnowstormNode node(base_config(1));
+        for (PeerId peer = 1; peer <= PEERS; ++peer) {
+            node.apply(PeerConnected{peer, {peer <= silent ? WIRE_VERSION : WIRE_VERSION_DIFFERENCES, 100, true}}, 0);
+        }
+        node.apply(tip_event({{tx(1), 1}, {tx(2), 2}}), 1);
+        Time now = 1;
+        for (int step = 1; step <= 500; ++step) {
+            now += 1000000;
+            const auto round = exchange(node, now);
+            for (const auto &[peer, poll] : round.polls) {
+                const Message answer = peer <= silent ? Message{ReplyAbstain{poll.header, AbstainReason::resource_limited}}
+                                                      : Message{ReplyMatch{poll.header, candidate_proof(poll.nonce, round.candidates)}};
+                for (const auto &action : node.apply(WireMessage{peer, frame(answer)}, now + 1)) if (std::get_if<Frozen>(&action)) return step;
+            }
+        }
+        return 0;
+    };
+    BOOST_CHECK_EQUAL(freezes(0), 3);
+    BOOST_CHECK_EQUAL(freezes(6), 5);
+    BOOST_CHECK_EQUAL(freezes(10), 36);
+    BOOST_CHECK_GT(freezes(13), 36);
+    BOOST_CHECK_EQUAL(freezes(14), 0);
+}
+/** Nodes of both versions agree with each other whatever the mix, and nobody is faulted. */
+BOOST_AUTO_TEST_CASE(old_and_new_nodes_agree_on_one_batch) {
+    for (const std::size_t old : {std::size_t{0}, std::size_t{1}, std::size_t{5}, std::size_t{9}, std::size_t{10}}) {
+        Net net(10, 3, {}, PEERS, {}, [old](std::size_t node) { return node >= old; });
+        // A double spend, and a body only half of them start with.
+        const OutPointKey coin{make_id(77, 3), 0};
+        const auto left = spender(1, coin), right = spender(2, coin);
+        for (std::size_t i = 0; i < 10; ++i) {
+            std::vector<TxHandle> bodies{tx(3), tx(4), i < 6 ? left : right};
+            if (i % 2 == 0) bodies.push_back(tx(5));
+            net.tip(i, bodies);
+        }
+        BOOST_REQUIRE(net.run(120000000, [&] {
+            return std::all_of(net.frozen.begin(), net.frozen.end(), [](const auto &list) { return !list.empty(); });
+        }));
+        for (const auto &list : net.frozen) BOOST_CHECK(list.front().overlay_root == net.frozen[0].front().overlay_root);
+        BOOST_CHECK(net.faults.empty());
+        BOOST_CHECK(net.anomalies.empty());
+    }
+}
+/** §6.8 [v5.46]: what a difference costs to send and to decode, and what a sketch too short for it still
+ * gives. Not run by default. In an optimised build:
+ *   DIFFERENCES=262000 COMMON=1000000 snowstorm-impl-tests --run_test=snowstorm_impl_node/measure_differences \
+ *     --log_level=message
+ * CELLS limits the sketch, 74,892 being what a message holds. */
+BOOST_AUTO_TEST_CASE(measure_differences, *boost::unit_test::disabled()) {
+    const auto env = [](const char *name, std::uint64_t fallback) {
+        const char *value = std::getenv(name);
+        return value != nullptr ? std::strtoull(value, nullptr, 10) : fallback;
+    };
+    const auto count = env("DIFFERENCES", 10000), common = env("COMMON", 0);
+    const auto cells = env("CELLS", detail::make_builtin_sizing_model()->required_symbols(count));
+    std::mt19937_64 random(7);
+    // Half on each side. What both hold cancels, and costs only its encoding.
+    std::vector<ShortId> mine, theirs;
+    for (std::uint64_t i = 0; i < common; ++i) { mine.push_back(random()); theirs.push_back(mine.back()); }
+    for (std::uint64_t i = 0; i < count; ++i) (i % 2 == 0 ? mine : theirs).push_back(random());
+    std::sort(mine.begin(), mine.end());
+    std::sort(theirs.begin(), theirs.end());
+    const auto milliseconds = [](auto work) {
+        const auto start = std::chrono::steady_clock::now();
+        work();
+        return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+    };
+    std::vector<Cell> a, b;
+    const auto encoding = milliseconds([&] { a = cells_of(theirs, cells); });
+    b = cells_of(mine, cells);
+    std::vector<IndexedCell> residual(cells);
+    for (std::size_t i = 0; i < cells; ++i) {
+        residual[i] = {i, a[i]};
+        BOOST_REQUIRE(cell_subtract(residual[i].cell, b[i]) == Error::ok);
+    }
+    const std::size_t claims = 2 * cells + 16;
+    const PeelerCapacity capacity{mine.size() + claims, cells, claims, cells};
+    snowstorm::detail::PeelerEngine peeler(capacity, capacity);
+    std::vector<SignedItem> items(claims);
+    std::vector<DecodeAudit> audits(claims);
+    PeelResult result;
+    DecodePolicy policy;
+    policy.accept = [](void *, const DecodeResult &) noexcept { return Error::ok; };
+    const auto decoding = milliseconds([&] {
+        BOOST_REQUIRE(peeler.reset(mine) == Error::ok);
+        BOOST_REQUIRE(peeler.append_residual(residual) == Error::ok);
+        result = peeler.run(items, audits, policy);
+    });
+    BOOST_TEST_MESSAGE(count << " differences of " << mine.size() << ": " << cells << " cells, " << cells * CELL_BYTES << " bytes, "
+                             << (cells + 74891) / 74892 << " messages; decoded " << result.item_count << (result.done ? " (all)" : " (part)")
+                             << " in " << decoding << " ms; encoding a set from nothing " << encoding << " ms; as a list " << count * 8 << " bytes");
+}
+/** What answering one poll costs the thread that owns the node, and what of the node's work budget it takes.
+ * Not run by default. SIZE transactions are held. The peer's poll agrees, or it is DIFFERENCES apart and
+ * is cold, or knows how far apart it is.
+ *   SIZE=300000 snowstorm-impl-tests --run_test=snowstorm_impl_node/measure_answers --log_level=message */
+BOOST_AUTO_TEST_CASE(measure_answers, *boost::unit_test::disabled()) {
+    const auto env = [](const char *name, std::uint64_t fallback) {
+        const char *value = std::getenv(name);
+        return value != nullptr ? std::strtoull(value, nullptr, 10) : fallback;
+    };
+    const auto size = env("SIZE", 300000), apart = env("DIFFERENCES", 262000);
+    SnowstormNode node(base_config(1, Config{}.max_set_size));
+    for (PeerId peer = 1; peer <= PEERS; ++peer) node.apply(PeerConnected{peer, {WIRE_VERSION_DIFFERENCES, 100, true}}, 0);
+    std::vector<AdmittedEntry> entries;
+    for (std::uint64_t i = 0; i < size; ++i) entries.push_back({tx(1 + i), 1 + i});
+    node.apply(tip_event(std::move(entries)), 1);
+    const auto stats = node.stats();
+    std::vector<ShortId> theirs(stats.advertised_ids.begin() + static_cast<std::ptrdiff_t>(std::min<std::uint64_t>(apart / 2, size)), stats.advertised_ids.end());
+    for (std::uint64_t i = 0; i < apart / 2; ++i) theirs.push_back(id_of(tx(7000000000 + i)));
+    std::sort(theirs.begin(), theirs.end());
+    Time now = 1;
+    const auto measure = [&](const char *name, bool agrees, std::size_t cells) {
+        auto poll = prefix_poll(stats, theirs.size(), cells);
+        poll.header.version = WIRE_VERSION_DIFFERENCES;
+        poll.candidate_count = poll.set_size;
+        if (agrees) poll.root = stats.working_root;
+        else poll.cells = cells_of(theirs, cells);
+        const auto message = frame(poll);
+        double took{};
+        std::uint64_t units{}, bytes{}, answers{};
+        // The first ones pay for encodings that are kept.
+        for (int i = 0; i < 40 && answers < 6; ++i) {
+            now += 5000000;
+            node.apply(TimerFired{}, now);
+            const auto start = std::chrono::steady_clock::now();
+            const auto actions = node.apply(WireMessage{static_cast<PeerId>(1 + i % 37), message}, now);
+            const auto one = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+            std::uint64_t sent{};
+            for (const auto &action : actions) if (const auto *send = std::get_if<Send>(&action); send != nullptr && (send->bytes[1] == 1 || send->bytes[1] == 2)) sent += send->bytes.size();
+            if (sent == 0) continue;
+            if (++answers < 6) continue;
+            took = one;
+            bytes = sent;
+            // The bucket was full before.
+            units = std::max<std::uint64_t>(std::uint64_t{1} << 22, 4 * (64 + std::max<std::uint64_t>(262112, size) + 2 * WIRE_MAX_CELLS)) - node.stats().node_responder_budget;
+        }
+        BOOST_TEST_MESSAGE(size << " held, " << name << ": poll of " << message.size() << " bytes, answer of " << bytes << " bytes, " << took << " ms, " << units << " units");
+    };
+    measure("agrees", true, 16);
+    measure("apart, cold poll", false, 16);
+    measure("apart, 100 cells", false, 100);
+    measure("apart, full poll", false, 74880);
+}
+/** What a hostile peer's reply bytes cost the thread that owns the node. Not run by default. One peer
+ * answers its poll in the worst ways known, with a set of SIZE behind it, and MB per second is its bytes
+ * over the time they took. A peer has one poll to answer in a round, so all but "repeated" are also
+ * bounded by one reply for each. "repeated" withholds a range, which keeps the poll open, and sends one
+ * message again and again: only the host's byte limit bounds it.
+ *   SIZE=300000 snowstorm-impl-tests --run_test=snowstorm_impl_node/measure_hostile_replies --log_level=message */
+BOOST_AUTO_TEST_CASE(measure_hostile_replies, *boost::unit_test::disabled()) {
+    const char *value = std::getenv("SIZE");
+    const std::uint64_t size = value != nullptr ? std::strtoull(value, nullptr, 10) : 300000;
+    const auto invented = [](std::uint64_t count) {
+        std::vector<ShortId> ids;
+        for (std::uint64_t i = 0; i < count; ++i) ids.push_back(id_of(tx(7000000000 + i)));
+        std::sort(ids.begin(), ids.end());
+        return ids;
+    };
+    const char *only = std::getenv("ONLY");
+    const auto run = [&](const char *name, const auto &make, bool spent = false) {
+        if (only != nullptr && std::string_view(name) != only) return;
+        SnowstormNode node(base_config(1, Config{}.max_set_size));
+        for (PeerId peer = 1; peer <= PEERS; ++peer) node.apply(PeerConnected{peer, {WIRE_VERSION_DIFFERENCES, 100, true}}, 0);
+        std::vector<AdmittedEntry> entries;
+        for (std::uint64_t i = 0; i < size; ++i) entries.push_back({tx(1 + i), 1 + i});
+        node.apply(tip_event(std::move(entries)), 1);
+        const auto round = exchange(node, 1000001);
+        const auto &[peer, poll] = round.polls.front();
+        std::vector<Bytes> frames;
+        std::uint64_t bytes{};
+        for (auto &reply : make(round, poll)) {
+            reply.header = poll.header;
+            reply.root_vote = foreign_root();
+            frames.push_back(frame(reply));
+            bytes += frames.back().size();
+        }
+        if (spent) {
+            // The last quarter first, untimed: more IDs than one peer may have outstanding (§12).
+            SetReply first;
+            first.header = poll.header;
+            first.root_vote = foreign_root();
+            first.split = 2;
+            first.part = 3;
+            first.set.form = SectionForm::list;
+            for (std::uint64_t i = 0; i < 70000; ++i) first.set.added.push_back(id_range(2, 3).first + 1000 * i);
+            first.set.size = first.candidates.size = first.set.added.size();
+            first.candidates.form = SectionForm::same;
+            node.apply(WireMessage{peer, frame(first)}, 1000002);
+        }
+        // Processor time, so that other programs don't count.
+        const auto start = std::clock();
+        for (const auto &message : frames) node.apply(WireMessage{peer, message}, 1000002);
+        const auto took = 1000.0 * static_cast<double>(std::clock() - start) / CLOCKS_PER_SEC;
+        BOOST_TEST_MESSAGE(size << " held, " << name << ": " << frames.size() << " messages, " << bytes << " bytes, " << took << " ms, "
+                           << static_cast<double>(bytes) / 1000 / took << " MB/s; duplicates " << node.counters().duplicate_replies << ", IDs known more "
+                           << node.stats().reference.size() - size);
+    };
+    const auto part = [](std::uint8_t split, std::uint64_t number, SetSection set, SetSection candidates) {
+        SetReply reply;
+        reply.split = split;
+        reply.part = number;
+        reply.set = std::move(set);
+        reply.candidates = std::move(candidates);
+        return reply;
+    };
+    const auto same = [](const SetSection &set) { SetSection out; out.size = set.size; out.form = SectionForm::same; return out; };
+    // Three quarters of a reply: the poll stays open, and the peer's 8 MiB at once hold no more.
+    const auto sketches = [&](std::uint64_t unknown, bool both) {
+        return [=](const Exchange &round, const Poll &) {
+            std::vector<SetReply> out;
+            const auto far = invented(unknown);
+            for (std::uint64_t number = 0; number < 3; ++number) {
+                const auto range = id_range(2, number);
+                auto theirs = part_of(round.advertised, range);
+                const auto more = part_of(far, range);
+                theirs.insert(theirs.end(), more.begin(), more.end());
+                std::sort(theirs.begin(), theirs.end());
+                auto set = sketch_section(theirs, both ? WIRE_MAX_CELLS / 2 - 10 : WIRE_MAX_CELLS - 10);
+                auto candidates = both ? set : same(set);
+                out.push_back(part(2, number, std::move(set), std::move(candidates)));
+            }
+            return out;
+        };
+    };
+    run("undecodable, one sketch", sketches(2000000, false));
+    run("undecodable, two sketches", sketches(2000000, true));
+    run("decodable, all invented", sketches(330000, false));
+    run("half decodable, two sketches", sketches(170000, true));
+    run("decodable, all invented, no new IDs allowed", sketches(330000, false), true);
+    run("half decodable, two sketches, no new IDs allowed", sketches(170000, true), true);
+    run("lists, all invented", [&](const Exchange &, const Poll &) {
+        std::vector<SetReply> out;
+        const auto far = invented(1000000);
+        for (std::uint64_t number = 0; number < 3; ++number) {
+            auto set = list_section(part_of(far, id_range(2, number)));
+            auto candidates = same(set);
+            out.push_back(part(2, number, std::move(set), std::move(candidates)));
+        }
+        return out;
+    });
+    for (const bool sketched : {true, false}) {
+        run(sketched ? "repeated, sketch" : "repeated, list", [&](const Exchange &, const Poll &) {
+            const auto far = part_of(invented(1000000), id_range(2, 0));
+            auto set = sketched ? sketch_section(far, WIRE_MAX_CELLS - 10) : list_section(far);
+            auto candidates = same(set);
+            return std::vector<SetReply>(20, part(2, 0, std::move(set), std::move(candidates)));
+        });
+    }
+    run("16,383 small sketches, each with an ID of its own", [&](const Exchange &round, const Poll &) {
+        std::vector<SetReply> out;
+        for (std::uint64_t number = 0; number + 1 < 1U << 14; ++number) {
+            const auto range = id_range(14, number);
+            auto theirs = std::vector<ShortId>(std::lower_bound(round.advertised.begin(), round.advertised.end(), range.first),
+                                               std::upper_bound(round.advertised.begin(), round.advertised.end(), range.last));
+            theirs.insert(std::lower_bound(theirs.begin(), theirs.end(), range.first + 12345), range.first + 12345);
+            auto set = sketch_section(theirs, 4);
+            auto candidates = same(set);
+            out.push_back(part(14, number, std::move(set), std::move(candidates)));
+        }
+        return out;
+    });
+}
+/** What hostile peers cost the other 37 - HOSTILE in one round. Not run by default. A node holds SIZE
+ * transactions and has lately admitted RATE a second. Each honest peer differs by RATE / 2, or by APART. The
+ * hostile replies come first, each the dearest known at 6.3 MB, and all replies are there at once. They are read
+ * as they came, and then by ReplyOrder. FITTED=1 has them just small enough not to wait. UNPROVEN=1 has the hostile peers' claims already come to nothing.
+ * Times are the processor's.
+ *   SIZE=300000 RATE=1000 HOSTILE=7 snowstorm-impl-tests --run_test=snowstorm_impl_node/measure_attack --log_level=message */
+BOOST_AUTO_TEST_CASE(measure_attack, *boost::unit_test::disabled()) {
+    const auto env = [](const char *name, std::uint64_t fallback) {
+        const char *value = std::getenv(name);
+        return value != nullptr ? std::strtoull(value, nullptr, 10) : fallback;
+    };
+    const auto size = env("SIZE", 300000), rate = env("RATE", 1000), hostile = env("HOSTILE", 7), apart = env("APART", std::max<std::uint64_t>(rate / 2, 2));
+    // Four messages, each of two sketches with 28 bytes for a cell.
+    const auto expected = std::min<std::uint64_t>(6400000, 65536 + static_cast<std::uint64_t>(24.4 * 4 * static_cast<double>(rate)));
+    const bool fitted = env("FITTED", 0) != 0;
+    const auto hostile_cells = fitted ? static_cast<std::size_t>((expected / 4 - 200) / 56) : WIRE_MAX_CELLS / 2 - 10;
+    const auto fresh = [](std::uint64_t from, std::uint64_t count) {
+        std::vector<ShortId> ids;
+        for (std::uint64_t i = 0; i < count; ++i) ids.push_back(id_of(tx(from + i)));
+        return ids;
+    };
+    // What honest peers have and the node lacks is the same for all of them.
+    const auto news = fresh(5000000000, apart / 2), invented = fresh(7000000000, hostile_cells * 4 * 170000 / 149700);
+    for (const bool ordered : {false, true}) {
+        SnowstormNode node(base_config(1, Config{}.max_set_size));
+        for (PeerId peer = 1; peer <= PEERS; ++peer) node.apply(PeerConnected{peer, {WIRE_VERSION_DIFFERENCES, 100, true}}, 0);
+        std::vector<AdmittedEntry> entries;
+        for (std::uint64_t i = 0; i < size; ++i) entries.push_back({tx(1 + i), 1 + i});
+        node.apply(tip_event(std::move(entries)), 1);
+        const auto round = exchange(node, 1000001);
+        const auto split = static_cast<std::uint8_t>(apart > 60000 ? 2 : 0);
+        std::deque<std::pair<PeerId, Bytes>> frames;
+        std::uint64_t honest_bytes{};
+        const auto answer = [&](PeerId peer, const Poll &poll, std::vector<ShortId> theirs, std::uint8_t parts, std::size_t cells, bool both, std::uint64_t most) {
+            std::sort(theirs.begin(), theirs.end());
+            for (std::uint64_t number = 0; number < std::min(most, std::uint64_t{1} << parts); ++number) {
+                SetReply reply;
+                reply.header = poll.header;
+                reply.root_vote = foreign_root();
+                reply.split = parts;
+                reply.part = number;
+                reply.set = sketch_section(part_of(theirs, id_range(parts, number)), cells);
+                reply.candidates = reply.set;
+                if (!both) { reply.candidates = {}; reply.candidates.size = reply.set.size; reply.candidates.form = SectionForm::same; }
+                frames.emplace_back(peer, frame(reply));
+            }
+        };
+        for (std::uint64_t i = 0; i < hostile; ++i) {
+            auto theirs = round.advertised;
+            theirs.insert(theirs.end(), invented.begin(), invented.end());
+            // Three of four of the largest messages are 6.3 MB, and the peer's limit holds no more at once.
+            answer(round.polls[i].first, round.polls[i].second, std::move(theirs), 2, hostile_cells, true, fitted ? 4 : 3);
+        }
+        for (std::uint64_t i = hostile; i < round.polls.size(); ++i) {
+            // Each lacks others of the node's.
+            std::vector<ShortId> theirs;
+            const auto step = std::max<std::uint64_t>(2, size / std::max<std::uint64_t>(apart - apart / 2, 1));
+            for (std::size_t at = 0; at < round.advertised.size(); ++at) if (at % step != i % step) theirs.push_back(round.advertised[at]);
+            theirs.insert(theirs.end(), news.begin(), news.end());
+            const auto cells = std::min<std::size_t>(WIRE_MAX_CELLS - 10, static_cast<std::size_t>(static_cast<double>(apart) * 24.4 / 28 / (1 << split)) + 32);
+            const auto from = frames.size();
+            answer(round.polls[i].first, round.polls[i].second, std::move(theirs), split, cells, false, 4);
+            for (auto at = from; at < frames.size(); ++at) honest_bytes += frames[at].second.size();
+        }
+        ReplyOrder order;
+        std::vector<std::pair<PeerId, PollId>> polls;
+        for (const auto &[peer, poll] : round.polls) polls.emplace_back(peer, poll.header.poll_id);
+        order.round_opened(polls);
+        for (std::uint64_t i = 0; i < 4 * rate; ++i) order.admitted(1000002 - static_cast<Time>(i % 3000000) + 0);
+        for (std::uint64_t i = 0; i < hostile * 1000 * env("UNPROVEN", 0); ++i) order.fetched(round.polls[i % hostile].first, false);
+        const auto is_hostile = [&](PeerId peer) { return std::any_of(round.polls.begin(), round.polls.begin() + static_cast<std::ptrdiff_t>(hostile), [&](const auto &poll) { return poll.first == peer; }); };
+        double all{}, theirs{}, before{}, honest_done{};
+        const auto read = [&](PeerId peer, const Bytes &bytes) {
+            const auto start = std::clock();
+            node.apply(WireMessage{peer, bytes}, 1000002);
+            const auto took = 1000.0 * static_cast<double>(std::clock() - start) / CLOCKS_PER_SEC;
+            all += took;
+            if (is_hostile(peer)) { theirs += took; return; }
+            honest_done = all;
+            before = theirs;
+        };
+        if (!ordered) {
+            for (const auto &[peer, bytes] : frames) read(peer, bytes);
+        } else {
+            for (auto &[peer, bytes] : frames) {
+                order.arrived(peer, bytes);
+                if (order.expected(peer, bytes, 1000002)) read(peer, bytes);
+                else order.wait({peer, std::move(bytes), 0});
+            }
+            while (const auto next = order.next(1000002, true, false)) read(next->peer, next->frame);
+        }
+        BOOST_TEST_MESSAGE(size << " held, " << rate << " tx/s, " << hostile << " hostile, honest " << apart << " apart (" << honest_bytes / (PEERS - hostile) << " bytes), expected "
+                           << order.allowance(1000002) << ": " << (ordered ? "ordered" : "as they came") << ": all honest read after " << honest_done << " ms, of it hostile " << before
+                           << "; hostile in all " << theirs);
+    }
+}
+/** What handling a whole reply costs, and not only its decode. Not run by default. A node tracks SIZE
+ * transactions, half of them voted for, and seven peers each answer with CELLS cells of a set that holds
+ * OPEN bodies the node has but hasn't cut into its round, and UNKNOWN that it lacks. Each call is timed.
+ *   SIZE=300000 OPEN=40000 CELLS=53500 snowstorm-impl-tests --run_test=snowstorm_impl_node/measure_reply \
+ *     --log_level=message */
+BOOST_AUTO_TEST_CASE(measure_reply, *boost::unit_test::disabled()) {
+    const auto env = [](const char *name, std::uint64_t fallback) {
+        const char *value = std::getenv(name);
+        return value != nullptr ? std::strtoull(value, nullptr, 10) : fallback;
+    };
+    const auto size = env("SIZE", 300000), open = env("OPEN", 40000), unknown = env("UNKNOWN", 0), cells = env("CELLS", 53500), rounds = env("ROUNDS", 2);
+    constexpr PeerId K = 7;
+    auto config = base_config(1, Config{}.max_set_size);
+    config.sample_size = K;
+    SnowstormNode node(config);
+    const auto timed = [&](const std::string &what, const Event &event, Time now) {
+        const auto start = std::chrono::steady_clock::now();
+        auto actions = node.apply(event, now);
+        const std::chrono::duration<double, std::milli> took = std::chrono::steady_clock::now() - start;
+        const auto &counters = node.counters();
+        BOOST_TEST_MESSAGE(what << ": " << took.count() << " ms, " << actions.size() << " actions; replies decoded whole " << counters.fallback_decoded_full
+                                << ", in part " << counters.fallback_decoded_partial << ", not " << counters.fallback_undecoded);
+        return actions;
+    };
+    for (PeerId peer = 1; peer <= K; ++peer) node.apply(PeerConnected{peer, {WIRE_VERSION_DIFFERENCES, 100, true}}, 0);
+    std::vector<AdmittedEntry> entries;
+    std::vector<ShortId> theirs;
+    for (std::uint64_t i = 0; i < size; ++i) { const auto body = tx(1 + i); entries.push_back({body, 1 + i}); theirs.push_back(id_of(body)); }
+    timed("tip", tip_event(std::move(entries)), 1);
+    Time now = 1;
+    for (std::uint64_t round = 0; round < rounds; ++round) {
+        now += 10000000;
+        const auto asked = exchange(node, now);
+        BOOST_REQUIRE_EQUAL(asked.polls.size(), K);
+        // After the cut, so they are open.
+        for (std::uint64_t i = 0; i < open; ++i) {
+            const auto name = 10000000 * (round + 1) + i;
+            const auto body = tx(name);
+            node.apply(TxAdmitted{{body, name}, 2 + round * open + i}, now);
+            theirs.push_back(id_of(body));
+        }
+        for (std::uint64_t i = 0; i < unknown; ++i) theirs.push_back(id_of(tx(900000000 + 10000000 * round + i)));
+        std::sort(theirs.begin(), theirs.end());
+        const auto encoded = cells_of(theirs, cells);
+        for (const auto &[peer, poll] : asked.polls) {
+            SetReply reply;
+            reply.header = poll.header;
+            reply.root_vote.fill(0x77);
+            reply.set.size = theirs.size();
+            reply.set.form = SectionForm::sketch;
+            reply.set.cells = encoded;
+            reply.candidates.size = theirs.size();
+            reply.candidates.form = SectionForm::same;
+            const auto bytes = frame(reply);
+            timed("round " + std::to_string(round) + " peer " + std::to_string(peer) + ", " + std::to_string(bytes.size()) + " bytes", WireMessage{peer, bytes}, now + 1);
+        }
+    }
 }
 BOOST_AUTO_TEST_SUITE_END()
 } // namespace snowstorm::v2

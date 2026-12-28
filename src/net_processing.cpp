@@ -1718,7 +1718,8 @@ private:
             features |= txrelay::TXRELAY_INVSHORT;
         }
         if (node::GetSnowstorm()) {
-            features |= txrelay::TXRELAY_SNOWSTORM;
+            features |= txrelay::TXRELAY_SNOWSTORM |
+                        txrelay::TXRELAY_SNOWSTORM_DIFFERENCES;
         }
         const bool disabled_for_test =
             Params().GetChainType() == ChainType::REGTEST &&
@@ -3081,7 +3082,8 @@ void PeerManagerImpl::MaybeAnnounceSnowstormPeer(const CNode &node, Peer &peer) 
     snowstorm->OnPeerReady(
         node.GetId(),
         std::chrono::duration_cast<std::chrono::microseconds>(rtt),
-        !node.IsInboundConn());
+        !node.IsInboundConn(),
+        peer.m_txrelay_features & txrelay::TXRELAY_SNOWSTORM_DIFFERENCES);
 }
 
 void PeerManagerImpl::MaybeSendSnowstormState(CNode &node, Peer &peer) {

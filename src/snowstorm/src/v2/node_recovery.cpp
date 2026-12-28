@@ -16,7 +16,7 @@ bool SnowstormNode::Impl::over_quota(PeerId donor) const {
 }
 bool SnowstormNode::Impl::usable_donor(ShortId id, PeerId peer) const {
     const auto found = peers_.find(peer);
-    return found != peers_.end() && found->second.compatible && unavailable_.count({peer, id}) == 0;
+    return found != peers_.end() && found->second.version != 0 && unavailable_.count({peer, id}) == 0;
 }
 /** §7.2: up to min(D,8) usable donors in discovery order. Registration is uncharged. */
 void SnowstormNode::Impl::register_donor(ShortId id, Record &record, PeerId donor) {
@@ -164,13 +164,21 @@ void SnowstormNode::Impl::discover_positives(std::span<const SignedItem> items, 
 void SnowstormNode::Impl::discover(ShortId id, PeerId donor) {
     const bool idle = is_idle();
     auto record = records_.find(id);
+    // One look at the ID's bodies: a frame may name very many IDs that have none.
+    bool settled = false, open = false;
+    const auto bodies = by_id_.equal_range(id);
+    for (auto it = bodies.first; it != bodies.second; ++it) {
+        const auto cls = it->second->cls;
+        settled = settled || cls == BodyClass::retired || cls == BodyClass::frozen;
+        open = open || cls == BodyClass::open;
+    }
     // Row 1.
-    if (in_ref(id) || has_body_class(id, BodyClass::retired) || has_body_class(id, BodyClass::frozen)) {
+    if (settled || in_ref(id)) {
         if (record != records_.end() && !over_quota(donor)) register_donor(id, record->second, donor);
         return;
     }
     // Row 2.
-    if (has_body_class(id, BodyClass::open)) {
+    if (open) {
         std::vector<BodyPtr> opened;
         const auto range = by_id_.equal_range(id);
         if (idle && !conflict_sets_fresh_) {
