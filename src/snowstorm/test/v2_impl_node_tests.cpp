@@ -5,6 +5,7 @@
 #include <snowstorm/short_id.h>
 #include <snowstorm/v2/testing.h>
 #include <snowstorm/v2/node.h>
+#include <snowstorm/v2/reply_order.h>
 #include <algorithm>
 #include <limits>
 #include <array>
@@ -15,6 +16,7 @@
 #include <string>
 #include <map>
 #include <queue>
+#include <deque>
 #include <random>
 #include <functional>
 #include <iterator>
@@ -10121,6 +10123,98 @@ BOOST_AUTO_TEST_CASE(measure_hostile_replies, *boost::unit_test::disabled()) {
         }
         return out;
     });
+}
+/** What hostile peers cost the other 37 - HOSTILE in one round. Not run by default. A node holds SIZE
+ * transactions and has lately admitted RATE a second. Each honest peer differs by RATE / 2, or by APART. The
+ * hostile replies come first, each the dearest known at 6.3 MB, and all replies are there at once. They are read
+ * as they came, and then by ReplyOrder. UNPROVEN=1 has the hostile peers' claims already come to nothing.
+ * Times are the processor's.
+ *   SIZE=300000 RATE=1000 HOSTILE=7 snowstorm-impl-tests --run_test=snowstorm_impl_node/measure_attack --log_level=message */
+BOOST_AUTO_TEST_CASE(measure_attack, *boost::unit_test::disabled()) {
+    const auto env = [](const char *name, std::uint64_t fallback) {
+        const char *value = std::getenv(name);
+        return value != nullptr ? std::strtoull(value, nullptr, 10) : fallback;
+    };
+    const auto size = env("SIZE", 300000), rate = env("RATE", 1000), hostile = env("HOSTILE", 7), apart = env("APART", std::max<std::uint64_t>(rate / 2, 2));
+    const auto fresh = [](std::uint64_t from, std::uint64_t count) {
+        std::vector<ShortId> ids;
+        for (std::uint64_t i = 0; i < count; ++i) ids.push_back(id_of(tx(from + i)));
+        return ids;
+    };
+    // What honest peers have and the node lacks is the same for all of them.
+    const auto news = fresh(5000000000, apart / 2), invented = fresh(7000000000, 170000);
+    for (const bool ordered : {false, true}) {
+        SnowstormNode node(base_config(1, Config{}.max_set_size));
+        for (PeerId peer = 1; peer <= PEERS; ++peer) node.apply(PeerConnected{peer, {WIRE_VERSION_DIFFERENCES, 100, true}}, 0);
+        std::vector<AdmittedEntry> entries;
+        for (std::uint64_t i = 0; i < size; ++i) entries.push_back({tx(1 + i), 1 + i});
+        node.apply(tip_event(std::move(entries)), 1);
+        const auto round = exchange(node, 1000001);
+        const auto split = static_cast<std::uint8_t>(apart > 60000 ? 2 : 0);
+        std::deque<std::pair<PeerId, Bytes>> frames;
+        std::uint64_t honest_bytes{};
+        const auto answer = [&](PeerId peer, const Poll &poll, std::vector<ShortId> theirs, std::uint8_t parts, std::size_t cells, bool both, std::uint64_t most) {
+            std::sort(theirs.begin(), theirs.end());
+            for (std::uint64_t number = 0; number < std::min(most, std::uint64_t{1} << parts); ++number) {
+                SetReply reply;
+                reply.header = poll.header;
+                reply.root_vote = foreign_root();
+                reply.split = parts;
+                reply.part = number;
+                reply.set = sketch_section(part_of(theirs, id_range(parts, number)), cells);
+                reply.candidates = reply.set;
+                if (!both) { reply.candidates = {}; reply.candidates.size = reply.set.size; reply.candidates.form = SectionForm::same; }
+                frames.emplace_back(peer, frame(reply));
+            }
+        };
+        for (std::uint64_t i = 0; i < hostile; ++i) {
+            auto theirs = round.advertised;
+            theirs.insert(theirs.end(), invented.begin(), invented.end());
+            // Three of four messages, which are 6.3 MB: the poll stays open.
+            answer(round.polls[i].first, round.polls[i].second, std::move(theirs), 2, WIRE_MAX_CELLS / 2 - 10, true, 3);
+        }
+        for (std::uint64_t i = hostile; i < round.polls.size(); ++i) {
+            // Each lacks others of the node's.
+            std::vector<ShortId> theirs;
+            const auto step = std::max<std::uint64_t>(2, size / std::max<std::uint64_t>(apart - apart / 2, 1));
+            for (std::size_t at = 0; at < round.advertised.size(); ++at) if (at % step != i % step) theirs.push_back(round.advertised[at]);
+            theirs.insert(theirs.end(), news.begin(), news.end());
+            const auto cells = std::min<std::size_t>(WIRE_MAX_CELLS - 10, static_cast<std::size_t>(static_cast<double>(apart) * 24.4 / 28 / (1 << split)) + 32);
+            const auto from = frames.size();
+            answer(round.polls[i].first, round.polls[i].second, std::move(theirs), split, cells, false, 4);
+            for (auto at = from; at < frames.size(); ++at) honest_bytes += frames[at].second.size();
+        }
+        ReplyOrder order;
+        std::vector<std::pair<PeerId, PollId>> polls;
+        for (const auto &[peer, poll] : round.polls) polls.emplace_back(peer, poll.header.poll_id);
+        order.round_opened(polls);
+        for (std::uint64_t i = 0; i < 4 * rate; ++i) order.admitted(1000002 - static_cast<Time>(i % 3000000) + 0);
+        for (std::uint64_t i = 0; i < hostile * 1000 * env("UNPROVEN", 0); ++i) order.fetched(round.polls[i % hostile].first, false);
+        const auto is_hostile = [&](PeerId peer) { return std::any_of(round.polls.begin(), round.polls.begin() + static_cast<std::ptrdiff_t>(hostile), [&](const auto &poll) { return poll.first == peer; }); };
+        double all{}, theirs{}, before{}, honest_done{};
+        const auto read = [&](PeerId peer, const Bytes &bytes) {
+            const auto start = std::clock();
+            node.apply(WireMessage{peer, bytes}, 1000002);
+            const auto took = 1000.0 * static_cast<double>(std::clock() - start) / CLOCKS_PER_SEC;
+            all += took;
+            if (is_hostile(peer)) { theirs += took; return; }
+            honest_done = all;
+            before = theirs;
+        };
+        if (!ordered) {
+            for (const auto &[peer, bytes] : frames) read(peer, bytes);
+        } else {
+            for (auto &[peer, bytes] : frames) {
+                order.arrived(peer, bytes);
+                if (order.expected(peer, bytes, 1000002)) read(peer, bytes);
+                else order.wait({peer, std::move(bytes), 0});
+            }
+            while (const auto next = order.next(1000002, true, false)) read(next->peer, next->frame);
+        }
+        BOOST_TEST_MESSAGE(size << " held, " << rate << " tx/s, " << hostile << " hostile, honest " << apart << " apart (" << honest_bytes / (PEERS - hostile) << " bytes), expected "
+                           << order.allowance(1000002) << ": " << (ordered ? "ordered" : "as they came") << ": all honest read after " << honest_done << " ms, of it hostile " << before
+                           << "; hostile in all " << theirs);
+    }
 }
 /** What handling a whole reply costs, and not only its decode. Not run by default. A node tracks SIZE
  * transactions, half of them voted for, and seven peers each answer with CELLS cells of a set that holds
