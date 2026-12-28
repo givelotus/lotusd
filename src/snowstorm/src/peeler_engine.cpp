@@ -3,11 +3,12 @@
 #include "peeler_engine.h"
 #include "cell_decode.h"
 #include "cell_count.h"
+#include "schedule_walk.h"
 #include "scheduled_cells.h"
 #include <snowstorm/gf64.h>
-#include <snowstorm/schedule.h>
 #include <algorithm>
 #include <cassert>
+#include <iterator>
 #include <limits>
 #include <stdexcept>
 
@@ -39,7 +40,7 @@ void PeelerEngine::reserve_storage(PeelerCapacity storage) {
     reference_.reserve(storage.max_reference_items); claims_.reserve(storage.max_claims);
     const auto n = storage.max_symbols;
     indices_.reserve(n); versions_.reserve(n); work_.reserve(n);
-    snapshot_.reserve(n); pairs_.reserve(n); staged_.reserve(n); changes_.reserve(n);
+    snapshot_.reserve(n); pairs_.reserve(n); staged_.reserve(n); changes_.reserve(n); merged_.reserve(n);
     raw_.reserve(n, indices_.size()); residual_.reserve(n, indices_.size());
     queued_.resize(n); cubes_.resize(n); inverses_.resize(n); inverse_scratch_.resize(n);
     storage_ = storage;
@@ -142,19 +143,31 @@ void PeelerEngine::commit_staged() noexcept {
 Error PeelerEngine::stage_item(const SignedItem &item) noexcept {
     if (indices_.empty()) return Error::ok;
     const auto powers = item_powers(item.item);
-    ScheduleIterator iterator(item.item, indices_.back());
-    while (const auto index = iterator.next()) {
-        const auto pos = lower(*index);
-        if (pos == indices_.size() || indices_[pos] != *index) continue;
+    // The cells of an earlier item of the same decode come first, and both lists ascend.
+    const auto earlier = changes_.size();
+    std::size_t at = 0;
+    std::uint64_t state = item.item;
+    SymbolIndex index{};
+    for (bool more = item.item != 0; more; more = schedule_step(index, schedule_draw(state), indices_.back(), index)) {
+        const auto pos = lower(index);
+        if (pos == indices_.size() || indices_[pos] != index) continue;
         if (versions_[pos] == std::numeric_limits<std::uint64_t>::max()) return Error::overflow;
-        auto change = std::lower_bound(changes_.begin(), changes_.end(), pos,
-            [](const Change &entry, std::size_t value) { return entry.pos < value; });
-        if (change == changes_.end() || change->pos != pos) {
+        while (at < earlier && changes_[at].pos < pos) ++at;
+        const bool shared = at < earlier && changes_[at].pos == pos;
+        if (!shared) {
             const auto cell = residual_.get(pos);
-            change = changes_.insert(change, {pos, cell, cell.count});
+            changes_.push_back({pos, cell, cell.count});
         }
-        change->count -= static_cast<int>(item.sign);
-        change->cell.s1 ^= powers.item; change->cell.s3 ^= powers.cube; change->cell.s5 ^= powers.fifth;
+        auto &change = shared ? changes_[at] : changes_.back();
+        change.count -= static_cast<int>(item.sign);
+        change.cell.s1 ^= powers.item; change.cell.s3 ^= powers.cube; change.cell.s5 ^= powers.fifth;
+    }
+    if (earlier != 0 && earlier != changes_.size()) {
+        const auto middle = changes_.begin() + static_cast<std::ptrdiff_t>(earlier);
+        merged_.clear();
+        std::merge(changes_.begin(), middle, middle, changes_.end(), std::back_inserter(merged_),
+            [](const Change &a, const Change &b) { return a.pos < b.pos; });
+        changes_.swap(merged_);
     }
     return Error::ok;
 }
@@ -333,7 +346,7 @@ PeelerMemory PeelerEngine::memory() const noexcept {
         {residual_.capacity(), COLUMN_BYTES}, {versions_.capacity(), sizeof(std::uint64_t)},
         {queued_.capacity(), sizeof(std::uint8_t)}, {work_.capacity(), sizeof(std::size_t)},
         {snapshot_.capacity(), sizeof(Candidate)}, {pairs_.capacity(), sizeof(Candidate)},
-        {staged_.capacity(), sizeof(Staged)}, {changes_.capacity(), sizeof(Change)},
+        {staged_.capacity(), sizeof(Staged)}, {changes_.capacity() + merged_.capacity(), sizeof(Change)},
         {cubes_.capacity(), sizeof(std::uint64_t)}, {inverses_.capacity(), sizeof(std::uint64_t)},
         {inverse_scratch_.capacity(), sizeof(std::uint64_t)}}};
 }
