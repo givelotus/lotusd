@@ -1123,14 +1123,54 @@ The core lane found that a refused ID is held as its key, sits in `W` and in `Fr
 - **Memory for replies that aren't finished.** The ranges that came, about 48 bytes each, and one undecoded residual for a peer, as before. 37 peers that each sent 31 messages and stopped, 32 MB in all, left 69 KB and 1.5 MB. The most that 37 residuals can take is 111 MB, as with one message. All of it goes with the round.
 - **A reply cut very fine.** A message reads and encodes only its own range of what this node knows, and ranges don't overlap. So 16,384 messages that each name a new ID cost 44 ms with 200,000 transactions.
 - **Work.** Every cell and every listed ID is a unit of the poller's work budget, and is paid for before anything is encoded. When the budget pays for some of the messages, those go. The first is chosen by the poll's nonce, so the next poll brings others.
-- **Measured**, two nodes, whole in the second round in each case. Time is one core's, for one reply, at the receiver.
+- **Measured**, between two nodes. Time is one core's at the receiver. The first reply also records what the receiver lacked, and the later ones of the round find it known.
 
-  | Differences | In common | Messages | Size | Time |
+  | Differences | In common | Messages | Size | First reply | A later one |
+  |---|---|---|---|---|---|
+  | 10,000 | 300,000 | 1 | 0.23 MB | 0.2 s | 0.02 s |
+  | 150,000 | 500,000 | 2 | 3.2 MB | 0.8 s | 0.2 s |
+  | 262,000 | 1,000,000 | 4 | 6.39 MB | 1.1 s | 0.3 s |
+  | 1,000,000 | 300,000 | 4, lists | 6.4 MB | 0.3 s | 0.25 s |
+  | 1,000,000 | 3,000,000 | 16 | 24.8 MB | 3.5 s | 2.2 s |
+
+  From one peer at most 65,532 unknown transactions are recorded at a time (`max_donor_claims`), so a larger gap closes with the help of several peers. Votes don't depend on it.
+
+  A first reply's size goes by an estimate from about 100 cells. For 262,000 differences, ten pairs of sets gave 5.0 to 7.1 MB. Three were too short, and their next reply was whole. From then on it takes 6.35 to 6.39 MB, 24.4 bytes for each difference.
+
+
+## 2026-12-27: the byte limits on replies fit nodes 262,000 transactions apart
+
+- **The owner's decision.** The limits allow for a gap of 262,000 transactions between two nodes, with one such reply from each peer a second and 37 peers. Waiting replies from all peers may take up to about 200 MB.
+- **The values.** All in `snowstorm_host.cpp`, from 262,000 differences at 24.4 bytes each, which is 6.39 MB.
+
+  | Limit | Before | Now | A reply of 6.39 MB |
+  |---|---|---|---|
+  | Replies from a peer, a second | 2 MiB | 6.39 MB | one |
+  | Replies from a peer, at once | 8 MiB | 8 MiB | fits |
+  | Queued at the sender, for a peer | 8 MiB | 8 MiB | fits |
+  | Queued at the receiver, from a peer | 16 MiB | 16 MiB | fits |
+  | Queued at the receiver, from all | 128 MiB | 200 MB | 31 of them, and 37 take 237 MB |
+
+  What is over a limit is dropped message by message, and what came still counts.
+- **When a reply takes more.** It gives two sets, the advertised IDs and the candidates. The figures are for candidates that are the whole of the first set, which take one byte. When both need a sketch, a reply takes up to twice as much.
+- **What it takes of the network.** 37 such replies a second are 237 MB, or 1.9 Gbit/s, each way.
+- **Hostile replies.** The old rate was chosen to keep seven hostile peers to about half of the thread. That was measured on version 3. The worst reply known now is two sketches that each decode for the most part to invented IDs. It takes 84 ms for each MB with 300,000 transactions held and 154 ms with 1,000,000 (`measure_hostile_replies`).
+
+  | Share of the thread, one reply a second | 300,000 held | 1,000,000 held |
+  |---|---|---|
+  | One hostile peer, at 2 MiB/s | 18% | 32% |
+  | One hostile peer, at 6.39 MB/s | 54% | 98% |
+  | Seven, at 2 MiB/s | 123% | 226% |
+  | Seven, at 6.39 MB/s | 375% | 689% |
+
+  Past 100% the node doesn't fail. A peer has one poll to answer in a round, and a round opens only after the last one is handled, so rounds come later. A repeated message, or a reply to no poll, takes 1 to 3 ms for each MB.
+- **The work budget for answering polls is not changed.** It is in `scale_budgets`, `node_responder.cpp`. With `C` = 64 + the transactions held, 262,112 at least, + 149,784, a node spends `max(2^24, 16 C)` units a second and `max(2^22, 4 C)` at once, over all peers. Each peer has 16 C and 4 C, and starts with C. These were derived and never measured (§12): the work of a poll follows the set and not the bytes that ask for it. Measured with `measure_answers`:
+
+  | Held, poll | Units | Time | The budget pays for | 37 a second take |
   |---|---|---|---|---|
-  | 10,000 | 300,000 | 1 | 0.23 MB | 9 ms |
-  | 150,000 | 500,000 | 2 | 3.2 MB | not timed |
-  | 262,000 | 1,000,000 | 4 | 5.3 MB | 277 ms |
-  | 1,000,000 | 300,000 | 4, lists | 6.4 MB | 217 ms |
-  | 1,000,000 | 3,000,000 | 16 | 24.8 MB | 1,851 ms |
+  | 300,000, agrees | 300,080 | 23 ms | 55 a second | 0.8 s |
+  | 300,000, 262,000 apart | 674,944 | 33 ms | 24 a second | 1.2 s |
+  | 1,000,000, agrees | 1,000,080 | 83 ms | 18 a second | 3.1 s |
+  | 1,000,000, 262,000 apart | 1,525,936 | 149 ms | 12 a second | 5.5 s |
 
-- **Limits of the host that a large reply meets.** Not changed here. The receiver takes 8 MiB of replies from a peer at once and then 2 MiB each second, the sender queues 8 MiB for a peer, and the receiver queues 16 MiB from a peer and 128 MiB in all. What goes over is dropped message by message, so the rest still counts.
+  For 37 polls a second it would have to be 25 million units with 300,000 held and 56.5 million with 1,000,000. One thread can't do that work in a second, so a larger budget alone doesn't get there. Answering has to cost less first: each answer reads the whole set.
