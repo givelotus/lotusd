@@ -9919,5 +9919,63 @@ BOOST_AUTO_TEST_CASE(measure_differences, *boost::unit_test::disabled()) {
                              << (cells + 74891) / 74892 << " messages; decoded " << result.item_count << (result.done ? " (all)" : " (part)")
                              << " in " << decoding << " ms; encoding a set from nothing " << encoding << " ms; as a list " << count * 8 << " bytes");
 }
+/** What handling a whole reply costs, and not only its decode. Not run by default. A node tracks SIZE
+ * transactions, half of them voted for, and seven peers each answer with CELLS cells of a set that holds
+ * OPEN bodies the node has but hasn't cut into its round, and UNKNOWN that it lacks. Each call is timed.
+ *   SIZE=300000 OPEN=40000 CELLS=53500 snowstorm-impl-tests --run_test=snowstorm_impl_node/measure_reply \
+ *     --log_level=message */
+BOOST_AUTO_TEST_CASE(measure_reply, *boost::unit_test::disabled()) {
+    const auto env = [](const char *name, std::uint64_t fallback) {
+        const char *value = std::getenv(name);
+        return value != nullptr ? std::strtoull(value, nullptr, 10) : fallback;
+    };
+    const auto size = env("SIZE", 300000), open = env("OPEN", 40000), unknown = env("UNKNOWN", 0), cells = env("CELLS", 53500), rounds = env("ROUNDS", 2);
+    constexpr PeerId K = 7;
+    auto config = base_config(1, Config{}.max_set_size);
+    config.sample_size = K;
+    SnowstormNode node(config);
+    const auto timed = [&](const std::string &what, const Event &event, Time now) {
+        const auto start = std::chrono::steady_clock::now();
+        auto actions = node.apply(event, now);
+        const std::chrono::duration<double, std::milli> took = std::chrono::steady_clock::now() - start;
+        const auto &counters = node.counters();
+        BOOST_TEST_MESSAGE(what << ": " << took.count() << " ms, " << actions.size() << " actions; replies decoded whole " << counters.fallback_decoded_full
+                                << ", in part " << counters.fallback_decoded_partial << ", not " << counters.fallback_undecoded);
+        return actions;
+    };
+    for (PeerId peer = 1; peer <= K; ++peer) node.apply(PeerConnected{peer, {WIRE_VERSION_DIFFERENCES, 100, true}}, 0);
+    std::vector<AdmittedEntry> entries;
+    std::vector<ShortId> theirs;
+    for (std::uint64_t i = 0; i < size; ++i) { const auto body = tx(1 + i); entries.push_back({body, 1 + i}); theirs.push_back(id_of(body)); }
+    timed("tip", tip_event(std::move(entries)), 1);
+    Time now = 1;
+    for (std::uint64_t round = 0; round < rounds; ++round) {
+        now += 10000000;
+        const auto asked = exchange(node, now);
+        BOOST_REQUIRE_EQUAL(asked.polls.size(), K);
+        // After the cut, so they are open.
+        for (std::uint64_t i = 0; i < open; ++i) {
+            const auto name = 10000000 * (round + 1) + i;
+            const auto body = tx(name);
+            node.apply(TxAdmitted{{body, name}, 2 + round * open + i}, now);
+            theirs.push_back(id_of(body));
+        }
+        for (std::uint64_t i = 0; i < unknown; ++i) theirs.push_back(id_of(tx(900000000 + 10000000 * round + i)));
+        std::sort(theirs.begin(), theirs.end());
+        const auto encoded = cells_of(theirs, cells);
+        for (const auto &[peer, poll] : asked.polls) {
+            SetReply reply;
+            reply.header = poll.header;
+            reply.root_vote.fill(0x77);
+            reply.set.size = theirs.size();
+            reply.set.form = SectionForm::sketch;
+            reply.set.cells = encoded;
+            reply.candidates.size = theirs.size();
+            reply.candidates.form = SectionForm::same;
+            const auto bytes = frame(reply);
+            timed("round " + std::to_string(round) + " peer " + std::to_string(peer) + ", " + std::to_string(bytes.size()) + " bytes", WireMessage{peer, bytes}, now + 1);
+        }
+    }
+}
 BOOST_AUTO_TEST_SUITE_END()
 } // namespace snowstorm::v2
