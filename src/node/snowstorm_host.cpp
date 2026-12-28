@@ -2125,12 +2125,11 @@ bool SnowstormHost::TakeReplyBytes(PeerState &peer, Span<const uint8_t> frame) {
         default:
             return true;
     }
-    // The limit fits honest replies, and doesn't keep hostile ones cheap. Measured
-    // with measure_hostile_replies, the worst reply known takes the owner's thread
-    // 84 ms for each MB with 300,000 transactions held, and 154 ms with 1,000,000.
-    // One peer at the full rate can take 0.54 s of each second, or 0.98 s. A peer
-    // has one poll to answer in a round, and a busy owner opens rounds later. A
-    // dropped reply is a late one: the peer loses its slot and isn't punished.
+    // The limit fits honest replies, and doesn't keep hostile ones cheap: one at
+    // the full rate can take 0.4 to 0.6 s to read (measure_attack, DECISIONS.md).
+    // ReplyOrder has the owner read such a reply after the others. A peer has one
+    // poll to answer in a round, and a busy owner opens rounds later. A dropped
+    // reply is a late one: the peer loses its slot and isn't punished.
     const snowstorm::Time now{ClockNow()};
     if (now - peer.reply_second_start >= 1000000) {
         peer.reply_second_start = now;

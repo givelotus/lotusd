@@ -1154,16 +1154,7 @@ The core lane found that a refused ID is held as its key, sits in `W` and in `Fr
   What is over a limit is dropped message by message, and what came still counts.
 - **When a reply takes more.** It gives two sets, the advertised IDs and the candidates. The figures are for candidates that are the whole of the first set, which take one byte. When both need a sketch, a reply takes up to twice as much.
 - **What it takes of the network.** 37 such replies a second are 237 MB, or 1.9 Gbit/s, each way.
-- **Hostile replies.** The old rate was chosen to keep seven hostile peers to about half of the thread. That was measured on version 3. The worst reply known now is two sketches that each decode for the most part to invented IDs. It takes 84 ms for each MB with 300,000 transactions held and 154 ms with 1,000,000 (`measure_hostile_replies`).
-
-  | Share of the thread, one reply a second | 300,000 held | 1,000,000 held |
-  |---|---|---|
-  | One hostile peer, at 2 MiB/s | 18% | 32% |
-  | One hostile peer, at 6.39 MB/s | 54% | 98% |
-  | Seven, at 2 MiB/s | 123% | 226% |
-  | Seven, at 6.39 MB/s | 375% | 689% |
-
-  Past 100% the node doesn't fail. A peer has one poll to answer in a round, and a round opens only after the last one is handled, so rounds come later. A repeated message, or a reply to no poll, takes 1 to 3 ms for each MB.
+- **Hostile replies.** The full rate also lets a hostile peer send more. See the next section.
 - **The work budget for answering polls is not changed.** It is in `scale_budgets`, `node_responder.cpp`. With `C` = 64 + the transactions held, 262,112 at least, + 149,784, a node spends `max(2^24, 16 C)` units a second and `max(2^22, 4 C)` at once, over all peers. Each peer has 16 C and 4 C, and starts with C. These were derived and never measured (§12): the work of a poll follows the set and not the bytes that ask for it. Measured with `measure_answers`:
 
   | Held, poll | Units | Time | The budget pays for | 37 a second take |
@@ -1174,3 +1165,50 @@ The core lane found that a refused ID is held as its key, sits in `W` and in `Fr
   | 1,000,000, 262,000 apart | 1,525,936 | 149 ms | 12 a second | 5.5 s |
 
   For 37 polls a second it would have to be 25 million units with 300,000 held and 56.5 million with 1,000,000. One thread can't do that work in a second, so a larger budget alone doesn't get there. Answering has to cost less first: each answer reads the whole set.
+
+## 2026-12-28: replies larger than this node expects are read last (§12)
+
+- **The owner's decision.** Keep the limits for 262,000 transactions, and make hostile replies cheaper. The owner's idea is the main signal: the transactions a node itself sees say how large a reply should be.
+- **What is expected.** 65,536 bytes, and 24.4 bytes for each transaction this node validated and admitted in the last 4 seconds, up to 6.39 MB. An ID that a peer only names doesn't count, so raising it takes real, valid, paying transactions.
+
+  | Admitted a second | Expected reply |
+  |---|---|
+  | 10 | 66.5 KB |
+  | 1,000 | 163 KB |
+  | 10,000 | 1.04 MB |
+  | 65,000 and more | 6.39 MB |
+
+- **When its own count is too low.** After a cold start, a time apart or a sudden burst, this node is the one that is far away, and so most replies are large. The size that more than half of the peers polled reach is expected too, in that round and the next. A peer not heard from counts as zero. So 18 hostile peers of 37 can't raise it, and 19 can. With 19 they would control the votes as well.
+- **A larger reply waits, and nothing is refused.** It is read when the thread has nothing else to do, or for a tenth of the time when it always has, or once 100 MB wait. It stays charged to the receive queue. Votes, thresholds, samples and penalties are as before. A reply still waiting at the round's deadline counts as late, as one stuck behind others in the queue did.
+- **Claims that come to nothing.** When at least 1,000 bodies asked of a peer never came, and they are more than 16 times those that did, only the 65,536 bytes are expected of it and it is read last. The record fades, so a peer recovers by delivering.
+- **Where 4 seconds comes from.** Eight nodes on one machine, 25 s of steady load, polls once a second. The table gives the reply's size as a part of 24.4 bytes for each transaction admitted in the last 4 seconds, without the 65,536 bytes.
+
+  | Admitted a second | Median | 99 of 100 | Largest |
+  |---|---|---|---|
+  | 200 | 0.01 | 0.04 | 0.05 |
+  | 1,000 | 0.02 | 0.19 | 0.54 |
+  | 3,000 | 0.24 | 6.5 | 36 |
+
+  Up to 1,000 a second no reply waited. At 3,000 the machine was at its limit and transactions came in bursts: 18 replies waited, of about 1,600 of any size, and all were read. Higher rates and real network delays are not measured. An error here costs an honest reply its place in the queue and not its vote.
+- **What it costs now.** `measure_attack`, one round of 37 peers that all answer at once, hostile replies first, each 6.3 MB and the dearest known. Median of three, in ms of processor time. "Before" is the old code with the old order.
+
+  | Held, hostile peers | Honest replies all read after, before | Now | Hostile replies take, before | Now |
+  |---|---|---|---|---|
+  | 300,000, 1 | 812 | 154 | 618 | 386 |
+  | 300,000, 7 | 2,156 | 137 | 1,950 | 1,367 |
+  | 1,000,000, 1 | 1,659 | 511 | 1,088 | 578 |
+  | 1,000,000, 7 | 3,258 | 460 | 2,710 | 1,910 |
+
+  The last column is spare time of the thread. The replies became cheaper because encoding walks eight schedules at once and a decode no longer inserts what it stages.
+- **What a hostile peer still can do.** Stay just within the expected size, and be read in turn. Name IDs as missing that this node holds, for which nothing is fetched, so nothing counts against it. Take the thread's spare time. Delay one round as much as by not answering. One message of 2 MB, once begun, is read to its end: 0.1 to 0.2 s.
+
+  | Admitted a second | Hostile replies of just the expected size take, 300,000 held, 1 peer / 7 | 1,000,000 held |
+  |---|---|---|
+  | 10 | 75 / 262 ms a round | 215 / 731 ms |
+  | 1,000 | 75 / 210 ms | 247 / 753 ms |
+  | 10,000 | 130 / 365 ms | 359 / 1,120 ms |
+  | 100,000 | 678 / 1,674 ms | 771 / 2,126 ms |
+
+  So the ordering helps least at the full rate, where such replies are normal.
+- **A node 262,000 behind everybody** takes 12.5 s of its thread for all 37 replies, and 14.0 s before (medians). For 100,000 it is 3.0 s and 3.7 s. A round may last 16 s.
+- **Not done.** Replacing peers whose claims come to nothing. It changes who is polled, and helps whoever can offer more new peers. Ending a round before every reply is read would change votes.
