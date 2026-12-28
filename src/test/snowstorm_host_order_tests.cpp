@@ -3847,13 +3847,12 @@ BOOST_AUTO_TEST_CASE(inbox_limits_each_peer_and_the_whole) {
     for (int i{0}; i < 16; ++i) {
         SendCore(PEER_B, frame);
     }
-    // Eight peers at their share reach the global limit, so a ninth is refused.
-    for (NodeId peer{20}; peer < 26; ++peer) {
-        for (int i{0}; i < 16; ++i) {
-            SendCore(peer, frame);
-        }
+    // All peers together have 200 MB. 190 of these frames fit with their overhead, and
+    // the 191st doesn't, whichever peer sends it.
+    for (int i{0}; i < 190 - 32; ++i) {
+        SendCore(/*peer=*/20 + i / 16, frame);
     }
-    SendCore(/*peer=*/30, MIB);
+    SendCore(/*peer=*/40, frame);
     state->Open();
     Settle();
     BOOST_CHECK_EQUAL(HostCounter("inbox_drops"), 2);
@@ -3922,6 +3921,25 @@ BOOST_AUTO_TEST_CASE(replies_past_a_peers_byte_limit_are_dropped) {
     send(PEER_B, ss::Kind::reply);
     send(PEER_A, ss::Kind::poll);
     BOOST_CHECK_EQUAL(HostCounter("replies_over_limit"), 1);
+}
+
+//! Two nodes 262,000 transactions apart: one peer's reply is 6.39 MB in four
+//! messages, and it sends one a second.
+BOOST_AUTO_TEST_CASE(a_large_reply_every_second_is_taken) {
+    StartHost();
+    std::vector<uint8_t> frame(1'598'200);
+    frame[0] = ss::WIRE_VERSION_DIFFERENCES;
+    frame[1] = uint8_t(ss::Kind::reply);
+    for (int second{0}; second < 4; ++second) {
+        if (second > 0) std::this_thread::sleep_for(std::chrono::milliseconds{1000});
+        for (int i{0}; i < 4; ++i) {
+            DataStream recv{MakeByteSpan(frame)};
+            BOOST_CHECK(!host->OnMessage(PEER_A, std::string{node::SNOWSTORM_MSG_CORE}, recv));
+        }
+        Settle();
+    }
+    BOOST_CHECK_EQUAL(HostCounter("replies_over_limit"), 0);
+    BOOST_CHECK_EQUAL(HostCounter("inbox_drops"), 0);
 }
 
 BOOST_AUTO_TEST_CASE(body_requests_over_the_allowance_wait) {

@@ -59,12 +59,22 @@ namespace ss = snowstorm::v2;
 using snowstorm_policy::AdmissionVerdict;
 using Clock = std::chrono::steady_clock;
 
+//! The owner's decision, 2026-12-27: the byte limits on replies fit two nodes that
+//! differ by this many transactions, with one such reply from each peer a second.
+constexpr double REPLY_DIFFERENCES{262'000};
+//! Measured by measure_parts, once the nodes know how far apart they are: 6.37 to
+//! 6.39 MB for 262,000. A first reply goes by a rough estimate, and took 5.0 to 7.1.
+constexpr double REPLY_BYTES_PER_DIFFERENCE{24.4};
+constexpr double REPLY_BYTES{REPLY_DIFFERENCES * REPLY_BYTES_PER_DIFFERENCE};
 //! Above this, a peer's unprocessed messages are dropped, and counted.
 constexpr size_t MAX_PEER_INBOX_BYTES{16 * 1024 * 1024};
-constexpr size_t MAX_INBOX_BYTES{128 * 1024 * 1024};
+static_assert(MAX_PEER_INBOX_BYTES >= REPLY_BYTES);
+//! The same for all peers together, by the same decision. It holds 31 such replies.
+constexpr size_t MAX_INBOX_BYTES{200'000'000};
 //! A peer's frames waiting for its send buffer to drain. The core treats its
 //! messages as lossy, so this drops rather than growing.
 constexpr size_t MAX_PEER_OUTBOX_BYTES{8 * 1024 * 1024};
+static_assert(MAX_PEER_OUTBOX_BYTES >= REPLY_BYTES);
 //! Least capacity of the admission queue. It scales with the set size: a token holds
 //! its one body either way, and refusing one marks it rejected until the next tip.
 constexpr size_t MIN_ADMISSION_QUEUE{4096};
@@ -72,10 +82,10 @@ constexpr size_t MAX_WAITING_FOR_PARENT{4096};
 constexpr size_t MAX_INPUTS_WAITED_ON{64};
 constexpr size_t MAX_JOB_QUEUE{64};
 //! Bytes of core replies taken from one peer, per second and at once. See the
-//! reply limit in TakeReplyBytes: a full reply is the largest frame, and a peer
-//! can send four in a row, then one each second.
+//! reply limit in TakeReplyBytes.
 constexpr double REPLY_BYTES_BURST{4.0 * ss::MAX_MESSAGE_BYTES};
-constexpr double REPLY_BYTES_PER_SECOND{2 * 1024 * 1024};
+static_assert(REPLY_BYTES_BURST >= REPLY_BYTES);
+constexpr double REPLY_BYTES_PER_SECOND{REPLY_BYTES};
 constexpr size_t MAX_SCHEDULED_TIMERS{4096};
 constexpr size_t LATENCY_SAMPLES{4096};
 //! Bodies served to one peer: a burst, and a refill per second. A local limit;
@@ -2046,10 +2056,12 @@ bool SnowstormHost::TakeReplyBytes(PeerState &peer, Span<const uint8_t> frame) {
         default:
             return true;
     }
-    // A reply that costs the owner the most is about 30 MB per second of its time,
-    // so this limit keeps seven hostile peers to about half the thread. Honest
-    // bursts of 20,000 transactions on loopback went over half this rate. A dropped
-    // reply is a late one: the peer loses its slot and isn't punished.
+    // The limit fits honest replies, and doesn't keep hostile ones cheap. Measured
+    // with measure_hostile_replies, the worst reply known takes the owner's thread
+    // 84 ms for each MB with 300,000 transactions held, and 154 ms with 1,000,000.
+    // One peer at the full rate can take 0.54 s of each second, or 0.98 s. A peer
+    // has one poll to answer in a round, and a busy owner opens rounds later. A
+    // dropped reply is a late one: the peer loses its slot and isn't punished.
     const snowstorm::Time now{ClockNow()};
     if (now - peer.reply_second_start >= 1000000) {
         peer.reply_second_start = now;
