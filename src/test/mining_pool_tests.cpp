@@ -21,6 +21,7 @@
 #include <core_io.h>
 #include <httprpc.h>
 #include <httpserver.h>
+#include <logging.h>
 #include <netbase.h>
 #include <key.h>
 #include <key_io.h>
@@ -74,6 +75,7 @@
 #include <cstring>
 #include <future>
 #include <limits>
+#include <list>
 #include <map>
 #include <numeric>
 #include <random>
@@ -3632,6 +3634,103 @@ BOOST_FIXTURE_TEST_CASE(held_block_that_is_invalid_is_dropped,
     BOOST_CHECK(!BlockHeld());
     BOOST_CHECK(fs::is_empty(held_dir));
     BOOST_CHECK(Same(pool->GetUnpaid(), before));
+}
+
+// The node refuses the block before it has it in its block index.
+struct HeldBlockRefusedSetup : HeldBlockCrashSetup {
+    //! How often the node checked the block.
+    struct Checked final : CValidationInterface {
+        BlockHash hash;
+        int times{0};
+        void BlockChecked(const CBlock &block,
+                          const BlockValidationState &) override {
+            if (block.GetHash() == hash) ++times;
+        }
+    };
+    std::shared_ptr<Checked> checked = std::make_shared<Checked>();
+    int kept_logs{0};
+    std::list<std::function<void(const std::string &)>>::iterator log_counter;
+
+    HeldBlockRefusedSetup() {
+        m_node.validation_signals->RegisterSharedValidationInterface(checked);
+        log_counter = LogInstance().PushBackCallback(
+            [this](const std::string &line) {
+                if (line.find("could not submit") != std::string::npos) {
+                    ++kept_logs;
+                }
+            });
+    }
+    ~HeldBlockRefusedSetup() {
+        LogInstance().DeleteCallback(log_counter);
+        m_node.validation_signals->UnregisterSharedValidationInterface(checked);
+    }
+
+    //! Hold a block with this time in its header, which the target allows
+    //! from `now` on.
+    void HoldWithTime(int64_t block_time, int64_t now) {
+        HoldAndRestart();
+        auto held = lotus::v2::node::ReadPoolHeldBlock(
+            HeldPath(), config.GetChainParams().DiskMagic());
+        BOOST_REQUIRE(held);
+        fs::remove(HeldPath());
+        CBlock block{*held->block};
+        block.fChecked = false;
+        block.SetBlockTime(block_time);
+        do {
+            ++block.nNonce;
+            hash = block.GetHash();
+        } while (!CheckProofOfWork(hash, block.nBits, params) ||
+                 !PolicyAllows(hash, block_time, now));
+        held->block = std::make_shared<CBlock>(block);
+        held->release_time = now;
+        BOOST_REQUIRE(lotus::v2::node::WritePoolHeldBlock(
+            HeldPath(), config.GetChainParams().DiskMagic(), *held));
+        checked->hash = hash;
+        Restart();
+        BOOST_REQUIRE(BlockHeld());
+        SetMockTime(now);
+    }
+
+    bool InIndex() {
+        LOCK(cs_main);
+        return m_node.chainman->m_blockman.LookupBlockIndex(hash);
+    }
+};
+
+// No header with such a time is ever valid on this parent.
+BOOST_FIXTURE_TEST_CASE(held_block_with_an_invalid_header_is_dropped,
+                        HeldBlockRefusedSetup) {
+    const int64_t too_old =
+        WITH_LOCK(cs_main, return Tip()->GetMedianTimePast());
+    HoldWithTime(too_old, tip_received + 60);
+    const auto before = pool->GetUnpaid();
+    pool->ReleaseHeldBlock(m_node);
+    BOOST_CHECK(!InIndex());
+    BOOST_CHECK_EQUAL(checked->times, 1);
+    BOOST_CHECK(!BlockHeld());
+    BOOST_CHECK(fs::is_empty(held_dir));
+    BOOST_CHECK(Same(pool->GetUnpaid(), before));
+}
+
+// The node's clock is behind, and the block is too new until it has caught up.
+// The pool asks again after 1, 2, 4, 8, 16 and 16 seconds, and logs it once.
+BOOST_FIXTURE_TEST_CASE(held_block_refused_for_now_is_kept,
+                        HeldBlockRefusedSetup) {
+    const int64_t now = tip_received + 60;
+    HoldWithTime(now + MAX_FUTURE_BLOCK_TIME + 40, now);
+    const auto before = pool->GetUnpaid();
+    for (int64_t second = 0; second < 40; ++second) {
+        SetMockTime(now + second);
+        pool->ReleaseHeldBlock(m_node);
+        BOOST_REQUIRE(BlockHeld());
+        BOOST_REQUIRE(fs::exists(HeldPath()));
+    }
+    BOOST_CHECK(!InIndex());
+    BOOST_CHECK_EQUAL(checked->times, 6);
+    BOOST_CHECK_EQUAL(kept_logs, 1);
+    SetMockTime(now + 47);
+    pool->ReleaseHeldBlock(m_node);
+    CheckPaidOnce(before);
 }
 
 // Whatever is in the way of the files, the pool starts, restores what it can

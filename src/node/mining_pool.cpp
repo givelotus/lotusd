@@ -90,6 +90,32 @@ CTxOut PayeeOutput(const PoolPayee &payee, Amount value) {
     return out;
 }
 
+//! The longest pause between two tries to submit a held block.
+constexpr int64_t MAX_HELD_RETRY_PAUSE_SEC = 16;
+
+//! What the node said about one block while it was submitted.
+class BlockVerdict final : public CValidationInterface {
+public:
+    explicit BlockVerdict(const BlockHash &hash) : m_hash{hash} {}
+    BlockValidationState Get() const {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        return m_state;
+    }
+
+protected:
+    void BlockChecked(const CBlock &block,
+                      const BlockValidationState &state) override {
+        if (block.GetHash() != m_hash) return;
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_state = state;
+    }
+
+private:
+    const BlockHash m_hash;
+    mutable std::mutex m_mutex;
+    BlockValidationState m_state;
+};
+
 void DeleteHeldFile(const fs::path &path) {
     std::error_code error;
     if (!fs::remove(path, error) && error) {
@@ -1694,9 +1720,14 @@ bool MiningPoolManager::HandleHeld(::node::NodeContext &node, HeldBlock &held,
         }
     }
     AtHeldPoint(HeldPoint::RECORDED);
+    const auto verdict = std::make_shared<BlockVerdict>(held.hash);
+    ValidationSignals *signals = chainman.m_options.signals;
+    if (signals) signals->RegisterSharedValidationInterface(verdict);
     const bool processed = chainman.ProcessNewBlock(
         held.block, /*force_processing=*/true,
         /*min_pow_checked=*/true, nullptr, node.avalanche.get());
+    if (signals) signals->UnregisterSharedValidationInterface(verdict);
+    const BlockValidationState state = verdict->Get();
     if (sync_queue && chainman.m_options.signals) {
         chainman.m_options.signals->SyncWithValidationInterfaceQueue();
     }
@@ -1706,6 +1737,8 @@ bool MiningPoolManager::HandleHeld(::node::NodeContext &node, HeldBlock &held,
     // chain: its record stays among the pending ones, which take its
     // work if the chain ever has it and are forgotten once too deep
     // (ReconcilePoolUnpaid).
+    // One the node refused before it had it in the block index is given up when
+    // a rule says that it can never be valid.
     bool invalid = false;
     bool joined = false;
     {
@@ -1715,6 +1748,11 @@ bool MiningPoolManager::HandleHeld(::node::NodeContext &node, HeldBlock &held,
         if (pindex) {
             invalid = pindex->nStatus.isInvalid();
             joined = chainman.ActiveChain().Contains(pindex);
+        } else {
+            invalid =
+                state.GetResult() ==
+                    BlockValidationResult::BLOCK_INVALID_HEADER ||
+                state.GetResult() == BlockValidationResult::BLOCK_CONSENSUS;
         }
     }
     SyncUnpaid(chainman);
@@ -1737,10 +1775,14 @@ bool MiningPoolManager::HandleHeld(::node::NodeContext &node, HeldBlock &held,
         }
     }
     if (!processed && !invalid && !joined) {
-        // Nothing is wrong with the block: the node could not store it, its
-        // disk being full for example. It is tried again each second.
-        LogError("The pool could not submit block %s and keeps it\n",
-                 held.hash.ToString());
+        // This can pass: the node could not store the block, its disk being
+        // full for example, or its clock is behind the block's time.
+        const std::string reason =
+            state.IsValid() ? "it could not be connected" : state.ToString();
+        if (held.refusals.insert(reason).second) {
+            LogError("The pool could not submit block %s and keeps it: %s\n",
+                     held.hash.ToString(), reason);
+        }
         std::error_code error;
         if (!m_held_dir.empty() &&
             !std::filesystem::exists(HeldPath(held.hash), error)) {
@@ -1748,10 +1790,14 @@ bool MiningPoolManager::HandleHeld(::node::NodeContext &node, HeldBlock &held,
                                m_config->GetChainParams().DiskMagic(), held);
         }
         held.saved = true;
-        held.release_time = GetTime() + 1;
+        held.release_time = GetTime() + held.retry_pause;
+        held.retry_pause =
+            std::min(2 * held.retry_pause, MAX_HELD_RETRY_PAUSE_SEC);
         return false;
     }
     if (invalid) {
+        LogError("The pool drops block %s, which is invalid: %s\n",
+                 held.hash.ToString(), state.ToString());
         ForgetHeldFile(held.hash);
     } else if (held.saved) {
         // The node writes its chain to disk only now and then: killed before

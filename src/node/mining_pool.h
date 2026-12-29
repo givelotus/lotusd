@@ -487,6 +487,10 @@ private:
         uint64_t job_id{0};
         //! Whether it was saved, or could not be.
         bool saved{false};
+        //! Seconds to the next try after the node could not take it.
+        int64_t retry_pause{1};
+        //! Why it could not, each reason logged once.
+        std::set<std::string> refusals;
     };
     //! The held blocks' files. Only the thread that has m_releasing set writes
     //! them, without m_mutex.
