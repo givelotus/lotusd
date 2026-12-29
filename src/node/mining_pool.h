@@ -24,6 +24,7 @@
 #include <condition_variable>
 #include <cstdint>
 #include <deque>
+#include <functional>
 #include <list>
 #include <memory>
 #include <mutex>
@@ -272,8 +273,9 @@ public:
     /**
      * Configure pool settings from CLI/config arguments, and read the
      * unpaid shares from unpaid_path. A file that cannot be used throws.
-     * Without a path the unpaid shares are kept in memory only; a node
-     * always gives one (PoolUnpaidPath).
+     * A block held when the pool last stopped is read from beside it
+     * (HELD_BLOCK_FILENAME). Without a path both are kept in memory only; a
+     * node always gives one (PoolUnpaidPath).
      */
     void Configure(const ArgsManager &args, const Config &config,
                    const fs::path &unpaid_path = {});
@@ -334,8 +336,9 @@ public:
 
     /**
      * Submit the held block once the real time target has grown to its
-     * hash, and drop it if the chain's tip is no longer its parent. The
-     * node calls this once a second; a held block waits for nothing else.
+     * hash, and drop it if the chain's tip is no longer its parent. A block
+     * from before a restart also waits while the chain is still behind its
+     * parent. The node calls this once a second; a held block waits for nothing else.
      * It also takes note of the tip and forgets what the pool no longer
      * keeps (ForgetLocked).
      */
@@ -348,6 +351,16 @@ public:
      * thread never submits one.
      */
     void StartReleasing(::node::NodeContext &node);
+
+    static constexpr const char *HELD_BLOCK_FILENAME = "pool_held_block.dat";
+
+    //! Where a held block is on its way to the chain (SetHeldBlockHook).
+    enum class HeldPoint { FOUND, SAVED, RECORDED, SUBMITTED, COUNTED };
+    /** Called at each point with no lock held. Only tests set it, before the
+     * pool has a block: throwing from it leaves the files as a crash would. */
+    void SetHeldBlockHook(std::function<void(HeldPoint)> hook) {
+        m_held_hook = std::move(hook);
+    }
 
     /** Return overall pool statistics as a UniValue JSON object. */
     UniValue GetPoolInfoJSON();
@@ -464,16 +477,24 @@ private:
      * receive it, and the target only grows as time passes since the
      * parent, so the block is kept until the target reaches its hash.
      * Its shares are unpaid work like any others; it has no record among
-     * the pool's blocks until it is submitted.
+     * the pool's blocks until it is submitted. It is saved to a file before
+     * it waits, so that it outlives the process.
      */
-    struct HeldBlock {
-        std::shared_ptr<CBlock> block;
+    struct HeldBlock : PoolHeldBlock {
         BlockHash hash;
-        //! PoolJob::work of the job it was found on, and that job.
-        std::vector<PoolWork> work;
+        //! The job it was found on; 0 for a block from before a restart.
         uint64_t job_id{0};
-        std::string worker_key;
+        //! Whether it was saved, or could not be.
+        bool saved{false};
     };
+    //! The file of the held block. Only the thread that has m_releasing set
+    //! writes or deletes it, without m_mutex.
+    fs::path m_held_path;
+    void ForgetHeldFile() const;
+    std::function<void(HeldPoint)> m_held_hook;
+    void AtHeldPoint(HeldPoint point) const {
+        if (m_held_hook) m_held_hook(point);
+    }
     //! The one held block: the lowest hash found on the newest tip.
     std::optional<HeldBlock> m_held;
     //! A thread has taken the held block and is deciding or submitting it.

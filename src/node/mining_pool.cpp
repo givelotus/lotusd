@@ -62,6 +62,7 @@
 #include <cctype>
 #include <cstring>
 #include <set>
+#include <system_error>
 
 namespace lotus::v2::node {
 
@@ -229,6 +230,18 @@ void MiningPoolManager::Configure(const ArgsManager &args,
         if (auto state = ReadPoolUnpaid(
                 m_unpaid_path, config.GetChainParams().DiskMagic())) {
             m_unpaid = std::move(*state);
+        }
+        m_held_path = m_unpaid_path.parent_path() / HELD_BLOCK_FILENAME;
+        if (auto file = ReadPoolHeldBlock(
+                m_held_path, config.GetChainParams().DiskMagic())) {
+            HeldBlock held;
+            static_cast<PoolHeldBlock &>(held) = std::move(*file);
+            held.hash = held.block->GetHash();
+            held.saved = true;
+            LogInfo("The pool still holds block %s, to submit from %s\n",
+                    held.hash.ToString(),
+                    FormatISO8601DateTime(held.release_time));
+            m_held = std::move(held);
         }
     }
     m_configured = true;
@@ -1486,7 +1499,7 @@ ShareSubmissionResult MiningPoolManager::SubmitShare(
         if (!job.block_sealed &&
             CheckProofOfWork(pow_hash, header.nBits, consensusParams)) {
             HeldBlock found;
-            found.block = std::make_shared<CBlock>(header);
+            *found.block = CBlock(header);
             found.block->vtx.reserve(1 + job.template_txs->size());
             found.block->vtx.push_back(job.coinbase_tx);
             found.block->vtx.insert(found.block->vtx.end(),
@@ -1523,6 +1536,16 @@ void MiningPoolManager::HoldBlockLocked(HeldBlock &&block) {
         }
     }
     m_held = std::move(block);
+}
+
+void MiningPoolManager::ForgetHeldFile() const {
+    std::error_code error;
+    if (!m_held_path.empty() && !fs::remove(m_held_path, error) && error) {
+        // Harmless: at the next start the node already has the block, or its
+        // parent is not the tip.
+        LogError("Cannot delete the pool's file of a held block %s: %s\n",
+                 fs::PathToString(m_held_path), error.message());
+    }
 }
 
 void MiningPoolManager::ReleaseHeldBlock(::node::NodeContext &node) {
@@ -1582,25 +1605,66 @@ MiningPoolManager::ReleaseHeld(::node::NodeContext &node, bool sync_queue,
             LOCK(cs_main);
             const CBlockIndex *tip = chainman.ActiveTip();
             if (!tip || tip->GetBlockHash() != held.block->hashPrevBlock) {
-                stale = true;
+                // After a crash the chain can come back lower than it was.
+                const bool behind =
+                    held.job_id == 0 &&
+                    (!tip || uint64_t(tip->nHeight) + 1 < held.block->nHeight);
+                stale = !behind;
             } else {
-                const auto rtt = GetRTTWorkRequiredForBlock(
-                    consensusParams, tip, held.block->GetBlockTime(),
-                    GetTime());
-                allowed = !rtt ||
-                          CheckProofOfWork(held.hash, *rtt, consensusParams);
+                const int64_t now = GetTime();
+                const auto allowed_at = [&](int64_t time) {
+                    const auto rtt = GetRTTWorkRequiredForBlock(
+                        consensusParams, tip, held.block->GetBlockTime(),
+                        time);
+                    return !rtt || CheckProofOfWork(held.hash, *rtt,
+                                                    consensusParams);
+                };
+                allowed = now >= held.release_time && allowed_at(now);
+                if (!allowed && !held.saved) {
+                    // The target only grows: find the first second that
+                    // allows the block.
+                    int64_t before = now, step = 1;
+                    while (!allowed_at(before + step)) {
+                        before += step;
+                        step *= 2;
+                    }
+                    while (step > 1) {
+                        step /= 2;
+                        if (!allowed_at(before + step)) before += step;
+                    }
+                    held.release_time = before + 1;
+                }
             }
         }
 
-        if (stale || !allowed) {
+        if (stale) {
+            // Another block took its place, and its shares stay unpaid work
+            // for a later block of the pool. Or it was submitted before a
+            // crash that left its file, and the chain has it.
+            LogInfo("The pool drops held block %s: its parent is not the tip\n",
+                    held.hash.ToString());
+            ForgetHeldFile();
             std::lock_guard<std::mutex> lock(m_mutex);
             m_releasing = false;
-            if (stale) {
-                // Another block took its place. Its shares stay unpaid work
-                // for a later block of the pool to pay.
-                continue;
+            continue;
+        }
+        if (!allowed) {
+            if (!held.saved) {
+                AtHeldPoint(HeldPoint::FOUND);
+                // If it cannot be saved, which is logged, it is still held.
+                if (!m_held_path.empty()) {
+                    WritePoolHeldBlock(
+                        m_held_path, m_config->GetChainParams().DiskMagic(),
+                        held);
+                }
+                held.saved = true;
+                AtHeldPoint(HeldPoint::SAVED);
             }
+            std::lock_guard<std::mutex> lock(m_mutex);
+            m_releasing = false;
             HoldBlockLocked(std::move(held));
+            // A better block found meanwhile is not saved yet.
+            if (!m_held->saved) continue;
             return on_chain;
         }
 
@@ -1612,13 +1676,22 @@ MiningPoolManager::ReleaseHeld(::node::NodeContext &node, bool sync_queue,
                 job != m_jobs.end()) {
                 job->second.block_sealed = true;
             }
-            m_unpaid.pending.push_back({held.hash,
-                                        int32_t(held.block->nHeight),
-                                        std::move(held.work),
-                                        {}});
-            m_unpaid_dirty = true;
-            SaveUnpaidLocked();
+            // A block from before a crash can have its record already: a
+            // second one would take the miners' work twice.
+            const auto is_held = [&](const PoolBlockRecord &record) {
+                return record.hash == held.hash;
+            };
+            if (std::ranges::none_of(m_unpaid.applied, is_held) &&
+                std::ranges::none_of(m_unpaid.pending, is_held)) {
+                m_unpaid.pending.push_back({held.hash,
+                                            int32_t(held.block->nHeight),
+                                            std::move(held.work),
+                                            {}});
+                m_unpaid_dirty = true;
+                SaveUnpaidLocked();
+            }
         }
+        AtHeldPoint(HeldPoint::RECORDED);
         bool processed = false;
         try {
             processed = chainman.ProcessNewBlock(
@@ -1633,6 +1706,7 @@ MiningPoolManager::ReleaseHeld(::node::NodeContext &node, bool sync_queue,
             m_releasing = false;
             throw;
         }
+        AtHeldPoint(HeldPoint::SUBMITTED);
         // The pool has found a block when the chain has it. A block the
         // node parked, or that lost to another, is valid and not on the
         // chain: its record stays among the pending ones, which take its
@@ -1653,6 +1727,10 @@ MiningPoolManager::ReleaseHeld(::node::NodeContext &node, bool sync_queue,
                 m_tip = chainman.ActiveTip()->GetBlockHash();
             }
         }
+        SyncUnpaid(chainman);
+        AtHeldPoint(HeldPoint::COUNTED);
+        // While m_releasing is set no other thread writes the file.
+        ForgetHeldFile();
         {
             std::lock_guard<std::mutex> lock(m_mutex);
             m_releasing = false;
@@ -1672,7 +1750,6 @@ MiningPoolManager::ReleaseHeld(::node::NodeContext &node, bool sync_queue,
                 SaveUnpaidLocked();
             }
         }
-        SyncUnpaid(chainman);
     }
 }
 
