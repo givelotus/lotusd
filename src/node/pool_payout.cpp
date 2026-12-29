@@ -17,7 +17,6 @@
 #include <util/fs_helpers.h>
 
 #include <algorithm>
-#include <iterator>
 #include <stdexcept>
 #include <string>
 #include <tuple>
@@ -55,7 +54,7 @@ struct Holder {
     const std::map<uint32_t, uint64_t> *rounds;
     uint64_t weight;
     //! How much of it the block pays for.
-    uint64_t paid;
+    uint64_t paid{0};
 };
 
 uint64_t TotalWeight(const std::map<uint32_t, uint64_t> &rounds) {
@@ -103,7 +102,12 @@ void AddPoolShare(PoolUnpaid &unpaid, uint32_t round, const PoolPayee &payee,
         }
         it = unpaid.work.emplace(payee, std::map<uint32_t, uint64_t>{}).first;
     }
-    it->second[round] += weight;
+    auto &rounds = it->second;
+    if (!rounds.contains(round) &&
+        rounds.size() >= POOL_UNPAID_ROUNDS_PER_PAYEE) {
+        round = rounds.rbegin()->first;
+    }
+    rounds[round] += weight;
     unpaid.weight += weight;
 }
 
@@ -118,97 +122,85 @@ PoolSettlement ComputePoolSettlement(const PoolUnpaid &unpaid, uint32_t round,
     const uint64_t dust_atoms =
         dust > Amount::zero() ? uint64_t(dust / SATOSHI) : 0;
 
-    // Everyone with unpaid work, the longest since its last payment first.
+    // Everyone with unpaid work, the most first.
     std::vector<Holder> line;
     line.reserve(unpaid.work.size());
     for (const auto &[payee, rounds] : unpaid.work) {
         if (!rounds.empty()) {
-            const uint64_t weight = TotalWeight(rounds);
-            line.push_back({&payee, &rounds, weight,
-                            weight / POOL_PAYOUT_DIVISOR +
-                                (weight % POOL_PAYOUT_DIVISOR != 0)});
+            line.push_back({&payee, &rounds, TotalWeight(rounds)});
         }
     }
     std::sort(line.begin(), line.end(), [](const Holder &a, const Holder &b) {
-        return std::tie(a.rounds->begin()->first, *a.payee) <
-               std::tie(b.rounds->begin()->first, *b.payee);
+        return std::tie(b.weight, a.rounds->begin()->first, *a.payee) <
+               std::tie(a.weight, b.rounds->begin()->first, *b.payee);
     });
-    // Of those that have waited as long, go round by payee from the one
-    // before them in line, or the same ones would be left out each time.
-    for (auto begin = line.begin(); begin != line.end();) {
-        const auto end = std::find_if(begin, line.end(), [&](const Holder &h) {
-            return h.rounds->begin()->first != begin->rounds->begin()->first;
-        });
-        if (begin != line.begin()) {
-            std::rotate(begin,
-                        std::upper_bound(begin, end, *std::prev(begin)->payee,
-                                         [](const PoolPayee &payee,
-                                            const Holder &h) {
-                                             return payee < *h.payee;
-                                         }),
-                        end);
-        }
-        begin = end;
-    }
 
     // As many of them as fit. One whose payment would be dust is paid for all
-    // its work, and leaves its place to the next if that is dust too. The
-    // reward is worth a dust limit for each output, so the most work paid
-    // always stays.
+    // its work, and leaves if that is dust too. The reward is worth a dust
+    // limit for each output, so the most work paid always stays.
     const size_t outputs = std::min<uint64_t>(
         max_outputs, reward_atoms / std::max<uint64_t>(dust_atoms, 1));
-    std::vector<Holder> paid;
+    std::vector<Holder *> paid;
+    for (Holder &holder : line) {
+        if (paid.size() == outputs) {
+            break;
+        }
+        holder.paid = holder.weight / POOL_PAYOUT_DIVISOR +
+                      (holder.weight % POOL_PAYOUT_DIVISOR != 0);
+        paid.push_back(&holder);
+    }
     uint64_t paid_weight{0};
-    size_t next = 0;
+    const auto is_dust = [&](uint64_t weight) {
+        return arith_uint256{weight} * arith_uint256{reward_atoms} <
+               arith_uint256{dust_atoms} * arith_uint256{paid_weight};
+    };
     for (bool changed = true; changed;) {
         changed = false;
-        while (paid.size() < outputs && next < line.size()) {
-            paid.push_back(line[next++]);
-        }
         paid_weight = 0;
-        for (const Holder &holder : paid) {
-            paid_weight += holder.paid;
+        for (const Holder *holder : paid) {
+            paid_weight += holder->paid;
         }
-        for (Holder &holder : paid) {
-            if (arith_uint256{holder.paid} * arith_uint256{reward_atoms} >=
-                arith_uint256{dust_atoms} * arith_uint256{paid_weight}) {
-                continue;
-            }
-            changed = true;
-            if (holder.paid < holder.weight) {
-                holder.paid = holder.weight;
-                continue;
-            }
-            holder.paid = 0;
-            for (const auto &[work_round, weight] : *holder.rounds) {
-                if (round > work_round &&
-                    round - work_round > POOL_UNPAID_EXPIRY_ROUNDS) {
-                    settlement.dropped.push_back(
-                        {*holder.payee, work_round, weight});
-                }
+        for (Holder *holder : paid) {
+            if (is_dust(holder->paid)) {
+                changed = true;
+                holder->paid = holder->paid < holder->weight ? holder->weight : 0;
             }
         }
-        std::erase_if(paid, [](const Holder &holder) { return holder.paid == 0; });
+        std::erase_if(paid,
+                      [](const Holder *holder) { return holder->paid == 0; });
     }
     if (paid.empty()) {
         return settlement;
     }
 
-    std::sort(paid.begin(), paid.end(), [](const Holder &a, const Holder &b) {
-        return *a.payee < *b.payee;
+    // The expired work of those with less than dust is dropped.
+    for (const Holder &holder : line) {
+        if (holder.paid > 0 || !is_dust(holder.weight)) {
+            continue;
+        }
+        for (const auto &[work_round, weight] : *holder.rounds) {
+            if (round > work_round &&
+                round - work_round > POOL_UNPAID_EXPIRY_ROUNDS) {
+                settlement.dropped.push_back({*holder.payee, work_round, weight});
+            }
+        }
+    }
+
+    std::sort(paid.begin(), paid.end(), [](const Holder *a, const Holder *b) {
+        return *a->payee < *b->payee;
     });
     uint64_t paid_atoms = 0;
     size_t most = 0;
     for (size_t i = 0; i < paid.size(); ++i) {
-        const Holder &holder = paid[i];
+        const Holder &holder = *paid[i];
         const uint64_t atoms = MulDiv(reward_atoms, holder.paid, paid_weight);
         settlement.payments.push_back(
             {*holder.payee, int64_t(atoms) * SATOSHI});
         paid_atoms += atoms;
-        if (holder.paid > paid[most].paid) {
+        if (holder.paid > paid[most]->paid) {
             most = i;
         }
-        // Its oldest work, as TakePoolWork takes it.
+        // Its oldest work.
         uint64_t left = holder.paid;
         for (auto it = holder.rounds->begin(); left > 0; ++it) {
             const uint64_t weight = std::min(it->second, left);
@@ -233,20 +225,18 @@ std::vector<PoolWork> TakePoolWork(PoolUnpaid &unpaid,
         if (holder == unpaid.work.end()) {
             continue;
         }
-        auto &rounds = holder->second;
-        uint64_t left = item.weight;
-        while (left > 0 && !rounds.empty()) {
-            const auto oldest = rounds.begin();
-            const uint64_t weight = std::min(oldest->second, left);
-            taken.push_back({item.payee, oldest->first, weight});
-            unpaid.weight -= weight;
-            left -= weight;
-            oldest->second -= weight;
-            if (oldest->second == 0) {
-                rounds.erase(oldest);
-            }
+        const auto entry = holder->second.find(item.round);
+        if (entry == holder->second.end()) {
+            continue;
         }
-        if (rounds.empty()) {
+        const uint64_t weight = std::min(entry->second, item.weight);
+        taken.push_back({item.payee, item.round, weight});
+        unpaid.weight -= weight;
+        entry->second -= weight;
+        if (entry->second == 0) {
+            holder->second.erase(entry);
+        }
+        if (holder->second.empty()) {
             unpaid.work.erase(holder);
         }
     }
@@ -310,15 +300,6 @@ bool ReconcilePoolUnpaid(PoolUnpaidState &state,
         state.pending.erase(it);
         record.taken = TakePoolWork(state.unpaid, record.work);
         ++state.round;
-        // Whoever was paid goes to the back of the line: its place is that of
-        // its oldest work, so what it has left counts from now. Putting back
-        // what was taken puts back its place too.
-        for (const PoolWork &item : record.taken) {
-            const auto holder = state.unpaid.work.find(item.payee);
-            if (holder != state.unpaid.work.end()) {
-                holder->second = {{state.round, TotalWeight(holder->second)}};
-            }
-        }
         state.applied.push_back(std::move(record));
         changed = true;
     }

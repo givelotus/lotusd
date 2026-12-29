@@ -214,7 +214,7 @@ already done; nobody is paid ahead.
 
 A coinbase is limited to 10,000 bytes and 256 outputs, which leaves room for
 about 217 worker outputs beside the fee, the staking reward and the treasury.
-So each block pays as many recipients as fit, in turn. A recipient is a payout
+So each block pays as many recipients as fit. A recipient is a payout
 address; all workers of one address are one recipient. A share's weight is
 its difficulty. A round is the work between two blocks of the pool.
 
@@ -223,15 +223,12 @@ For a job with worker reward `R` and room for `N` worker outputs:
 1. **Payment.** The block pays each recipient for one eighth of its own
    unpaid work, rounded up and taken from its oldest. The payment is
    `floor(R * weight / total)` by the weight paid for.
-2. **Turns.** When there are more recipients than `N`, those that have waited
-   longest since they were last paid, or since their first share if they
-   never were, are paid. Being paid sends a recipient to the back of the
-   line, and the others keep all their work. Those last paid by the same
-   block go in the order of their address roots, going round from the last
-   recipient before them in line.
+2. **When they do not all fit.** When there are more recipients than `N`,
+   those with the most unpaid work are paid (of equals the one whose work is
+   oldest, then the lowest address root). The others keep all their work.
 3. **Dust.** A recipient whose payment would be less than the dust limit is
-   paid for all its work instead. If that is still less, it keeps its work and
-   waits for more, and the next in line takes its place.
+   paid for all its work instead. If that is still less, it is not paid and
+   keeps its work.
 4. **Remainder.** The few atoms the division leaves go to the recipient
    with the most work paid (of equals, the lowest address root).
 
@@ -271,20 +268,32 @@ A miner with 5% of the pool was paid the same for the same work under one
 address (1.000), 20 addresses (1.000) or a new address for every block
 (1.001).
 
-**More recipients than outputs.** Each is paid once a turn: a turn is 2 pool
-blocks for 218 recipients, 5 for 1,000 and 76 for 16,384. Equal miners are
-paid equally (1,000 of them each 0.978 to 1.018), and their unpaid work grows
-with the turn, to 34 rounds' worth for 1,000. Unequal ones are not paid in
-proportion: a block's reward is split among those whose turn it is, so work is
-paid more in a block whose recipients have less of it, and one address is paid
-at most one block's reward a turn. A large miner is then paid less than its
-part, and more if it uses many addresses.
+**More recipients than outputs.** A recipient is paid when its unpaid work is
+among the 217 or so largest, so what is unpaid grows, and the smaller a miner
+is the longer it waits. Those who mine on are paid for close to the work they
+do:
 
-**A miner that stops** is paid an eighth of what is left at each block, so
-most of it soon (two thirds in 8 blocks) and the last of it after about a
-hundred. Until then it is still a recipient. When all its work is worth less
-than the dust limit, the rest expires after 128 pool blocks ("What is kept,
-and what can be lost").
+| Pool | Paid per unit of work | All paid at least once within |
+| --- | --- | --- |
+| 1,000 equal miners | each 0.988 to 1.018 | 34 pool blocks |
+| 16,384 equal miners | | 237 pool blocks |
+| One miner with 90%, 999 small | the large one 0.998; the small ones 1.020 together | |
+| 300 miners, sizes spanning 1,000 times | 1.147 for the smallest tenth, 0.997 to 1.076 for the others | |
+
+- Among 1,000 larger miners, a miner with a tenth of the work of each of them
+  waited up to 365 pool blocks for a payment, and one with a hundredth up to
+  3,641.
+- A miner that stops while more than 217 others have more unpaid than it does
+  is not paid until they no longer do. If that does not change, it is never
+  paid.
+- A miner with 5% of the pool gains at most 1.02 times by using many
+  addresses. One with 90% gains 1.20 times with 1,000 addresses.
+- Addresses with next to no work take nothing: 16,000 of them, with 0.008% of
+  the work between them, were paid nothing while 40 miners mined.
+
+**A miner that stops** when all recipients fit is paid an eighth of what is
+left at each block, so most of it soon (two thirds in 8 blocks) and the last
+of it after about a hundred. Until then it is still a recipient.
 
 **Timing.** Paying every share exactly once has a cost: a block's luck shows
 in what a share is paid, and part of that can be foreseen. The pool's unpaid
@@ -320,9 +329,8 @@ unpaid shares.
 
 What is kept is bounded:
 
-- A recipient's work is kept by round. What it has left when a block pays it
-  moves to the round that begins, so it holds no more rounds than the pool
-  blocks it has waited.
+- A recipient's work is kept by round for 16 rounds; later shares join its
+  newest round.
 - At most 16,384 recipients have unpaid work. When they do, a share of a new
   recipient takes the place of the recipient with the least unpaid work if
   it weighs more than that work, and is not recorded if it does not.
