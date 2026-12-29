@@ -1688,8 +1688,7 @@ bool MiningPoolManager::HandleHeld(::node::NodeContext &node, HeldBlock &held,
         if (std::ranges::none_of(m_unpaid.applied, is_held) &&
             std::ranges::none_of(m_unpaid.pending, is_held)) {
             m_unpaid.pending.push_back({held.hash, int32_t(held.block->nHeight),
-                                        std::move(held.work),
-                                        {}});
+                                        held.work, {}});
             m_unpaid_dirty = true;
             SaveUnpaidLocked();
         }
@@ -1707,14 +1706,14 @@ bool MiningPoolManager::HandleHeld(::node::NodeContext &node, HeldBlock &held,
     // chain: its record stays among the pending ones, which take its
     // work if the chain ever has it and are forgotten once too deep
     // (ReconcilePoolUnpaid).
-    bool invalid = true;
+    bool invalid = false;
     bool joined = false;
     {
         LOCK(cs_main);
         const CBlockIndex *pindex =
             chainman.m_blockman.LookupBlockIndex(held.hash);
-        if (processed && pindex && !pindex->nStatus.isInvalid()) {
-            invalid = false;
+        if (pindex) {
+            invalid = pindex->nStatus.isInvalid();
             joined = chainman.ActiveChain().Contains(pindex);
         }
     }
@@ -1736,6 +1735,21 @@ bool MiningPoolManager::HandleHeld(::node::NodeContext &node, HeldBlock &held,
             m_unpaid_dirty = true;
             SaveUnpaidLocked();
         }
+    }
+    if (!processed && !invalid && !joined) {
+        // Nothing is wrong with the block: the node could not store it, its
+        // disk being full for example. It is tried again each second.
+        LogError("The pool could not submit block %s and keeps it\n",
+                 held.hash.ToString());
+        std::error_code error;
+        if (!m_held_dir.empty() &&
+            !std::filesystem::exists(HeldPath(held.hash), error)) {
+            WritePoolHeldBlock(HeldPath(held.hash),
+                               m_config->GetChainParams().DiskMagic(), held);
+        }
+        held.saved = true;
+        held.release_time = GetTime() + 1;
+        return false;
     }
     if (invalid) {
         ForgetHeldFile(held.hash);
