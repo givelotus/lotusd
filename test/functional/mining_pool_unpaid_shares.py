@@ -4,9 +4,9 @@
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
 """A pool with more workers than a coinbase has outputs.
 
-The pool keeps the shares it has not paid. Each block pays for the oldest of
-them, as many recipients as fit, and takes what it paid for: every share is
-paid once. The unpaid shares outlive a restart and follow the chain through
+The pool keeps the shares it has not paid. Each block pays every worker for an
+eighth of its own, those not paid for longest first when they do not all fit,
+and takes what it paid for: every share is paid once. The unpaid shares outlive a restart and follow the chain through
 a reorganisation, and a node does not start its pool on a damaged file.
 """
 
@@ -180,7 +180,7 @@ class MiningPoolUnpaidSharesTest(BitcoinTestFramework):
         self.log.info("Shares are kept unpaid")
         self.submit_shares(self.workers)
         assert_equal(self.unpaid(), self.submitted)
-        total = sum(self.submitted.values())
+        submitted = dict(self.submitted)
 
         self.log.info("A block pays as many recipients as fit and takes their work")
         _, paid, _ = self.pool_block(self.workers[0])
@@ -188,8 +188,9 @@ class MiningPoolUnpaidSharesTest(BitcoinTestFramework):
         assert_greater_than(WORKERS, outputs)
         assert_greater_than(outputs, 200)
         assert_equal(node.getpoolinfo()["payout_round"], 1)
-        # It paid for an eighth of the unpaid work.
-        assert total // 8 - outputs <= sum(self.taken.values()) <= total // 8 + 1
+        # It paid each for an eighth of its unpaid work.
+        for worker in paid:
+            assert_equal(self.taken[worker], (submitted[worker] + 7) // 8)
         # The workers it had no room for are paid by the next.
         late = set(self.workers) - set(paid)
         _, paid, _ = self.pool_block(self.workers[1])
@@ -230,21 +231,16 @@ class MiningPoolUnpaidSharesTest(BitcoinTestFramework):
         assert_equal(self.unpaid(), before)
         self.taken, self.paid = totals
 
-        self.log.info("Blocks go on until every share is paid, each once")
+        self.log.info("Everyone is paid in turn, and no share twice")
         finder = self.workers[0]
-        blocks = 0
-        while any(u for w, u in self.unpaid().items() if w != finder):
-            self.pool_block(finder)
-            blocks += 1
-            assert blocks <= 80
-        self.log.info(f"All shares were paid {blocks} blocks later")
-        for worker in self.workers[1:]:
-            assert_equal(self.taken[worker], self.submitted[worker])
-            assert_greater_than(self.paid[worker], 0)
-        assert_equal(
-            self.taken[finder] + unpaid_weight(node.getpoolworker(finder)),
-            self.submitted[finder],
-        )
+        times = {w: 0 for w in self.workers}
+        for _ in range(20):
+            _, paid, _ = self.pool_block(finder)
+            for worker in paid:
+                times[worker] += 1
+            assert max(times.values()) - min(times.values()) <= 1, times
+        for worker, unpaid in self.unpaid().items():
+            assert_equal(self.taken[worker] + unpaid, self.submitted[worker])
 
         self.log.info("A node does not start its pool on a damaged file")
         unpaid = self.unpaid()
