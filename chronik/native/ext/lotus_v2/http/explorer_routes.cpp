@@ -2068,11 +2068,11 @@ HttpResponse Handle(const std::optional<V2HttpState> &state,
             coin_lifespan = s.node.coin_lifespan();
         }
     }
+    // Another read, or a block being indexed, holds the database for a moment;
+    // neither waits for a request, and this thread holds no other lock. The
+    // node's anchor is observed after the wait, which it may have moved in.
+    std::unique_lock<std::mutex> lock(s.db->mutex);
     const std::optional<AuthoritativeState> observed = Observe(s);
-    std::unique_lock<std::mutex> lock(s.db->mutex, std::try_to_lock);
-    if (!lock) {
-        return Failure(Unavailable(), nullptr, format);
-    }
     if (path == "/status") {
         if (!params.empty() || !req.body.empty()) {
             return Failure(Invalid(), nullptr, format);
