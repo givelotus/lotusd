@@ -91,6 +91,10 @@ class MiningPoolJobRetryTest(BitcoinTestFramework):
                 if status == 200:
                     jobs["http"] += 1
                     continue
+                if status == 429:
+                    # More requests than one address may make in a minute.
+                    time.sleep(int(retry_after))
+                    continue
                 assert_equal(status, 503)
                 assert_equal(retry_after, "1")
                 assert_equal(
