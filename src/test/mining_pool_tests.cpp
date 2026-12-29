@@ -3849,8 +3849,8 @@ BOOST_AUTO_TEST_CASE(http_longpoll_30_waiters_no_starvation_and_poolmaxlongpoll_
     GlobalConfig config;
     auto pool = node::GetMiningPool(m_node);
 
-    // (c) 30 concurrent long-pollers (> DEFAULT_HTTP_WORKQUEUE + DEFAULT_HTTP_THREADS = 20)
-    // MUST NOT starve /pool/submit, /pool/stats, or JSON-RPC getblockcount.
+    // (c) 30 long-pollers that arrive at the same moment, many more than
+    // DEFAULT_HTTP_THREADS, are all taken, and MUST NOT starve /pool/submit, /pool/stats, or JSON-RPC getblockcount.
     {
         ScopedPoolHTTPServer server(config, m_node, DEFAULT_POOL_MAX_LONGPOLL,
                                     DEFAULT_HTTP_WORKQUEUE,

@@ -20,7 +20,9 @@
 #include <vector>
 
 static const int DEFAULT_HTTP_THREADS = 4;
-static const int DEFAULT_HTTP_WORKQUEUE = 16;
+//! Every waiting miner asks for work, and may send a share, at the moment a
+//! block arrives: as many requests as DEFAULT_POOL_MAX_LONGPOLL miners send.
+static const int DEFAULT_HTTP_WORKQUEUE = 4096;
 static const int DEFAULT_HTTP_SERVER_TIMEOUT = 30;
 //! Maximum concurrent /pool/jobs long-poll waiters decoupled from workqueue.
 static const int DEFAULT_POOL_MAX_LONGPOLL = 4096;

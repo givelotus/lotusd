@@ -161,6 +161,11 @@ queue, so they never delay shares, statistics or RPC calls. At most
 `-poolmaxlongpoll` (default 4,096) wait at once; past that a long poll gets
 the current job at once, with the header `X-Pool-Longpoll: busy`.
 
+When a block arrives every waiting miner is answered, and they all ask for
+the next one and send shares at the same moment. Up to `-rpcworkqueue`
+requests (default 4,096, one for each miner that may wait) queue for the
+node's `-rpcthreads` workers; past that a request is refused with HTTP 503.
+
 `GET /pool/jobs?message=<percent-encoded bytes>` (or the third argument of
 `getminingjob`) asks for those bytes in the coinbase of a block found on the
 job. They are pushed, unchanged, after the height, `OP_0` and the job's tag.

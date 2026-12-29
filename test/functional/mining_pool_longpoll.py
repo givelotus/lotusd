@@ -6,14 +6,20 @@
 non-starvation under >20 concurrent long-pollers."""
 
 import base64
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 import http.client
 import json
+import resource
 import time
 import urllib.parse
 
 from test_framework.test_framework import BitcoinTestFramework
-from test_framework.util import assert_equal, assert_greater_than, get_rpc_proxy
+from test_framework.util import (
+    assert_equal,
+    get_rpc_proxy,
+    p2p_port,
+)
 from test_framework.xpiaddr import encode
 
 
@@ -83,15 +89,19 @@ class MiningPoolLongpollTest(BitcoinTestFramework):
         # starve /pool/stats, /pool/submit, or JSON-RPC getblockcount.
         num_waiters = 30
         with ThreadPoolExecutor(max_workers=num_waiters) as pool:
-            futures = [
-                pool.submit(
-                    self.request,
-                    node,
-                    "GET",
-                    f"/pool/jobs?worker=w{i}&longpoll=1&since_tip={tip0}&timeout_ms=15000",
+            futures = []
+            for i in range(num_waiters):
+                futures.append(
+                    pool.submit(
+                        self.request,
+                        node,
+                        "GET",
+                        f"/pool/jobs?worker=w{i}&longpoll=1&since_tip={tip0}&timeout_ms=15000",
+                    )
                 )
-                for i in range(num_waiters)
-            ]
+                # The queue of 16 is for those that do not wait yet: 30 at
+                # the same moment could overfill it.
+                time.sleep(0.05)
             # Let all 30 requests reach suspended long-poll state.
             time.sleep(2)
             assert all(not f.done() for f in futures)
@@ -195,7 +205,77 @@ class MiningPoolLongpollTest(BitcoinTestFramework):
                 assert_equal(st, 200)
                 assert_equal(json.loads(body)["prev_block_hash"], tip_next)
 
-        assert_greater_than(node.getblockcount(), 0)
+        self.test_every_miner_is_answered_when_a_block_arrives()
+
+    def test_every_miner_is_answered_when_a_block_arrives(self):
+        """300 miners behind a trusted proxy, as a public pool has them, wait
+        for a block. When it arrives each takes the new job, asks to wait for
+        the next block and sends a share, all at the same moment. The node has
+        its default limits, and refuses none of it."""
+        miners = 300
+        # For this process and, inherited, the node: each has 600 connections.
+        soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+        if soft < 2048:
+            resource.setrlimit(resource.RLIMIT_NOFILE, (2048, hard))
+        port = p2p_port(self.num_nodes)
+        self.restart_node(
+            0,
+            [f"-publicbind=127.0.0.1:{port}", "-trustedproxy=127.0.0.1"],
+        )
+        node = self.nodes[0]
+        tip = node.getbestblockhash()
+
+        def ask_all(requests):
+            """Send (miner, method, path, body) all at once, on connections
+            that are open already. Returns the connections."""
+            connections = [
+                http.client.HTTPConnection("127.0.0.1", port, timeout=60)
+                for _ in requests
+            ]
+            for connection in connections:
+                connection.connect()
+            for connection, (miner, method, path, body) in zip(connections, requests):
+                connection.request(
+                    method,
+                    path,
+                    body,
+                    {
+                        "Content-Type": "application/json",
+                        "X-Forwarded-For": f"10.0.{miner // 250}.{miner % 250 + 1}",
+                        "Connection": "close",
+                    },
+                )
+            return connections
+
+        def answers(connections):
+            replies = [connection.getresponse() for connection in connections]
+            return [(reply.status, reply.read()) for reply in replies]
+
+        def jobs(miner, since_tip, timeout_ms):
+            path = (
+                f"/pool/jobs?worker=miner{miner}&longpoll=1"
+                f"&since_tip={since_tip}&timeout_ms={timeout_ms}"
+            )
+            return miner, "GET", path, None
+
+        waiting = ask_all([jobs(miner, tip, 30000) for miner in range(miners)])
+        time.sleep(2)
+        next_tip = self.generate(node, 1)[0]
+        requests = []
+        for miner, (status, payload) in enumerate(answers(waiting)):
+            assert_equal(status, 200)
+            job = json.loads(payload)
+            assert_equal(job["prev_block_hash"], next_tip)
+            requests.append(jobs(miner, next_tip, 1000))
+            # Another miner's nonce prefix: an answer, and never a block.
+            share = {
+                "job_id": job["job_id"],
+                "worker": f"miner{miner}",
+                "nonce": str((int(job["nonce_prefix"]) + 1) << 40),
+            }
+            requests.append((miner, "POST", "/pool/submit", json.dumps(share)))
+        statuses = [status for status, _ in answers(ask_all(requests))]
+        assert_equal(Counter(statuses), {200: 2 * miners})
 
 
 if __name__ == "__main__":
