@@ -1919,7 +1919,8 @@ void SetupServerArgs(NodeContext &node) {
 
     argsman.AddArg("-rpcworkqueue=<n>",
                    strprintf("Set the depth of the work queue to service RPC "
-                             "calls (default: %d)",
+                             "calls, and how many calls that wait for an event "
+                             "do so outside the queue (default: %d)",
                              DEFAULT_HTTP_WORKQUEUE),
                    ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY,
                    OptionsCategory::RPC);
