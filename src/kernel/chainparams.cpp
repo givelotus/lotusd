@@ -219,12 +219,12 @@ public:
         consensus.enableStakingRewards = true;
         consensus.enableTreasury = true;
         // Staking must not need a fortune: 100,000 XPI a stake, held for
-        // a week of blocks. A quorum needs 62,500,000,000 XPI staked, about
-        // 5,040 blocks of issuance at launch, and 1% of the issued supply.
+        // a week of blocks. A quorum needs 10,000,000 XPI staked, and no share
+        // of the issued supply.
         consensus.avalancheStakeDust = 100'000 * COIN;
         consensus.avalancheStakeMaturity = 5040;
-        consensus.avalancheMinQuorumStake = int64_t{62'500'000'000} * COIN;
-        consensus.avalancheMinQuorumSupplyPermille = 10;
+        consensus.avalancheMinQuorumStake = 10'000'000 * COIN;
+        consensus.avalancheMinQuorumSupplyPermille = 0;
         // A quorum needs 8 connected avalanche nodes.
         consensus.avalancheMinQuorumNodes = 8;
         SetDefaultFundPayee(consensus,
@@ -376,12 +376,12 @@ public:
         consensus.enableStakingRewards = true;
         consensus.enableTreasury = true;
         // Staking must not need a fortune: 100,000 XPI a stake, held for
-        // a week of blocks. A quorum needs 62,500,000,000 XPI staked, about
-        // 5,040 blocks of issuance at launch, and 1% of the issued supply.
+        // a week of blocks. A quorum needs 10,000,000 XPI staked, and no share
+        // of the issued supply.
         consensus.avalancheStakeDust = 100'000 * COIN;
         consensus.avalancheStakeMaturity = 5040;
-        consensus.avalancheMinQuorumStake = int64_t{62'500'000'000} * COIN;
-        consensus.avalancheMinQuorumSupplyPermille = 10;
+        consensus.avalancheMinQuorumStake = 10'000'000 * COIN;
+        consensus.avalancheMinQuorumSupplyPermille = 0;
         // A quorum needs 15 connected avalanche nodes, where mainnet needs
         // 8.
         consensus.avalancheMinQuorumNodes = 15;
