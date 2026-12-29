@@ -3203,7 +3203,6 @@ bool AppInitMain(Config &config, RPCServer &rpcServer,
      * be ready later).  Warmup mode will be completed when initialisation is
      * finished.
      */
-    node::StartMiningPool(node, config);
     if (args.GetBoolArg("-server", false)) {
         uiInterface.InitMessage_connect(SetRPCWarmupStatus);
         if (!AppInitServers(config, httpRPCRequestProcessor, node)) {
@@ -4453,6 +4452,11 @@ bool AppInitMain(Config &config, RPCServer &rpcServer,
     // waitforblockheight.
     RPCNotifyBlockChange(
         WITH_LOCK(chainman.GetMutex(), return chainman.ActiveTip()));
+
+    // The pool's thread and its HTTP routes read the chain, the mempool and
+    // Avalanche, and the RPC warmup does not hold them back: the pool starts
+    // once all of these are ready. Until then its routes answer 503.
+    node::StartMiningPool(node, config);
     SetRPCWarmupFinished();
 
     uiInterface.InitMessage(_("Done loading").translated);

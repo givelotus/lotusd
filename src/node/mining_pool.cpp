@@ -1822,8 +1822,8 @@ fs::path PoolUnpaidPath(const ArgsManager &args) {
 }
 
 void StartMiningPool(NodeContext &node, const Config &config) {
-    // GUI/P2P-only nodes do not run the pool. RPC warmup prevents requests
-    // reaching the service until startup has completed.
+    // GUI/P2P-only nodes do not run the pool. Its thread reads the chain from
+    // here on: node.chainman must have its active chainstate.
     if (!node.args || !node.args->GetBoolArg("-server", false) ||
         !node.args->GetBoolArg("-miningpool",
                                lotus::v2::node::DEFAULT_MINING_POOL_ENABLED))
