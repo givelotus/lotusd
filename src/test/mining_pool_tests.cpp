@@ -2427,11 +2427,11 @@ BOOST_AUTO_TEST_CASE(node_owned_runtime_activation_and_isolation) {
         fs::create_directories(datadir);
         args->ForceSetArg("-datadir", fs::PathToString(datadir));
     }
-    node::StartMiningPool(a, config);
+    node::StartMiningPool(a, node::ConfigureMiningPool(a, config));
     BOOST_CHECK(!node::GetMiningPool(a));
     args_a.ForceSetArg("-server", "1");
     args_a.ForceSetArg("-miningpool", "0");
-    node::StartMiningPool(a, config);
+    node::StartMiningPool(a, node::ConfigureMiningPool(a, config));
     BOOST_CHECK(!node::GetMiningPool(a));
 
     JSONRPCRequest request;
@@ -2454,9 +2454,9 @@ BOOST_AUTO_TEST_CASE(node_owned_runtime_activation_and_isolation) {
     args_b.ForceSetArg("-pooladdress", NativeAddress(coinbaseKey));
     args_b.ForceSetArg("-server", "1");
     args_b.ForceSetArg("-pooltargetspacing", "17");
-    node::StartMiningPool(a, config);
-    node::StartMiningPool(b,
-                          config); // Default on, without explicit -miningpool.
+    node::StartMiningPool(a, node::ConfigureMiningPool(a, config));
+    // Default on, without explicit -miningpool.
+    node::StartMiningPool(b, node::ConfigureMiningPool(b, config));
     auto pa = node::GetMiningPool(a), pb = node::GetMiningPool(b);
     BOOST_REQUIRE(pa);
     BOOST_REQUIRE(pb);
@@ -2473,14 +2473,16 @@ BOOST_AUTO_TEST_CASE(node_owned_runtime_activation_and_isolation) {
                           .find_value("target_spacing_sec")
                           .getInt<int>(),
                       9);
-    BOOST_CHECK_THROW(node::StartMiningPool(a, config), std::logic_error);
+    BOOST_CHECK_THROW(
+        node::StartMiningPool(a, node::ConfigureMiningPool(a, config)),
+        std::logic_error);
     node::InterruptMiningPool(a);
     BOOST_CHECK(!pa->IsEnabled());
     BOOST_CHECK(pb->IsEnabled());
     node::StopMiningPool(a);
     node::StopMiningPool(a); // Partial startup/shutdown is idempotent.
     BOOST_CHECK(!node::GetMiningPool(a));
-    node::StartMiningPool(a, config);
+    node::StartMiningPool(a, node::ConfigureMiningPool(a, config));
     BOOST_CHECK(node::GetMiningPool(a) != pa);
     BOOST_CHECK_EQUAL(node::GetMiningPool(a)
                           ->GetPoolInfoJSON()
@@ -3178,7 +3180,7 @@ BOOST_FIXTURE_TEST_CASE(rtt_a_held_block_is_not_submitted_by_the_scheduler,
     node::StopMiningPool(m_node);
     m_node.args->ForceSetArg("-server", "1");
     m_node.args->ForceSetArg("-miningpool", "1");
-    node::StartMiningPool(m_node, config);
+    node::StartMiningPool(m_node, node::ConfigureMiningPool(m_node, config));
     pool = node::GetMiningPool(m_node);
     BOOST_REQUIRE(pool);
 

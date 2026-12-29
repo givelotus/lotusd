@@ -613,7 +613,19 @@ using lotus::v2::node::MiningPoolManager;
 std::shared_ptr<MiningPoolManager> GetMiningPool(const NodeContext &node);
 /** Where a node keeps its pool's unpaid shares. */
 fs::path PoolUnpaidPath(const ArgsManager &args);
-void StartMiningPool(NodeContext &node, const Config &config);
+/**
+ * A pool set up from the node's options and its file of unpaid shares, not
+ * yet running; null if the node does not run one. Throws on an option or a
+ * file it cannot use.
+ */
+std::shared_ptr<MiningPoolManager> ConfigureMiningPool(const NodeContext &node,
+                                                       const Config &config);
+/**
+ * Publish the pool, unless it is null, and start its thread, which reads the
+ * chain from then on: node.chainman must have its active chainstate.
+ */
+void StartMiningPool(NodeContext &node,
+                     std::shared_ptr<MiningPoolManager> pool);
 void InterruptMiningPool(NodeContext &node);
 void StopMiningPool(NodeContext &node);
 } // namespace node

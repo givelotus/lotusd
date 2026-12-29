@@ -252,6 +252,13 @@ class MiningPoolUnpaidSharesTest(BitcoinTestFramework):
                 match=ErrorMatch.PARTIAL_REGEX,
             )
             assert_equal(unpaid_file.read_bytes(), damaged)
+        # It says so before it loads or reindexes the chain: this asmap file,
+        # which is not there, is looked for between the two.
+        node.assert_start_raises_init_error(
+            extra_args=[*self.extra_args[0], "-asmap=missing", "-reindex"],
+            expected_msg="Cannot use the file of unpaid pool shares",
+            match=ErrorMatch.PARTIAL_REGEX,
+        )
         unpaid_file.write_bytes(saved)
         self.start_node(0)
         assert_equal(self.unpaid(), unpaid)
