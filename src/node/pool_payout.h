@@ -27,7 +27,7 @@
  * the shares it has not paid, by weight, until a block pays them, and a
  * share is paid once. Nothing is kept in atoms: no balance, nothing owed,
  * nobody paid ahead. A coinbase has room for fewer outputs than a pool may
- * have workers, so a block pays as many recipients as fit, in turn.
+ * have workers, so a block pays as many recipients as fit.
  */
 namespace lotus::v2::node {
 
@@ -41,6 +41,8 @@ inline constexpr uint64_t POOL_PAYOUT_DIVISOR = 8;
  * has unpaid is worth less than the dust limit.
  */
 inline constexpr uint32_t POOL_UNPAID_EXPIRY_ROUNDS = 128;
+/** A recipient's unpaid work is kept by round for this many rounds. */
+inline constexpr size_t POOL_UNPAID_ROUNDS_PER_PAYEE = 16;
 /** No more than this many recipients have unpaid work at a time. */
 inline constexpr size_t POOL_UNPAID_MAX_PAYEES = 16384;
 /** All unpaid weight together stays below this. */
@@ -49,9 +51,7 @@ inline constexpr uint64_t POOL_UNPAID_MAX_WEIGHT = uint64_t{1} << 62;
 /**
  * The unpaid work: weight by recipient and by round. A round is the work
  * between two blocks of the pool; its number is how many blocks of the pool
- * had been entered when the share was accepted, and never goes back. What a
- * recipient has left when a block pays it moves to the round that begins, so
- * its oldest round is when it was last paid, or began to wait.
+ * had been entered when the share was accepted, and never goes back.
  */
 struct PoolUnpaid {
     std::map<PoolPayee, std::map<uint32_t, uint64_t>> work;
@@ -128,8 +128,10 @@ size_t PoolWorkerOutputCapacity(uint64_t base_size, size_t required_count,
 /**
  * Record an accepted share as unpaid work of the round.
  *
- * When POOL_UNPAID_MAX_PAYEES recipients have unpaid work and the share is a
- * new recipient's, the least unpaid work loses its place: the share is not recorded if it weighs no more than the lightest
+ * A recipient with POOL_UNPAID_ROUNDS_PER_PAYEE rounds unpaid has the share
+ * added to its newest. When POOL_UNPAID_MAX_PAYEES recipients have unpaid
+ * work and the share is a new recipient's, the least unpaid work loses its
+ * place: the share is not recorded if it weighs no more than the lightest
  * recipient's unpaid work, and otherwise that recipient's work is dropped
  * (of equal weights the one with the newest work, then the highest payee).
  * A share that would take the total to POOL_UNPAID_MAX_WEIGHT is not
@@ -149,15 +151,13 @@ void AddPoolShare(PoolUnpaid &unpaid, uint32_t round, const PoolPayee &payee,
  * and the atoms the division leaves to the most work paid for (the lowest
  * payee of equals).
  *
- * When there are more recipients than outputs, those that have waited longest
- * since their last payment are paid; the others keep all their work. Those
- * that have waited as long go by payee, going round from the last payee
- * before them in line.
+ * When there are more recipients than outputs, those with the most unpaid
+ * weight are paid (of equals the one with the oldest work, then the lowest
+ * payee); the others keep all their work.
  *
  * A recipient whose payment would be less than the dust limit is paid for all
- * its work instead. If that is less too, the next in line takes its place and
- * it keeps its work; what of it is older than POOL_UNPAID_EXPIRY_ROUNDS is
- * dropped.
+ * its work instead. If that is less too it is not paid and keeps its work;
+ * what of it is older than POOL_UNPAID_EXPIRY_ROUNDS is dropped.
  *
  * @param round the round that new shares are in
  */
@@ -166,8 +166,7 @@ PoolSettlement ComputePoolSettlement(const PoolUnpaid &unpaid, uint32_t round,
                                      Amount dust);
 
 /**
- * Take work out of the unpaid work: the weight of each item from its payee's
- * oldest work, whatever the item's round, or as much as is there.
+ * Take work out of the unpaid work, as much of each item as is there.
  * @return what was taken, for RestorePoolWork
  */
 std::vector<PoolWork> TakePoolWork(PoolUnpaid &unpaid,

@@ -5,8 +5,8 @@
 """A pool with more workers than a coinbase has outputs.
 
 The pool keeps the shares it has not paid. Each block pays every worker for an
-eighth of its own, those not paid for longest first when they do not all fit,
-and takes what it paid for: every share is paid once. The unpaid shares outlive a restart and follow the chain through
+eighth of its own, those with the most first when they do not all fit, and
+takes what it paid for: every share is paid once. The unpaid shares outlive a restart and follow the chain through
 a reorganisation, and a node does not start its pool on a damaged file.
 """
 
@@ -231,14 +231,13 @@ class MiningPoolUnpaidSharesTest(BitcoinTestFramework):
         assert_equal(self.unpaid(), before)
         self.taken, self.paid = totals
 
-        self.log.info("Everyone is paid in turn, and no share twice")
+        self.log.info("Everyone is paid, and no share twice")
         finder = self.workers[0]
-        times = {w: 0 for w in self.workers}
+        waiting = set(self.workers)
         for _ in range(20):
             _, paid, _ = self.pool_block(finder)
-            for worker in paid:
-                times[worker] += 1
-            assert max(times.values()) - min(times.values()) <= 1, times
+            waiting -= set(paid)
+        assert not waiting, waiting
         for worker, unpaid in self.unpaid().items():
             assert_equal(self.taken[worker] + unpaid, self.submitted[worker])
 
