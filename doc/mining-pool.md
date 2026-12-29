@@ -132,6 +132,15 @@ is kept, and what can be lost"); its counters, its newsletter credits
 and its nonce prefix are not kept, and it is given a new prefix when it
 comes back.
 
+`estimated_hashrate` (a worker's, from `getpoolworker` and
+`/pool/stats?worker=`) is the work its accepted shares stand for in the last
+ten minutes, divided by those ten minutes, or by the time since its first
+share while that is shorter. It is worked out when it is read, so it falls to
+zero within ten minutes of the last share. `pool_hashrate` is the sum of the
+workers', added up at most once a second. Finding shares is chance: with about a share every five seconds, a
+steady miner reads within about a third of its real rate either way, and
+its figure settles over its first ten minutes.
+
 A worker that has not yet found a share cannot be told from a made-up id,
 so a flood of free job requests can delay a new worker's first job; it never
 touches a worker that has found shares. An operator who expects such floods

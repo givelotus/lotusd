@@ -177,9 +177,13 @@ struct PoolDifficultyTest {
                                  now_ms, params);
     }
     static double EstimateHashrate(MiningPoolManager &pool,
-                                   const PoolWorker &worker) {
+                                   const PoolWorker &worker, int64_t now_ms) {
         std::lock_guard<std::mutex> lock(pool.m_mutex);
-        return pool.EstimateWorkerHashrateLocked(worker);
+        return pool.EstimateWorkerHashrateLocked(worker, now_ms);
+    }
+    static void AddWorker(MiningPoolManager &pool, PoolWorker worker) {
+        std::lock_guard<std::mutex> lock(pool.m_mutex);
+        pool.m_workers.emplace(worker.worker_id, std::move(worker));
     }
 };
 } // namespace lotus::v2::node
@@ -531,7 +535,8 @@ BOOST_AUTO_TEST_CASE(rapid_easy_shares_cannot_spoof_hashrate) {
         PoolDifficultyTest::Adjust(*pool, worker, params.powLimit,
                                    network_target, 1000 + i, params);
     }
-    const double hashrate = PoolDifficultyTest::EstimateHashrate(*pool, worker);
+    const double hashrate =
+        PoolDifficultyTest::EstimateHashrate(*pool, worker, 1016);
     const double pow_limit_hashes =
         std::ldexp(1.0, 256) / UintToArith256(params.powLimit).getdouble();
     // 17 shares at powLimit over at least the 5s minimum window = ~14.6 GH/s.
@@ -541,8 +546,226 @@ BOOST_AUTO_TEST_CASE(rapid_easy_shares_cannot_spoof_hashrate) {
     // Even if worker.share_target is forced to network_target, hashrate remains
     // grounded in the actual credited job.share_target work.
     worker.share_target = network_target;
-    BOOST_CHECK_CLOSE(PoolDifficultyTest::EstimateHashrate(*pool, worker),
+    BOOST_CHECK_CLOSE(PoolDifficultyTest::EstimateHashrate(*pool, worker, 1016),
                       hashrate, 1e-9);
+}
+
+namespace {
+double HashesOf(const uint256 &target) {
+    return std::ldexp(1.0, 256) / UintToArith256(target).getdouble();
+}
+
+/** A target that takes this many hashes, to a part in 2^32 or so. */
+uint256 TargetOf(double hashes) {
+    arith_uint256 target;
+    target.SetCompact(0x1d00ffff);
+    const double factor = HashesOf(ArithToUint256(target)) / hashes;
+    return ArithToUint256((target >> 32) *
+                          arith_uint256(uint64_t(std::ldexp(factor, 32))));
+}
+
+/**
+ * A miner of a steady rate on a mainnet pool of shares 5 seconds apart, with
+ * the pool's own vardiff: every share takes the work its target asks for on
+ * average, at random (the same each run), and each is found on a job of the
+ * worker's target as it is then.
+ */
+struct SteadyMiner {
+    using Pool = lotus::v2::node::PoolDifficultyTest;
+    node::MiningPoolManager &pool;
+    const std::unique_ptr<const CChainParams> chain{
+        CreateChainParams(ArgsManager{}, ChainType::MAIN)};
+    const double hashrate;
+    std::mt19937_64 random;
+    lotus::v2::node::PoolWorker worker;
+    int64_t next_ms;
+
+    SteadyMiner(node::MiningPoolManager &pool_in, double hashrate_in,
+                uint64_t seed, int64_t start_ms)
+        : pool(pool_in), hashrate(hashrate_in), random(seed),
+          next_ms(start_ms) {
+        worker.share_target = TargetOf(hashrate * 5);
+        next_ms += Wait();
+    }
+    int64_t Wait() {
+        const double u = double(random() >> 11) / std::ldexp(1.0, 53);
+        return std::llround(-std::log1p(-u) * HashesOf(worker.share_target) /
+                            hashrate * 1000);
+    }
+    /** Mine until then, and what the pool then says its rate is, of its own. */
+    double MineUntil(int64_t now_ms) {
+        while (next_ms <= now_ms) {
+            const uint256 target = worker.share_target;
+            Pool::RecordWork(pool, worker, target, next_ms);
+            Pool::Adjust(pool, worker, target, TargetOf(1e18), next_ms,
+                         chain->GetConsensus());
+            next_ms += Wait();
+        }
+        return Pool::EstimateHashrate(pool, worker, now_ms) / hashrate;
+    }
+};
+constexpr int64_t T0 = 1'800'000'003'217;
+} // namespace
+
+// One share left in a minute was divided by five seconds, and shares were
+// divided by the time between the first and the last: a steady miner read 3.7
+// times too fast on average, and over 5 times a seventh of the time.
+BOOST_AUTO_TEST_CASE(hashrate_of_a_steady_miner) {
+    auto pool = node::GetMiningPool(m_node);
+    pool->SetTargetSpacingSec(5);
+    double sum = 0;
+    std::vector<double> seen;
+    for (uint64_t seed = 0; seed < 100; ++seed) {
+        SteadyMiner miner(*pool, 17e9, seed, T0);
+        // Read at moments the shares have nothing to do with.
+        for (int64_t s = 700; s < 2400; s += 7) {
+            seen.push_back(miner.MineUntil(T0 + s * 1000));
+            sum += seen.back();
+        }
+    }
+    std::sort(seen.begin(), seen.end());
+    const double mean = sum / seen.size();
+    BOOST_TEST_MESSAGE(strprintf(
+        "mean %.3f p5 %.3f p95 %.3f min %.3f max %.3f", mean,
+        seen[seen.size() / 20], seen[seen.size() * 19 / 20], seen.front(),
+        seen.back()));
+    BOOST_CHECK_GT(mean, 0.95);
+    BOOST_CHECK_LT(mean, 1.05);
+    BOOST_CHECK_GT(seen[seen.size() / 20], 0.55);
+    BOOST_CHECK_LT(seen[seen.size() * 19 / 20], 1.6);
+    BOOST_CHECK_LT(seen.back(), 3.0);
+}
+
+BOOST_AUTO_TEST_CASE(hashrate_of_a_new_worker) {
+    auto pool = node::GetMiningPool(m_node);
+    pool->SetTargetSpacingSec(5);
+    using lotus::v2::node::PoolDifficultyTest;
+    // The first share starts the clock, and says nothing by itself.
+    lotus::v2::node::PoolWorker worker;
+    BOOST_CHECK_EQUAL(PoolDifficultyTest::EstimateHashrate(*pool, worker, T0),
+                      0.0);
+    const uint256 target = TargetOf(1e12);
+    PoolDifficultyTest::RecordWork(*pool, worker, target, T0);
+    BOOST_CHECK_EQUAL(
+        PoolDifficultyTest::EstimateHashrate(*pool, worker, T0 + 1000), 0.0);
+    PoolDifficultyTest::RecordWork(*pool, worker, target, T0 + 20'000);
+    BOOST_CHECK_CLOSE(
+        PoolDifficultyTest::EstimateHashrate(*pool, worker, T0 + 20'000),
+        1e12 / 20, 1e-3);
+    BOOST_CHECK_CLOSE(
+        PoolDifficultyTest::EstimateHashrate(*pool, worker, T0 + 40'000),
+        1e12 / 40, 1e-3);
+
+    // It is right on average from then on, not only once the window is full.
+    for (const int64_t after_ms : {10'000, 30'000, 120'000, 595'000}) {
+        double sum = 0;
+        constexpr int MINERS = 3000;
+        for (uint64_t seed = 0; seed < MINERS; ++seed) {
+            SteadyMiner miner(*pool, 17e9, seed, T0);
+            sum += miner.MineUntil(miner.next_ms + after_ms);
+        }
+        BOOST_TEST_MESSAGE(strprintf("%d s: mean %.3f", after_ms / 1000,
+                                     sum / MINERS));
+        BOOST_CHECK_GT(sum / MINERS, 0.95);
+        BOOST_CHECK_LT(sum / MINERS, 1.05);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(hashrate_of_a_rare_large_share_and_a_stopped_worker) {
+    using lotus::v2::node::PoolDifficultyTest;
+    auto pool = node::GetMiningPool(m_node);
+    pool->SetTargetSpacingSec(5);
+    const auto rate = [&](const lotus::v2::node::PoolWorker &worker,
+                          int64_t now_ms) {
+        return PoolDifficultyTest::EstimateHashrate(*pool, worker, now_ms);
+    };
+    lotus::v2::node::PoolWorker worker;
+    const uint256 large = TargetOf(1e13);
+    PoolDifficultyTest::RecordWork(*pool, worker, large, T0);
+    const int64_t found = T0 + 3'600'000;
+    PoolDifficultyTest::RecordWork(*pool, worker, large, found);
+    // Over ten minutes, less the part of a period still to run.
+    BOOST_CHECK_GE(rate(worker, found), 1e13 / 600 * 0.999);
+    BOOST_CHECK_LE(rate(worker, found), 1e13 / 590 * 1.001);
+    BOOST_CHECK_GT(rate(worker, found + 580'000), 0.0);
+    BOOST_CHECK_LE(rate(worker, found + 580'000), 1e13 / 590 * 1.001);
+    BOOST_CHECK_EQUAL(rate(worker, found + 600'000), 0.0);
+
+    // A worker of 100 shares a second stops: the figure falls with no other
+    // share to move it, and is nothing ten minutes on. Every share counts,
+    // of the 60,000 in the window.
+    lotus::v2::node::PoolWorker fast;
+    const uint256 small = TargetOf(1e10);
+    int64_t now = T0;
+    for (; now < T0 + 700'000; now += 10) {
+        PoolDifficultyTest::RecordWork(*pool, fast, small, now);
+    }
+    BOOST_CHECK_CLOSE(rate(fast, now), 1e12, 0.1);
+    BOOST_CHECK_LE(fast.recent_work.size(),
+                   size_t(lotus::v2::node::POOL_HASHRATE_PERIODS));
+    double before = rate(fast, now);
+    for (int64_t s = 30; s < 600; s += 30) {
+        const double after = rate(fast, now + s * 1000);
+        BOOST_CHECK_LT(after, before);
+        BOOST_CHECK_CLOSE(after, 1e12 * (600 - s) / 600, 20.0 * 600 / (600 - s));
+        before = after;
+    }
+    BOOST_CHECK_EQUAL(rate(fast, now + 600'000), 0.0);
+
+    // The clock is set back an hour: the figure does not jump, and the next
+    // share starts it again.
+    BOOST_CHECK_LE(rate(fast, now - 3'600'000), 1e12 * 1.02);
+    now -= 3'600'000;
+    PoolDifficultyTest::RecordWork(*pool, fast, small, now);
+    BOOST_CHECK_EQUAL(rate(fast, now), 0.0);
+    PoolDifficultyTest::RecordWork(*pool, fast, small, now + 10'000);
+    BOOST_CHECK_CLOSE(rate(fast, now + 10'000), 1e9, 1e-3);
+}
+
+// As many workers as the pool keeps, each with work in every period: the
+// pool's figure is the sum of theirs at the moment it is read.
+BOOST_AUTO_TEST_CASE(hashrate_of_many_workers) {
+    using lotus::v2::node::PoolDifficultyTest;
+    auto pool = node::GetMiningPool(m_node);
+    pool->Reset();
+    pool->SetTargetSpacingSec(5);
+    const int64_t start = GetTime() * 1000;
+    const uint256 target = TargetOf(1e10);
+    for (size_t i = 0; i < lotus::v2::node::POOL_MAX_WORKERS; ++i) {
+        lotus::v2::node::PoolWorker worker;
+        worker.worker_id = strprintf("sub:%d", i);
+        worker.is_newsletter_subscriber = true;
+        for (int64_t t = 0; t <= 600; t += 10) {
+            PoolDifficultyTest::RecordWork(*pool, worker, target,
+                                           start + t * 1000);
+        }
+        PoolDifficultyTest::AddWorker(*pool, std::move(worker));
+    }
+    const auto read = [&](const UniValue &stats, const char *name) {
+        return stats.find_value(name).get_real();
+    };
+    double before = std::numeric_limits<double>::max();
+    for (const int64_t after : {600, 700, 1000}) {
+        SetMockTime(start / 1000 + after);
+        const auto began = SteadyClock::now();
+        const double total = read(pool->GetPoolInfoJSON(), "pool_hashrate");
+        BOOST_TEST_MESSAGE(strprintf(
+            "read in %d us",
+            count_microseconds(std::chrono::duration_cast<
+                               std::chrono::microseconds>(SteadyClock::now() -
+                                                          began))));
+        const UniValue one = pool->GetWorkerStatsJSON("sub:7");
+        BOOST_CHECK_EQUAL(read(one, "pool_hashrate"), total);
+        BOOST_CHECK_CLOSE(read(one, "estimated_hashrate") *
+                              lotus::v2::node::POOL_MAX_WORKERS,
+                          total, 1e-6);
+        BOOST_CHECK_GT(total, 0.0);
+        BOOST_CHECK_LT(total, before);
+        before = total;
+    }
+    SetMockTime(start / 1000 + 1200);
+    BOOST_CHECK_EQUAL(read(pool->GetPoolInfoJSON(), "pool_hashrate"), 0.0);
+    pool->Reset();
 }
 
 BOOST_AUTO_TEST_CASE(job_generation_nonce_prefix_and_vardiff) {
