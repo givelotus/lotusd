@@ -327,7 +327,8 @@ bool WritePoolFile(const fs::path &path,
                    ".%04x", FastRandomContext().rand<uint16_t>()));
     const auto fail = [&](AutoFile &file, const std::string &why) {
         file.fclose();
-        fs::remove(temp);
+        std::error_code ignored;
+        fs::remove(temp, ignored);
         LogError("The pool's file %s was not saved: %s\n",
                  fs::PathToString(path), why);
         return false;

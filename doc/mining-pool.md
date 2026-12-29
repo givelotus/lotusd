@@ -390,9 +390,10 @@ still below the block, and submits it no earlier than that second. It drops
 the block once the chain has another one of its height, or the block itself.
 The file is deleted when the block is dropped, or 100 blocks after it was
 submitted: a node that is killed can come back without the last blocks of
-its chain, and then submits the block again. A file that cannot be read is ignored, with an error in the log, and
-the pool starts without the block. A node of a version before this one
-ignores the files.
+its chain, and then submits the block again. A file that cannot be
+read is ignored, with an error in the log, and the pool starts without the
+block. If `pool_held_blocks` itself cannot be read, the pool starts and holds
+blocks in memory only. A node of a version before this one ignores the files.
 
 The pool counts a block as found when the active
 chain has it.

@@ -89,6 +89,16 @@ CTxOut PayeeOutput(const PoolPayee &payee, Amount value) {
     out.nValue = value;
     return out;
 }
+
+void DeleteHeldFile(const fs::path &path) {
+    std::error_code error;
+    if (!fs::remove(path, error) && error) {
+        // Harmless: the next start looks at it again.
+        LogError("Cannot delete %s, from the pool's held blocks: %s\n",
+                 fs::PathToString(path), error.message());
+    }
+}
+
 } // namespace
 
 UniValue ShareSubmissionResult::ToUniValue() const {
@@ -233,25 +243,30 @@ void MiningPoolManager::Configure(const ArgsManager &args,
             m_unpaid = std::move(*state);
         }
         m_held_dir = m_unpaid_path.parent_path() / HELD_BLOCKS_DIRNAME;
-        TryCreateDirectories(m_held_dir);
-        DirectoryCommit(m_held_dir.parent_path());
-        for (const auto &entry : fs::directory_iterator(m_held_dir)) {
-            if (entry.path().extension() != ".dat") {
-                // The node was stopped while it wrote this one.
-                fs::remove(entry.path());
-                continue;
+        try {
+            TryCreateDirectories(m_held_dir);
+            DirectoryCommit(m_held_dir.parent_path());
+            for (const auto &entry : fs::directory_iterator(m_held_dir)) {
+                if (entry.path().extension() != ".dat") {
+                    // The node was stopped while it wrote this one.
+                    DeleteHeldFile(entry.path());
+                    continue;
+                }
+                auto file = ReadPoolHeldBlock(
+                    entry.path(), config.GetChainParams().DiskMagic());
+                if (!file) continue;
+                HeldBlock held;
+                static_cast<PoolHeldBlock &>(held) = std::move(*file);
+                held.hash = held.block->GetHash();
+                held.saved = true;
+                LogInfo("The pool still holds block %s, to submit from %s\n",
+                        held.hash.ToString(),
+                        FormatISO8601DateTime(held.release_time));
+                m_restored.push_back(std::move(held));
             }
-            auto file = ReadPoolHeldBlock(entry.path(),
-                                          config.GetChainParams().DiskMagic());
-            if (!file) continue;
-            HeldBlock held;
-            static_cast<PoolHeldBlock &>(held) = std::move(*file);
-            held.hash = held.block->GetHash();
-            held.saved = true;
-            LogInfo("The pool still holds block %s, to submit from %s\n",
-                    held.hash.ToString(),
-                    FormatISO8601DateTime(held.release_time));
-            m_restored.push_back(std::move(held));
+        } catch (const fs::filesystem_error &e) {
+            // The pool works, and holds blocks in memory.
+            LogError("Cannot read the pool's held blocks: %s\n", e.what());
         }
         std::ranges::sort(m_restored, {}, [](const HeldBlock &held) {
             return held.block->nHeight;
@@ -1561,14 +1576,7 @@ fs::path MiningPoolManager::HeldPath(const BlockHash &hash) const {
 }
 
 void MiningPoolManager::ForgetHeldFile(const BlockHash &hash) const {
-    if (m_held_dir.empty()) return;
-    const fs::path path = HeldPath(hash);
-    std::error_code error;
-    if (!fs::remove(path, error) && error) {
-        // Harmless: the next start drops the block.
-        LogError("Cannot delete the pool's file of a held block %s: %s\n",
-                 fs::PathToString(path), error.message());
-    }
+    if (!m_held_dir.empty()) DeleteHeldFile(HeldPath(hash));
 }
 
 void MiningPoolManager::ReleaseHeldBlock(::node::NodeContext &node) {

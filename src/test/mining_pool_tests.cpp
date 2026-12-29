@@ -3527,6 +3527,45 @@ BOOST_FIXTURE_TEST_CASE(held_block_and_the_chain_after_a_restart,
     }
 }
 
+// Whatever is in the way of the files, the pool starts, restores what it can
+// and holds blocks.
+BOOST_FIXTURE_TEST_CASE(held_block_directory_with_other_things_in_it,
+                        HeldBlockCrashSetup) {
+    const uint64_t nonce = FindBlock();
+    Submit(*work, nonce);
+    BOOST_REQUIRE(fs::exists(HeldPath()));
+    for (const char *name : {"a", "z", "a.dat", "z.dat"}) {
+        fs::create_directories(held_dir / fs::u8path(name) / "inner");
+    }
+    {
+        ASSERT_DEBUG_LOG("Cannot delete");
+        Restart();
+    }
+    BOOST_CHECK(pool->IsEnabled());
+    BOOST_CHECK(BlockHeld());
+    BOOST_CHECK(fs::exists(held_dir / "a" / "inner"));
+    SetMockTime(tip_received + allowed_after);
+    pool->ReleaseHeldBlock(m_node);
+    BOOST_CHECK(Tip()->GetBlockHash() == hash);
+}
+BOOST_FIXTURE_TEST_CASE(held_block_directory_that_is_a_file,
+                        HeldBlockCrashSetup) {
+    fs::remove_all(held_dir);
+    std::ofstream{held_dir} << "x";
+    {
+        ASSERT_DEBUG_LOG("Cannot read the pool's held blocks");
+        Restart();
+    }
+    BOOST_CHECK(pool->IsEnabled());
+    const uint64_t nonce = FindBlock();
+    Submit(*work, nonce);
+    BOOST_CHECK(BlockHeld());
+    SetMockTime(tip_received + allowed_after);
+    pool->ReleaseHeldBlock(m_node);
+    BOOST_CHECK(Tip()->GetBlockHash() == hash);
+    BOOST_CHECK_EQUAL(BlocksFound(), 1U);
+}
+
 // Of the blocks found too soon on a tip the pool keeps the one with the
 // lowest hash, whichever came first: it is the first the target reaches.
 // Any share submitted when it does releases it.
