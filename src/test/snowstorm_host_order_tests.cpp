@@ -236,6 +236,10 @@ struct OrderSetup : public WithSnowstormPolicy, public TestChain100Setup {
     std::unique_ptr<node::SnowstormInterface> host;
     //! Run by the admission worker before each holding step, with no lock held.
     std::function<void()> before_hold;
+    //! While set, the admission worker waits at each holding step, after
+    //! before_hold. Kept here, and cleared before the host stops, because the
+    //! worker still reads it after a case has returned or thrown.
+    std::atomic<bool> steps_held{false};
     //! Run by the admission worker just before a held body's last check, with
     //! cs_main and the mempool lock held.
     std::function<void()> at_commit;
@@ -259,6 +263,7 @@ struct OrderSetup : public WithSnowstormPolicy, public TestChain100Setup {
         args.ForceSetArg("-snowstormcheckmap", "1");
     }
     ~OrderSetup() {
+        steps_held.store(false);
         if (host) {
             state->Open();
             BOOST_CHECK_EQUAL(Info()["diag"]["map_errors"].getInt<int64_t>(), 0);
@@ -284,7 +289,12 @@ struct OrderSetup : public WithSnowstormPolicy, public TestChain100Setup {
                 return std::make_unique<FakeCore>(state);
             },
             [this](node::SnowstormHoldPoint point) {
-                if (point == node::SnowstormHoldPoint::STEP && before_hold) before_hold();
+                if (point == node::SnowstormHoldPoint::STEP) {
+                    if (before_hold) before_hold();
+                    while (steps_held.load()) {
+                        std::this_thread::sleep_for(std::chrono::milliseconds{5});
+                    }
+                }
                 if (point == node::SnowstormHoldPoint::COMMIT && at_commit) at_commit();
                 if (point == node::SnowstormHoldPoint::ROOM_STEP && between_room_steps) {
                     between_room_steps();
@@ -1354,10 +1364,7 @@ BOOST_AUTO_TEST_CASE(room_for_one_waiter_wakes_only_the_smallest) {
     limit += largest + smallest + largest / 2 - EntryUsage({tiny});
     // The woken waiter's steps wait until the count is read: what they do
     // with the room is other events, and this one is the fall's alone.
-    std::atomic<bool> gate{true};
-    before_hold = [&] {
-        while (gate.load()) std::this_thread::sleep_for(std::chrono::milliseconds{5});
-    };
+    steps_held.store(true);
     {
         LOCK2(cs_main, m_node.mempool->cs);
         m_node.mempool->removeRecursive(*tiny, MemPoolRemovalReason::SIZELIMIT);
@@ -1366,12 +1373,27 @@ BOOST_AUTO_TEST_CASE(room_for_one_waiter_wakes_only_the_smallest) {
     std::this_thread::sleep_for(std::chrono::milliseconds{500});
     Settle();
     const int64_t wakes{RoomDiag("hold_space_wakes")};
-    gate.store(false);
+    steps_held.store(false);
     RestoreLimit(*this, before);
     BOOST_REQUIRE(waited);
     BOOST_REQUIRE_GT(smallest, 0);
     BOOST_CHECK(woke);
     BOOST_CHECK_EQUAL(wakes, 1);
+}
+
+BOOST_AUTO_TEST_CASE(a_case_ending_with_its_steps_held_still_stops_the_host) {
+    // A case that ends early leaves the worker waiting at a holding step. The
+    // fixture must let it go, or stopping the host waits for ever.
+    args.ForceSetArg("-snowstormholdstepunits", "4");
+    StartHost();
+    const auto candidate{MakeLongCandidate(*this, 10)};
+    // Shared: the worker calls the hook again after this case has returned.
+    const auto at_step{std::make_shared<std::atomic<bool>>(false)};
+    before_hold = [at_step] { at_step->store(true); };
+    steps_held.store(true);
+    Fetch(PEER_A, ShortIdOf(candidate.winner), 1);
+    SendBody(PEER_A, 1, candidate.winner);
+    BOOST_CHECK(MempoolReaches([&] { return at_step->load(); }));
 }
 
 BOOST_AUTO_TEST_CASE(room_short_of_a_refused_need_is_no_space_event) {
