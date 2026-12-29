@@ -3244,11 +3244,27 @@ struct HeldBlockCrashSetup : MiningPoolRttSetup {
     struct Crash {};
 
     const fs::path unpaid_path{node::PoolUnpaidPath(*m_node.args)};
-    const fs::path held_path{unpaid_path.parent_path() /
-                             node::MiningPoolManager::HELD_BLOCK_FILENAME};
+    const fs::path held_dir{unpaid_path.parent_path() /
+                            node::MiningPoolManager::HELD_BLOCKS_DIRNAME};
     std::optional<Work> work;
     BlockHash hash;
     int64_t allowed_after{0};
+
+    fs::path HeldPath() const {
+        return held_dir / fs::u8path(hash.ToString() + ".dat");
+    }
+
+    //! The chain without the last block, as on disk after a kill.
+    void LoseTip() {
+        CBlockIndex *tip =
+            WITH_LOCK(cs_main, return m_node.chainman->ActiveTip());
+        Chainstate &chainstate = WITH_LOCK(
+            cs_main, return std::ref(m_node.chainman->ActiveChainstate()));
+        BlockValidationState state;
+        BOOST_REQUIRE(chainstate.InvalidateBlock(state, tip));
+        WITH_LOCK(cs_main, chainstate.ResetBlockFailureFlags(tip));
+        BOOST_REQUIRE(Tip() == tip->pprev);
+    }
 
     //! The pool as a new process has it: from the two files alone.
     void Restart() {
@@ -3306,9 +3322,13 @@ struct HeldBlockCrashSetup : MiningPoolRttSetup {
     void CheckPaidOnce(const lotus::v2::node::PoolUnpaidState &before) {
         BOOST_CHECK(Tip()->GetBlockHash() == hash);
         BOOST_CHECK(!BlockHeld());
-        BOOST_CHECK(!fs::exists(held_path));
         for (const bool again : {false, true}) {
-            if (again) Restart();
+            if (again) {
+                Restart();
+                pool->ReleaseHeldBlock(m_node);
+                BOOST_CHECK(Tip()->GetBlockHash() == hash);
+                BOOST_CHECK(fs::is_empty(held_dir));
+            }
             pool->SyncUnpaid(*m_node.chainman);
             const auto after = pool->GetUnpaid();
             BOOST_CHECK_EQUAL(after.round, 1U);
@@ -3329,7 +3349,7 @@ struct HeldBlockCrashSetup : MiningPoolRttSetup {
 BOOST_FIXTURE_TEST_CASE(held_block_outlives_a_crash, HeldBlockCrashSetup) {
     HoldAndRestart();
     BOOST_REQUIRE(BlockHeld());
-    BOOST_REQUIRE(fs::exists(held_path));
+    BOOST_REQUIRE(fs::exists(HeldPath()));
     const auto before = pool->GetUnpaid();
     ForgetReceiveTimes();
     BOOST_CHECK(PolicyAllows(hash, work->block_time, tip_received + 10));
@@ -3352,8 +3372,10 @@ BOOST_FIXTURE_TEST_CASE(held_block_crash_before_it_is_saved,
     const uint64_t nonce = FindBlock();
     CrashAt(Point::FOUND);
     BOOST_CHECK_THROW(Submit(*work, nonce), Crash);
-    BOOST_CHECK(!fs::exists(held_path));
+    BOOST_CHECK(fs::is_empty(held_dir));
+    std::ofstream{held_dir / "unfinished.dat.12ab"} << "x";
     Restart();
+    BOOST_CHECK(fs::is_empty(held_dir));
     BOOST_CHECK(!BlockHeld());
     BOOST_CHECK(pool->IsEnabled());
 }
@@ -3372,6 +3394,23 @@ BOOST_FIXTURE_TEST_CASE(held_block_crash_after_it_is_saved,
     CheckPaidOnce(before);
 }
 
+// A lower hash on the same tip takes the block's place, and its file's.
+BOOST_FIXTURE_TEST_CASE(held_block_replaced_leaves_one_file,
+                        HeldBlockCrashSetup) {
+    const uint64_t first = FindBlock();
+    Submit(*work, first);
+    BOOST_REQUIRE(fs::exists(HeldPath()));
+    const auto [nonce, lower] =
+        NonceWhere(*work, [&](const BlockHash &h, bool block) {
+            return block && h < hash &&
+                   !PolicyAllows(h, work->block_time, tip_received + 10);
+        });
+    Submit(*work, nonce);
+    BOOST_CHECK(!fs::exists(HeldPath()));
+    hash = lower;
+    BOOST_CHECK(fs::exists(HeldPath()));
+}
+
 // A crash at each step of the submission: the next start finishes it, and the
 // miners' work is taken once.
 template <node::MiningPoolManager::HeldPoint POINT>
@@ -3383,7 +3422,7 @@ struct HeldBlockSubmitCrash : HeldBlockCrashSetup {
         BOOST_CHECK_GT(before.unpaid.weight, 0U);
         SetMockTime(tip_received + allowed_after);
         BOOST_CHECK_THROW(pool->ReleaseHeldBlock(m_node), Crash);
-        BOOST_REQUIRE(fs::exists(held_path));
+        BOOST_REQUIRE(fs::exists(HeldPath()));
         BOOST_CHECK_EQUAL(Tip()->GetBlockHash() == hash,
                           POINT != Point::RECORDED);
         Restart();
@@ -3401,18 +3440,38 @@ BOOST_FIXTURE_TEST_CASE(held_block_crash_after_its_submission,
                             node::MiningPoolManager::HeldPoint::SUBMITTED>) {
     Run();
 }
-BOOST_FIXTURE_TEST_CASE(held_block_crash_before_its_file_is_deleted,
-                        HeldBlockSubmitCrash<
-                            node::MiningPoolManager::HeldPoint::COUNTED>) {
-    Run();
-}
 
-// After a restart the block waits for a chain that is still below its
-// parent, and is dropped, with its file, once another block has its place.
-BOOST_FIXTURE_TEST_CASE(held_block_and_the_chain_after_a_restart,
+// The node writes its chain to disk only now and then. Killed after the block
+// joined the chain, it comes back without it, and submits it again. Buried deep
+// enough, the block needs no file.
+BOOST_FIXTURE_TEST_CASE(held_block_crash_before_the_chain_is_on_disk,
                         HeldBlockCrashSetup) {
     HoldAndRestart();
     const auto before = pool->GetUnpaid();
+    SetMockTime(tip_received + allowed_after);
+    pool->ReleaseHeldBlock(m_node);
+    BOOST_REQUIRE(Tip()->GetBlockHash() == hash);
+    BOOST_CHECK(fs::exists(HeldPath()));
+    LoseTip();
+    Restart();
+    pool->ReleaseHeldBlock(m_node);
+    BOOST_CHECK(fs::exists(HeldPath()));
+    mineBlocks(lotus::v2::node::POOL_REORG_DEPTH - 1);
+    pool->ReleaseHeldBlock(m_node);
+    BOOST_CHECK(fs::exists(HeldPath()));
+    mineBlocks(1);
+    pool->ReleaseHeldBlock(m_node);
+    BOOST_CHECK(fs::is_empty(held_dir));
+    pool->SyncUnpaid(*m_node.chainman);
+    BOOST_CHECK_EQUAL(pool->GetUnpaid().round, before.round + 1);
+}
+
+// After a restart the block waits for a chain that is still below it, whatever
+// the pool finds meanwhile, and is dropped, with its file, once another block
+// has its place.
+BOOST_FIXTURE_TEST_CASE(held_block_and_the_chain_after_a_restart,
+                        HeldBlockCrashSetup) {
+    HoldAndRestart();
     CBlockIndex *parent =
         WITH_LOCK(cs_main, return m_node.chainman->ActiveTip());
     ForgetReceiveTimes();
@@ -3423,19 +3482,33 @@ BOOST_FIXTURE_TEST_CASE(held_block_and_the_chain_after_a_restart,
     BOOST_REQUIRE(chainstate.InvalidateBlock(state, parent));
     pool->ReleaseHeldBlock(m_node);
     BOOST_CHECK(BlockHeld());
-    BOOST_CHECK(fs::exists(held_path));
+    BOOST_CHECK(fs::exists(HeldPath()));
+    // The pool finds a block in place of the parent.
+    const Work other = NewWork();
+    Submit(other, NonceWhere(other, [](const BlockHash &, bool block) {
+                      return block;
+                  }).first);
+    BOOST_REQUIRE_EQUAL(BlocksFound(), 1U);
+    BOOST_REQUIRE(Tip()->nHeight == parent->nHeight);
+    pool->ReleaseHeldBlock(m_node);
+    BOOST_CHECK(BlockHeld());
+    BOOST_CHECK(fs::exists(HeldPath()));
+    BOOST_REQUIRE(chainstate.InvalidateBlock(
+        state, WITH_LOCK(cs_main, return m_node.chainman->ActiveTip())));
     WITH_LOCK(cs_main, chainstate.ResetBlockFailureFlags(parent));
     BOOST_REQUIRE(chainstate.ActivateBestChain(state));
     const std::string saved = [&] {
-        std::ifstream file{held_path, std::ios::binary};
+        std::ifstream file{HeldPath(), std::ios::binary};
         return std::string{std::istreambuf_iterator<char>{file}, {}};
     }();
 
+    pool->SyncUnpaid(*m_node.chainman);
+    const auto before = pool->GetUnpaid();
     CreateAndProcessBlock({}, CScript() << OP_TRUE);
     BOOST_REQUIRE(Tip()->pprev == parent);
     pool->ReleaseHeldBlock(m_node);
     BOOST_CHECK(!BlockHeld());
-    BOOST_CHECK(!fs::exists(held_path));
+    BOOST_CHECK(!fs::exists(HeldPath()));
     BOOST_CHECK(Tip()->GetBlockHash() != hash);
     BOOST_CHECK(Same(pool->GetUnpaid(), before));
 
@@ -3445,7 +3518,7 @@ BOOST_FIXTURE_TEST_CASE(held_block_and_the_chain_after_a_restart,
     for (const std::string &damaged :
          {std::string{}, saved.substr(0, saved.size() / 2),
           saved.substr(0, saved.size() - 1), flipped}) {
-        std::ofstream{held_path, std::ios::binary} << damaged;
+        std::ofstream{HeldPath(), std::ios::binary} << damaged;
         ASSERT_DEBUG_LOG("Ignoring the pool's file of a held block");
         Restart();
         BOOST_CHECK(pool->IsEnabled());

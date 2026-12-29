@@ -273,8 +273,8 @@ public:
     /**
      * Configure pool settings from CLI/config arguments, and read the
      * unpaid shares from unpaid_path. A file that cannot be used throws.
-     * A block held when the pool last stopped is read from beside it
-     * (HELD_BLOCK_FILENAME). Without a path both are kept in memory only; a
+     * Blocks held when the pool last stopped are read from beside it
+     * (HELD_BLOCKS_DIRNAME). Without a path both are kept in memory only; a
      * node always gives one (PoolUnpaidPath).
      */
     void Configure(const ArgsManager &args, const Config &config,
@@ -337,8 +337,8 @@ public:
     /**
      * Submit the held block once the real time target has grown to its
      * hash, and drop it if the chain's tip is no longer its parent. A block
-     * from before a restart also waits while the chain is still behind its
-     * parent. The node calls this once a second; a held block waits for nothing else.
+     * from before a restart also waits while the chain is still below its
+     * height. The node calls this once a second; a held block waits for nothing else.
      * It also takes note of the tip and forgets what the pool no longer
      * keeps (ForgetLocked).
      */
@@ -352,10 +352,11 @@ public:
      */
     void StartReleasing(::node::NodeContext &node);
 
-    static constexpr const char *HELD_BLOCK_FILENAME = "pool_held_block.dat";
+    //! A file for each held block, named by its hash.
+    static constexpr const char *HELD_BLOCKS_DIRNAME = "pool_held_blocks";
 
     //! Where a held block is on its way to the chain (SetHeldBlockHook).
-    enum class HeldPoint { FOUND, SAVED, RECORDED, SUBMITTED, COUNTED };
+    enum class HeldPoint { FOUND, SAVED, RECORDED, SUBMITTED };
     /** Called at each point with no lock held. Only tests set it, before the
      * pool has a block: throwing from it leaves the files as a crash would. */
     void SetHeldBlockHook(std::function<void(HeldPoint)> hook) {
@@ -487,22 +488,40 @@ private:
         //! Whether it was saved, or could not be.
         bool saved{false};
     };
-    //! The file of the held block. Only the thread that has m_releasing set
-    //! writes or deletes it, without m_mutex.
-    fs::path m_held_path;
-    void ForgetHeldFile() const;
+    //! The held blocks' files. Only the thread that has m_releasing set writes
+    //! them, without m_mutex.
+    fs::path m_held_dir;
+    fs::path HeldPath(const BlockHash &hash) const;
+    void ForgetHeldFile(const BlockHash &hash) const;
     std::function<void(HeldPoint)> m_held_hook;
     void AtHeldPoint(HeldPoint point) const {
         if (m_held_hook) m_held_hook(point);
     }
-    //! The one held block: the lowest hash found on the newest tip.
+    //! The one block held since the start: the lowest hash found on the
+    //! newest tip.
     std::optional<HeldBlock> m_held;
-    //! A thread has taken the held block and is deciding or submitting it.
+    //! The blocks from before the start, lowest first. Only the thread that
+    //! has m_releasing set changes them, under m_mutex.
+    std::vector<HeldBlock> m_restored;
+    //! Saved blocks that a better one took the place of in m_held.
+    std::vector<BlockHash> m_replaced;
+    //! Submitted blocks, whose files are kept until no crash can take the
+    //! blocks back.
+    std::vector<std::pair<int, BlockHash>> m_submitted;
+    //! A thread is deciding on or submitting held blocks.
     bool m_releasing{false};
     /** Keep `block` if it is a better block to hold than the one held: of
      * two on the same parent the lower hash, which the target reaches
      * first; otherwise the one of the later job, built on the later tip. */
     void HoldBlockLocked(HeldBlock &&block);
+    /**
+     * Submit a held block, or drop it. Only for the thread that has
+     * m_releasing set.
+     * @param[out] on_chain the block, if it is now on the active chain
+     * @return false if the block still waits
+     */
+    bool HandleHeld(::node::NodeContext &node, HeldBlock &held,
+                    bool sync_queue, std::optional<BlockHash> &on_chain);
     /**
      * What ReleaseHeldBlock does, for a caller that is already an
      * Operation.
