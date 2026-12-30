@@ -126,6 +126,62 @@ struct PreconsensusAvalancheTestChain100Setup
 
 BOOST_AUTO_TEST_SUITE(preconsensus_batch_tests)
 
+// The steady clock can start at boot. A machine just started, here 1 ms ago,
+// must answer the first poll of a peer and refuse only one that is repeated.
+BOOST_FIXTURE_TEST_CASE(first_poll_after_boot_is_answered,
+                        AvalancheTestingSetup) {
+    struct MockSteady {
+        std::chrono::milliseconds time{MockableSteadyClock::INITIAL_MOCK_TIME};
+        MockSteady() { MockableSteadyClock::SetMockTime(time); }
+        ~MockSteady() { MockableSteadyClock::ClearMockTime(); }
+        void Advance(std::chrono::milliseconds elapsed) {
+            time += elapsed;
+            MockableSteadyClock::SetMockTime(time);
+        }
+    } clock;
+    constexpr std::chrono::milliseconds cooldown{AVALANCHE_DEFAULT_COOLDOWN};
+
+    auto *node = new CNode(903, nullptr, CAddress(), 0, 0, 0, CAddress(), "",
+                           ConnectionType::OUTBOUND_FULL_RELAY, false);
+    node->SetCommonVersion(PROTOCOL_VERSION);
+    node->m_has_all_wanted_services = true;
+    m_node.peerman->InitializeNode(config, *node, NODE_NETWORK);
+    node->nVersion = PROTOCOL_VERSION;
+    node->fSuccessfullyConnected = true;
+    m_connman->AddTestNode(*node);
+
+    uint64_t round{0};
+    const auto poll_is_ignored = [&] {
+        auto msg = NetMsg::Make(
+            NetMsgType::AVAPOLL,
+            Poll(round++, std::vector<CInv>{{MSG_BLOCK, uint256::ONE}}));
+        BOOST_REQUIRE(m_connman->ReceiveMsgFrom(*node, msg));
+        node->fPauseSend = false;
+        bool ignored{false};
+        {
+            DebugLogHelper log("Ignoring repeated avapoll",
+                               [&](const std::string *line) {
+                                   ignored |= line != nullptr;
+                                   return false;
+                               });
+            std::atomic<bool> interrupt{false};
+            LOCK(NetEventsInterface::g_msgproc_mutex);
+            m_node.peerman->ProcessMessages(config, node, interrupt);
+        }
+        return ignored;
+    };
+
+    BOOST_CHECK(!poll_is_ignored());
+    clock.Advance(cooldown - 1ms);
+    BOOST_CHECK(poll_is_ignored());
+    clock.Advance(cooldown);
+    BOOST_CHECK(!poll_is_ignored());
+    BOOST_CHECK_EQUAL(round, 3U);
+
+    m_node.peerman->FinalizeNode(config, *node);
+    m_connman->ClearTestNodes();
+}
+
 BOOST_FIXTURE_TEST_CASE(avaresponse_burst_preserves_individual_messages,
                         AvalancheTestingSetup) {
     LogInstance().EnableCategory(BCLog::NET);
