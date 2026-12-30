@@ -36,6 +36,7 @@
 #include <validationinterface.h>
 #include <warnings.h>
 
+#include <test/util/logging.h>
 #include <test/util/metrics.h>
 #include <test/util/mining.h>
 #include <test/util/net.h>
@@ -1417,6 +1418,59 @@ BOOST_AUTO_TEST_CASE(malformed_later_tx_does_not_discard_decoded_prefix) {
     BOOST_REQUIRE(connman->ReceiveMsgFrom(node, malformed));
     connman->ProcessMessagesOnce(node);
     BOOST_CHECK(m_node.mempool->exists(tx->GetId()));
+    peerman->FinalizeNode(config, node);
+    SetMockTime(0);
+}
+
+// The steady clock can start at boot. A machine just started, here 1 ms ago,
+// must report the first refused transaction at once, then once per minute.
+BOOST_AUTO_TEST_CASE(first_refused_transaction_after_boot_is_reported) {
+    MockRelayTick clock(MockableSteadyClock::INITIAL_MOCK_TIME);
+    LOCK(NetEventsInterface::g_msgproc_mutex);
+    const Config &config = m_node.chainman->GetConfig();
+    auto connman =
+        std::make_unique<ConnmanTestMsg>(config, 987, 656, *m_node.addrman);
+    auto peerman =
+        PeerManager::make(*connman, *m_node.addrman, nullptr, *m_node.chainman,
+                          *m_node.mempool, nullptr, {});
+    CConnman::Options opts;
+    opts.m_msgproc = {peerman.get()};
+    opts.nSendBufferMaxSize = 1024 * 1024;
+    connman->Init(opts);
+    WITH_LOCK(cs_main, SetMockTime(m_node.chainman->ActiveChain().Tip()->GetBlockTime()));
+    BOOST_REQUIRE(!m_node.chainman->IsInitialBlockDownload());
+    CAddress addr(MakeTestIp(0xa0b0c052), NODE_NONE);
+    CNode node(502, nullptr, addr, 0, 0, 0, CAddress(), "",
+               ConnectionType::OUTBOUND_FULL_RELAY, false);
+    connman->Handshake(node, true, NODE_NETWORK, NODE_NETWORK, PROTOCOL_VERSION,
+                       true);
+    FastRandomContext rng(uint256{65});
+    unsigned index{0};
+    const auto refusal_is_reported = [&]() NO_THREAD_SAFETY_ANALYSIS {
+        auto tx = MakeNonCoinbaseTx(rng, index++);
+        BOOST_REQUIRE(tx);
+        FundTxInputInCoinsTip(*m_node.chainman, *tx);
+        CMutableTransaction invalid(*tx);
+        invalid.vin[0].scriptSig = CScript() << OP_FALSE;
+        auto msg = NetMsg::Make(NetMsgType::TX,
+                                MakeTransactionRef(std::move(invalid)));
+        BOOST_REQUIRE(connman->ReceiveMsgFrom(node, msg));
+        bool reported{false};
+        DebugLogHelper log("transactions from peers (last from",
+                           [&](const std::string *line) {
+                               reported |= line != nullptr;
+                               return false;
+                           });
+        connman->ProcessMessagesOnce(node);
+        LogInstance().Flush();
+        return reported;
+    };
+    BOOST_CHECK(refusal_is_reported());
+    clock.Set(59s);
+    BOOST_CHECK(!refusal_is_reported());
+    clock.Set(61s);
+    BOOST_CHECK(refusal_is_reported());
+    BOOST_CHECK_EQUAL(m_node.mempool->size(), 0);
     peerman->FinalizeNode(config, node);
     SetMockTime(0);
 }

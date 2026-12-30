@@ -267,6 +267,53 @@ BOOST_FIXTURE_TEST_CASE(staking_rewards_policy_and_coinbase_split,
         block.vtx.push_back(job.coinbase_tx);
         BOOST_CHECK(policies_accept(block));
     }
+    // A miner's message in a coinbase full of payouts takes room from the
+    // workers alone: staker, treasury and pool fee are paid as without it.
+    {
+        namespace pool_ns = lotus::v2::node;
+        pool_ns::PoolUnpaidState owed;
+        for (int i = 0; i < 230; ++i) {
+            pool_ns::PoolPayee payee{};
+            payee.fill(0x77);
+            payee[0] = uint8_t(i);
+            pool_ns::AddPoolShare(owed.unpaid, 0, payee, 1'000'000);
+        }
+        const fs::path path =
+            m_args.GetDataDirBase() / "pool_unpaid_with_message.dat";
+        BOOST_REQUIRE(pool_ns::WritePoolUnpaid(
+            path, GetConfig().GetChainParams().DiskMagic(), owed));
+        node::MiningPoolManager pool;
+        pool.Configure(poolArgs, GetConfig(), path);
+        const std::string message(pool_ns::POOL_MAX_MESSAGE_BYTES, 'm');
+        pool_ns::PoolJob full, with;
+        pool.GetMiningJobJSON(GetConfig(), m_node, "default", &full);
+        const UniValue reply = pool.GetMiningJobJSON(
+            GetConfig(), m_node, "default", &with, nullptr, message);
+        BOOST_CHECK(reply.find_value("message_included").get_bool());
+        BOOST_CHECK_LT(with.coinbase_tx->vout.size(),
+                       full.coinbase_tx->vout.size());
+        BOOST_CHECK_LE(full.coinbase_tx->vout.size() -
+                           with.coinbase_tx->vout.size(),
+                       23U);
+        for (const pool_ns::PoolJob &job : {full, with}) {
+            const CTransaction &cb = *job.coinbase_tx;
+            BOOST_CHECK_LE(::GetSerializeSize(cb),
+                           lotus::v2::MAX_COINBASE_BYTES);
+            const Amount total = cb.GetValueOut();
+            BOOST_CHECK_EQUAL(total, job.block_reward);
+            const Amount quarter = (25 * total) / 100;
+            const Amount fee = (5 * (total - 2 * quarter)) / 100;
+            BOOST_CHECK_EQUAL(job.operator_commission, fee);
+            BOOST_CHECK_EQUAL(job.worker_reward, total - 2 * quarter - fee);
+            BOOST_CHECK_EQUAL(paid_to(cb, stakerScript), quarter);
+            BOOST_CHECK_EQUAL(paid_to(cb, votedTreasury), quarter);
+            BOOST_CHECK_EQUAL(paid_to(cb, defaultTreasury), fee);
+            CBlock block;
+            block.vtx.push_back(job.coinbase_tx);
+            BOOST_CHECK(policies_accept(block));
+        }
+        BOOST_CHECK_EQUAL(with.block_reward, full.block_reward);
+    }
     // An operator sets their own fee and destination.
     {
         const CScript feeScript = key_program(0x66);

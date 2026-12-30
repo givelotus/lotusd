@@ -2052,8 +2052,9 @@ private:
         return pchainstate && !pchainstate->m_disabled;
     }
 
-    /** Most recent headers presync progress update, for rate-limiting. */
-    SteadyMilliseconds m_last_presync_update GUARDED_BY(::cs_main){};
+    /** Most recent headers presync progress update, if any, for rate-limiting. */
+    std::optional<SteadyMilliseconds>
+        m_last_presync_update GUARDED_BY(::cs_main){};
 
     //! A queue for script verifications that have to be performed by worker
     //! threads.

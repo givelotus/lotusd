@@ -715,8 +715,9 @@ struct Peer {
     BlockHash m_last_v2_known_block
         GUARDED_BY(NetEventsInterface::g_msgproc_mutex){};
 
-    /** When SendMessages last ran the block sync checks for this peer. */
-    SteadyClock::time_point m_last_block_sync_pass
+    /** When SendMessages last ran the block sync checks for this peer, if it
+     * did. */
+    std::optional<SteadyClock::time_point> m_last_block_sync_pass
         GUARDED_BY(NetEventsInterface::g_msgproc_mutex){};
 
     /** When to potentially disconnect peer for stalling headers download */
@@ -954,7 +955,10 @@ public:
     static constexpr std::chrono::seconds REFUSED_TX_REPORT_INTERVAL{60};
     std::map<std::string, uint64_t>
         m_refused_tx_counts GUARDED_BY(g_msgproc_mutex);
-    SteadyClock::time_point m_refused_tx_reported GUARDED_BY(g_msgproc_mutex){};
+    /** Unset until the first report: the steady clock can start at boot, so a
+     * time of zero would be a recent report on a machine just started. */
+    std::optional<MockableSteadyClock::time_point>
+        m_refused_tx_reported GUARDED_BY(g_msgproc_mutex){};
 
     std::vector<CTransactionRef> FilterRequestedShortTxResponse(
         NodeId peer_id, const uint256 &epoch_id,
@@ -5879,9 +5883,10 @@ PeerManagerImpl::ProcessInvalidTx(NodeId nodeid, const CTransactionRef &ptx,
     if (state.GetResult() != TxValidationResult::TX_MISSING_INPUTS) {
         ++m_refused_tx_counts[state.GetRejectReason()];
     }
-    if (const auto now{SteadyClock::now()};
+    if (const auto now{MockableSteadyClock::now()};
         !m_refused_tx_counts.empty() &&
-        now - m_refused_tx_reported >= REFUSED_TX_REPORT_INTERVAL) {
+        (!m_refused_tx_reported ||
+         now - *m_refused_tx_reported >= REFUSED_TX_REPORT_INTERVAL)) {
         std::string reasons;
         uint64_t total{0};
         for (const auto &[reason, count] : m_refused_tx_counts) {
@@ -7309,8 +7314,13 @@ void PeerManagerImpl::ProcessMessage(
         pfrom.nTimeOffset = nTimeOffset;
         if (nTime < int64_t(m_chainparams.GenesisBlock().GetBlockTime())) {
             // Ignore time offsets that are improbable (before the Genesis
-            // block) and may underflow our adjusted time.
-            Misbehaving(*peer, "Ignoring invalid timestamp in version message");
+            // block) and may underflow our adjusted time. The peer stays
+            // connected: until the genesis block's own time has passed, an
+            // honest peer's clock reads earlier than it.
+            LogEvent(BCLog::NET, "peer_version_time_ignored",
+                     "Ignoring invalid timestamp in version message: "
+                     "peer={peer_id}")
+                .Field(BCLog::LogField::PeerId, pfrom.GetId());
         } else if (!pfrom.IsInboundConn()) {
             // Don't use timedata samples from inbound peers to make it
             // harder for others to tamper with our adjusted time.
@@ -8837,13 +8847,14 @@ void PeerManagerImpl::ProcessMessage(
         if (!m_avalanche) {
             return;
         }
-        const auto now = Now<SteadyMilliseconds>();
+        const auto now = MockableSteadyClock::now();
 
         const auto last_poll = pfrom.m_last_poll;
         pfrom.m_last_poll = now;
 
-        if (now <
-            last_poll + std::chrono::milliseconds(m_opts.avalanche_cooldown)) {
+        if (last_poll &&
+            now < *last_poll +
+                      std::chrono::milliseconds(m_opts.avalanche_cooldown)) {
             LogDebug(BCLog::AVALANCHE,
                      "Ignoring repeated avapoll from peer %d: cooldown not "
                      "elapsed\n",
@@ -12262,7 +12273,8 @@ bool PeerManagerImpl::SendMessages(const Config &config, CNode *pto) {
     };
     const auto sync_now{SteadyClock::now()};
     if (need_initial_sync || m_chainman.IsInitialBlockDownload() ||
-        sync_now - peer->m_last_block_sync_pass >= MAX_BLOCK_SYNC_DEFERRAL) {
+        !peer->m_last_block_sync_pass ||
+        sync_now - *peer->m_last_block_sync_pass >= MAX_BLOCK_SYNC_DEFERRAL) {
         LOCK(cs_main);
         peer->m_last_block_sync_pass = sync_now;
         if (check_block_sync()) {

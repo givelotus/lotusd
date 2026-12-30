@@ -41,6 +41,10 @@ struct BranchWitness {
     bool operator==(const BranchWitness &other) const = default;
 };
 
+// The most bytes a coinbase's data may hold, when it has any (it is never
+// empty then).
+constexpr size_t MAX_COINBASE_DATA_BYTES = 8192;
+
 struct Input {
     Hash32 prev_txid{};
     uint32_t prev_index = 0;

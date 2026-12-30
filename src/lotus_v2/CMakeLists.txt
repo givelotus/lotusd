@@ -185,6 +185,12 @@ add_test(NAME mldsa
 # Complete development validation boundary, available to the daemon integration.
 # Linking/building this target alone does not enable a chain or network profile.
 find_package(OpenSSL REQUIRED COMPONENTS Crypto)
+if(WIN32)
+    # The static libcrypto built by depends calls Winsock (its BIO socket
+    # code), and the imported target does not say so.
+    set_property(TARGET OpenSSL::Crypto APPEND PROPERTY
+        INTERFACE_LINK_LIBRARIES ws2_32)
+endif()
 
 
 set(LOTUS_BLST_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../blst")

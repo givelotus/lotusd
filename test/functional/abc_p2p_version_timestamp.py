@@ -3,7 +3,9 @@
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
 """Test time adjustment behavior when receiving a VERSION message.
 
-Messages with a timestamp too far in the past are ignored and discouraged.
+Messages with a timestamp before the genesis block's are ignored for time
+adjustment, and the peer stays connected: until the genesis time has passed, an
+honest peer's clock reads earlier than it.
 Messages from an outbound peer with a timestamp more recent than the genesis block
 timestamp are used to adjust our local time.
 """
@@ -64,7 +66,6 @@ class VersionTimestampTest(BitcoinTestFramework):
         ):
             self.nodes[0].add_p2p_connection(
                 ModifiedVersionTimestampP2PInterface(-9223372036854775807),
-                wait_for_connection=False,
                 send_version=False,
             )
 
@@ -77,9 +78,12 @@ class VersionTimestampTest(BitcoinTestFramework):
         ):
             self.nodes[0].add_p2p_connection(
                 ModifiedVersionTimestampP2PInterface(TIME_GENESIS_BLOCK - 1),
-                wait_for_connection=False,
                 send_version=False,
             )
+
+        self.log.info("Both peers completed the handshake and are still connected")
+        assert_equal(len(self.nodes[0].getpeerinfo()), 2)
+        self.nodes[0].disconnect_p2ps()
 
         self.log.info("Check valid side of the timestamp boundary (genesis timestamp)")
         # Outbound connection: the timestamp is used for our adjusted time

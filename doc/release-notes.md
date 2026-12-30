@@ -1,3 +1,60 @@
+# Lotus 20.0.3: before you upgrade
+
+No consensus change: which blocks and transactions are valid is the same as
+in 20.0.0 to 20.0.2. **Upgrade every node before 10,000,000 XPI is staked.**
+From then on an upgraded node can vote, and enforces the stakers' and the
+treasury's share of the coinbase. A 20.0.2 node waits for 62,500,000,000 XPI.
+
+- **Voting starts at 10,000,000 XPI staked.** The least total stake for an
+  Avalanche quorum was 62,500,000,000 XPI and 1% of the issued supply, on
+  mainnet and the public testnet. It is 10,000,000 XPI, and no share of the
+  supply. The other conditions are unchanged, among them the least stake of
+  100,000 XPI, its age of 5,040 blocks, and 8 nodes on mainnet and 15 on the
+  public testnet.
+- **The pool pays every miner in every block.** The built-in pool paid the
+  oldest eighth of all unpaid work, so a miner whose work was recent waited.
+  It now pays each miner for an eighth of its own unpaid work. When they do
+  not all fit in the block, those with the most unpaid work are paid. Unpaid
+  work is kept across the upgrade, and across a return to 20.0.2.
+- **The pool's hash rate is measured over ten minutes.** `pool_hashrate` and
+  `estimated_hashrate` read far too high when shares were rare. A worker now
+  reads 0 until its second share.
+- **Two index lookups at once no longer fail one of them.** The
+  `/branches/*`, `/outputs/*`, `/explorer/*` and `/status` routes answered 503
+  while another request or a block was using the index. They now wait.
+
+# Lotus 20.0.2: before you upgrade
+
+No consensus change. A 20.0.0 or 20.0.1 node stays compatible.
+
+- **A pool worker can put a message in the block it finds.** A worker passes
+  `message=` on `GET /pool/jobs` (third argument of `getminingjob`), at most
+  1,024 bytes. If that worker's job finds the block, the text is written after
+  the pool tag in the coinbase data. The coinbase limits are unchanged; to
+  make room the pool defers at most 23 payouts to later blocks and pays the
+  same total. A longer message is not written: the job is still issued and
+  the reply says so (`message_included`, `message_room`).
+- **A wallet from another network is refused instead of stopping the node.**
+  `restorewallet` or `loadwallet` given a wallet that was last used on another
+  network (for example a testnet backup on mainnet) aborted the node with
+  `Assertion failed: (wtx.GetId() == wtxid)`. A version 7 transaction id
+  includes the network's chain id, so the wallet's records had other ids
+  there. The node now answers with an error naming both genesis blocks, and a
+  wallet transaction record that is not stored under its own id is left out
+  with the usual load warning. To use a key on another network, export and
+  import the key, not the wallet file.
+
+# Lotus 20.0.1: before you upgrade
+
+- **A node started before the mainnet launch time now keeps its peers.**
+  20.0.0 treated a peer whose clock read earlier than the genesis block's
+  time (2026-12-21T20:50:00Z) as misbehaving. Until that time, that was every
+  peer: a node started early disconnected from the seed, did not dial it
+  again, and stayed without peers after launch until it was restarted. A
+  20.0.0 node started after the launch time is not affected.
+- **The Windows build compiles again.** The Lotus index service created its
+  directory with a POSIX-only call.
+
 # Lotus 20.0.0-preview.11: before you upgrade
 
 - **Mainnet genesis is set.** Nonce `17503505717181416971`, id

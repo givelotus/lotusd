@@ -13,8 +13,6 @@
 #include <optional>
 #include <random>
 
-#include <sys/stat.h>
-
 namespace chronik::native::lotus_v2 {
 
 namespace qb = query_branches;
@@ -114,8 +112,10 @@ V2Service::Open(const std::string &path, const ffi::Binding &binding,
     }
     const std::filesystem::path dir(path);
     if (fresh) {
-        if (::mkdir(dir.c_str(), 0777) != 0) {
-            Fail(IoError(errno));
+        // Fails when the directory is already there, as mkdir does.
+        std::error_code ec;
+        if (!std::filesystem::create_directory(dir, ec)) {
+            Fail(IoError(ec ? ec.value() : EEXIST));
         }
     } else {
         std::error_code ec;

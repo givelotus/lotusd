@@ -148,7 +148,7 @@ namespace {
                 !input.witnesses.empty() ||
                 (input.has_coinbase_data &&
                  (input.coinbase_data.empty() ||
-                  input.coinbase_data.size() > 8192)) ||
+                  input.coinbase_data.size() > MAX_COINBASE_DATA_BYTES)) ||
                 (!input.has_coinbase_data && !input.coinbase_data.empty())) {
                 error = "coinbase data";
                 return false;
@@ -267,7 +267,7 @@ namespace {
             }
             if (value == 1) {
                 input.has_coinbase_data = true;
-                if (!r.Bytes(8192, input.coinbase_data)) {
+                if (!r.Bytes(MAX_COINBASE_DATA_BYTES, input.coinbase_data)) {
                     error = "coinbase bytes";
                     return false;
                 }

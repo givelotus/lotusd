@@ -13,6 +13,7 @@
 #include <primitives/blockhash.h>
 #include <primitives/transaction.h>
 #include <script/script.h>
+#include <span.h>
 #include <sync.h>
 #include <uint256.h>
 #include <univalue.h>
@@ -110,14 +111,23 @@ static constexpr size_t POOL_MAX_WORKERS = 16384;
 static constexpr size_t POOL_MAX_WORKER_ID_SIZE = 128;
 /** The largest share submission /pool/submit reads. */
 static constexpr size_t POOL_MAX_SUBMIT_BODY = 4096;
+/**
+ * The longest message a worker may have written into its job's coinbase. A
+ * pool rule, not a consensus one: the job pays fewer workers when that is
+ * what it takes to make room for one this long.
+ */
+static constexpr size_t POOL_MAX_MESSAGE_BYTES = 1024;
 /** A share's weight is its difficulty in units of 1/65536. */
 static constexpr uint64_t POOL_SHARE_WEIGHT_UNIT = 65536;
 /** Unpaid shares are written to disk no more often than this. */
 static constexpr int64_t POOL_UNPAID_SAVE_INTERVAL_MS = 30'000;
-/** Rolling window over which a worker's hash rate is measured. */
-static constexpr int64_t POOL_HASHRATE_WINDOW_MS = 60'000;
-/** Maximum number of recent share work samples retained per worker. */
-static constexpr size_t POOL_HASHRATE_MAX_SAMPLES = 256;
+/**
+ * A worker's hash rate is measured over this many of the last periods this
+ * long, the one now running included: ten minutes. Vardiff can leave minutes
+ * between two shares, and over one minute the figure would mostly be chance.
+ */
+static constexpr int64_t POOL_HASHRATE_PERIOD_MS = 10'000;
+static constexpr int64_t POOL_HASHRATE_PERIODS = 60;
 
 /**
  * A job the pool has handed out to one worker, kept as POOL_RECENT_MS and
@@ -178,14 +188,17 @@ struct PoolWorker {
     //! When its last current-target share was accepted for vardiff timing.
     int64_t last_vardiff_share_time_ms{0};
     std::deque<int64_t> recent_share_intervals_ms;
-    //! Credited expected hashes of accepted shares in the rolling window.
-    struct HashrateSample {
-        int64_t time_ms{0};
+    //! When its hash rate began to be measured: at its first share, whose own
+    //! work is not counted, being found before then.
+    std::optional<int64_t> measured_since_ms;
+    //! The expected hashes of the shares accepted since, summed by period
+    //! (the time divided by POOL_HASHRATE_PERIOD_MS), oldest first: the
+    //! periods with a share, of the last POOL_HASHRATE_PERIODS at that share.
+    struct PeriodWork {
+        int64_t period{0};
         double expected_hashes{0.0};
     };
-    std::deque<HashrateSample> recent_shares;
-    //! Its hash rate as last estimated, a part of the pool's.
-    double hashrate{0.0};
+    std::vector<PeriodWork> recent_work;
     //! Its kept jobs, oldest first.
     std::deque<uint64_t> jobs;
 };
@@ -276,11 +289,32 @@ public:
     void Interrupt();
     void Stop();
 
-    /** Register or retrieve a worker and build a current V2 mining job. */
+    /**
+     * Register or retrieve a worker and build a current V2 mining job.
+     *
+     * A nonempty `message` (any bytes) of at most POOL_MAX_MESSAGE_BYTES is
+     * pushed into the job's coinbase data after the job's tag, so a block
+     * found on the job carries it. When the payouts leave too little room
+     * under the coinbase bounds consensus sets
+     * (lotus::v2::MAX_COINBASE_DATA_BYTES, lotus::v2::MAX_COINBASE_BYTES),
+     * the job pays fewer workers: the payout rule (ComputePoolSettlement)
+     * with just enough fewer worker outputs. Those it leaves out keep their
+     * unpaid work. A longer message is left out and the job handed out
+     * without it. The reply says whether it went in ("message_included")
+     * and the most it may be ("message_max_bytes").
+     */
     UniValue GetMiningJobJSON(const Config &config, ::node::NodeContext &node,
                               const std::string &worker_id,
                               PoolJob *out_job = nullptr,
-                              PoolWorker *out_worker = nullptr);
+                              PoolWorker *out_worker = nullptr,
+                              const std::string &message = {});
+
+    /**
+     * Push `message` into the coinbase's data if both coinbase bounds still
+     * hold with it; returns whether it did. Nothing changes if not.
+     */
+    static bool AppendCoinbaseMessage(CMutableTransaction &coinbase,
+                                      Span<const uint8_t> message);
 
     /** Format a job JSON string as an SSE `event: job\ndata: ...\n\n` frame. */
     static std::string FormatSSEJobEvent(const UniValue &job_json);
@@ -403,6 +437,10 @@ private:
         Amount dust;
     };
     std::optional<JobTerms> m_last_job_terms;
+    //! The parent of the last job on which a message left room for fewer
+    //! worker outputs, and the fewest that any job on that parent had. A
+    //! block found on such a job pays fewer workers than the terms above.
+    std::optional<std::pair<BlockHash, size_t>> m_fewest_worker_outputs;
     /**
      * What a block found now pays on those terms: the payout rule
      * (ComputePoolSettlement) on the unpaid shares. When the rule pays
@@ -477,8 +515,6 @@ private:
     //! by the first of them handed out: negated count and job, to payee.
     std::map<PoolPayee, std::set<uint64_t>> m_idle_jobs;
     std::map<std::pair<size_t, uint64_t>, PoolPayee> m_idle_rank;
-    //! The sum of the workers' hash rates.
-    double m_hashrate{0.0};
     //! The transactions of the templates kept jobs were built from, by the
     //! root that commits to them, and how many kept jobs use each.
     struct TemplateTxs {
@@ -526,8 +562,6 @@ private:
     /** Keep the worker's jobs in m_job_order by its last accepted share,
      * which was `before`. */
     void ReorderJobsLocked(const PoolWorker &worker, int64_t before);
-    /** Estimate the worker's hash rate again, in the pool's too. */
-    void UpdateHashrateLocked(PoolWorker &worker);
 
     uint64_t m_total_accepted_shares{0};
     uint64_t m_total_rejected_shares{0};
@@ -551,7 +585,21 @@ private:
                              const uint256 &job_share_target,
                              const uint256 &network_target, int64_t now_ms,
                              const Consensus::Params &params);
-    double EstimateWorkerHashrateLocked(const PoolWorker &worker) const;
+    /**
+     * The worker's hash rate as of now: the work of its shares in the last
+     * POOL_HASHRATE_PERIODS over all of that time, however long ago the last
+     * share was, or over the time since its first share while that is
+     * shorter.
+     */
+    double EstimateWorkerHashrateLocked(const PoolWorker &worker,
+                                        int64_t now_ms) const;
+    /**
+     * The sum of the workers' hash rates, added up at most once a second:
+     * it takes milliseconds for POOL_MAX_WORKERS, any of which may ask.
+     */
+    double PoolHashrateLocked(int64_t now_ms);
+    double m_hashrate{0.0};
+    std::optional<int64_t> m_hashrate_time_ms;
     PoolRateLimiter m_http_rate_limiter;
 };
 
@@ -565,7 +613,19 @@ using lotus::v2::node::MiningPoolManager;
 std::shared_ptr<MiningPoolManager> GetMiningPool(const NodeContext &node);
 /** Where a node keeps its pool's unpaid shares. */
 fs::path PoolUnpaidPath(const ArgsManager &args);
-void StartMiningPool(NodeContext &node, const Config &config);
+/**
+ * A pool set up from the node's options and its file of unpaid shares, not
+ * yet running; null if the node does not run one. Throws on an option or a
+ * file it cannot use.
+ */
+std::shared_ptr<MiningPoolManager> ConfigureMiningPool(const NodeContext &node,
+                                                       const Config &config);
+/**
+ * Publish the pool, unless it is null, and start its thread, which reads the
+ * chain from then on: node.chainman must have its active chainstate.
+ */
+void StartMiningPool(NodeContext &node,
+                     std::shared_ptr<MiningPoolManager> pool);
 void InterruptMiningPool(NodeContext &node);
 void StopMiningPool(NodeContext &node);
 } // namespace node

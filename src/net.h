@@ -1143,7 +1143,11 @@ public:
      */
     std::atomic<int> m_avalanche_message_fault_score{0};
 
-    SteadyMilliseconds m_last_poll{};
+    /**
+     * When this node last polled us, if it did. The steady clock can start at
+     * boot, so a time of zero would be a recent poll on a machine just started.
+     */
+    std::optional<MockableSteadyClock::time_point> m_last_poll{};
 
     /**
      * UNIX epoch time of the last block received from this peer that we had

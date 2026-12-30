@@ -11,8 +11,10 @@
 
 #include <boost/test/unit_test.hpp>
 
+#ifndef _WIN32
 #include <sys/wait.h>
 #include <unistd.h>
+#endif
 
 using namespace chronik::native::lotus_v2;
 using namespace chronik::native::lotus_v2::test;
@@ -775,6 +777,8 @@ BOOST_AUTO_TEST_CASE(processing_order_places_parents_first) {
 // crash_tests::durable_checkpoint_without_clean_shutdown: the Rust test
 // re-executes itself; here a fork()ed child commits then _exit(77)s,
 // bypassing destructors, so durability must come from the synced commit.
+// Windows has no fork(), so the case is built on POSIX systems only.
+#ifndef _WIN32
 BOOST_AUTO_TEST_CASE(durable_checkpoint_without_clean_shutdown) {
     const Binding binding = TestBinding();
     const Anchor parent{binding.genesis, 0};
@@ -806,5 +810,6 @@ BOOST_AUTO_TEST_CASE(durable_checkpoint_without_clean_shutdown) {
     db.Disconnect(block.anchor);
     BOOST_CHECK(db.Snapshot().anchor == parent);
 }
+#endif // _WIN32
 
 BOOST_AUTO_TEST_SUITE_END()
