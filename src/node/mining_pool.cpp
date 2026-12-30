@@ -1821,17 +1821,23 @@ fs::path PoolUnpaidPath(const ArgsManager &args) {
     return args.GetDataDirNet() / "pool_unpaid_shares.dat";
 }
 
-void StartMiningPool(NodeContext &node, const Config &config) {
-    // GUI/P2P-only nodes do not run the pool. RPC warmup prevents requests
-    // reaching the service until startup has completed.
+std::shared_ptr<MiningPoolManager> ConfigureMiningPool(const NodeContext &node,
+                                                       const Config &config) {
+    // GUI/P2P-only nodes do not run the pool.
     if (!node.args || !node.args->GetBoolArg("-server", false) ||
         !node.args->GetBoolArg("-miningpool",
                                lotus::v2::node::DEFAULT_MINING_POOL_ENABLED))
-        return;
-    if (node::GetMiningPool(node))
-        throw std::logic_error("Mining pool already started");
+        return nullptr;
     auto pool = std::make_shared<MiningPoolManager>();
     pool->Configure(*node.args, config, PoolUnpaidPath(*node.args));
+    return pool;
+}
+
+void StartMiningPool(NodeContext &node,
+                     std::shared_ptr<MiningPoolManager> pool) {
+    if (!pool) return;
+    if (node::GetMiningPool(node))
+        throw std::logic_error("Mining pool already started");
     std::atomic_store(&node.mining_pool, std::move(pool));
     // The real time target changes by the second: a held block is looked at
     // as often.

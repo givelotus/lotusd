@@ -11640,7 +11640,7 @@ void ChainstateManager::ReportHeadersPresync(const arith_uint256 &work,
         // Rate limit headers presync updates to 4 per second, as these are not
         // subject to DoS protection.
         auto now = Now<SteadyMilliseconds>();
-        if (now < m_last_presync_update + 250ms) {
+        if (m_last_presync_update && now < *m_last_presync_update + 250ms) {
             return;
         }
         m_last_presync_update = now;

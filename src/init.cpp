@@ -3197,13 +3197,16 @@ bool AppInitMain(Config &config, RPCServer &rpcServer,
         client->registerRpcs();
     }
 
+    // Set up before the servers and the chain, so that a node that cannot run
+    // its pool says so and stops here, not after a long load or reindex.
+    auto mining_pool = node::ConfigureMiningPool(node, config);
+
     /**
      * Start the RPC server.  It will be started in "warmup" mode and not
      * process calls yet (but it will verify that the server is there and will
      * be ready later).  Warmup mode will be completed when initialisation is
      * finished.
      */
-    node::StartMiningPool(node, config);
     if (args.GetBoolArg("-server", false)) {
         uiInterface.InitMessage_connect(SetRPCWarmupStatus);
         if (!AppInitServers(config, httpRPCRequestProcessor, node)) {
@@ -4453,6 +4456,11 @@ bool AppInitMain(Config &config, RPCServer &rpcServer,
     // waitforblockheight.
     RPCNotifyBlockChange(
         WITH_LOCK(chainman.GetMutex(), return chainman.ActiveTip()));
+
+    // The pool's thread and its HTTP routes read the chain, the mempool and
+    // Avalanche, and the RPC warmup does not hold them back: the pool starts
+    // once all of these are ready. Until then its routes answer 503.
+    node::StartMiningPool(node, std::move(mining_pool));
     SetRPCWarmupFinished();
 
     uiInterface.InitMessage(_("Done loading").translated);
