@@ -133,6 +133,7 @@ PE_ALLOWED_LIBRARIES = {
     "SHELL32.dll",  # shell API
     "USER32.dll",  # user interface
     "WS2_32.dll",  # sockets
+    "MSWSOCK.dll",  # Winsock extensions: Boost.Asio calls AcceptEx
     "bcrypt.dll",  # password hashing
     "bcryptprimitives.dll",  # rng
     "api-ms-win-core-synch-l1-2-0.dll",  # synchronization primitives

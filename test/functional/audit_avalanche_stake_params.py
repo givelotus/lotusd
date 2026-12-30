@@ -6,7 +6,7 @@
 
 A quorum needs 15 connected Avalanche nodes on testnet and 8 on mainnet
 and regtest. Stakes are native coins, sized per network: on mainnet and
-testnet a quorum needs 62,500,000,000 XPI staked and 1% of the issued
+testnet a quorum needs 10,000,000 XPI staked and no share of the issued
 supply; regtest keeps amounts a test can mine (10,000 XPI, 0.1%).
 
 The node's help gives every network's default for each quorum setting.
@@ -23,8 +23,8 @@ from test_framework.util import assert_equal
 # option: (mainnet, testnet, regtest)
 EXPECTED = {
     "-avaminquorumnodes": (8, 15, 8),
-    "-avaminquorumstake": (62_500_000_000, 62_500_000_000, 10_000),
-    "-avaminquorumsupplypermille": (10, 10, 1),
+    "-avaminquorumstake": (10_000_000, 10_000_000, 10_000),
+    "-avaminquorumsupplypermille": (0, 0, 1),
 }
 
 

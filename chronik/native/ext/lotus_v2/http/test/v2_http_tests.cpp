@@ -12,8 +12,10 @@
 
 #include <boost/test/unit_test.hpp>
 
-#include <condition_variable>
-#include <thread>
+#include <atomic>
+#include <chrono>
+#include <functional>
+#include <future>
 
 using chronik::native::Bytes;
 using chronik::native::CONTENT_TYPE_JSON;
@@ -568,36 +570,55 @@ BOOST_AUTO_TEST_CASE(readiness_fences_unknown_recovery_behind_and_aba) {
                       200);
 }
 
-BOOST_AUTO_TEST_CASE(held_database_returns_503_on_all_routes_without_waiting) {
+// A request made while the database was held was answered 503, so two lookups
+// at once failed one of them. It waits, and answers for the block that was
+// indexed meanwhile.
+BOOST_AUTO_TEST_CASE(a_request_waits_for_a_held_database) {
     Fixture f;
     const Router r = f.MakeRouter();
-    std::mutex m;
-    std::condition_variable cv;
-    bool locked = false, release = false;
-    std::thread owner([&] {
-        std::lock_guard<std::mutex> guard(f.state->db->mutex);
-        std::unique_lock<std::mutex> lk(m);
-        locked = true;
-        cv.notify_all();
-        cv.wait_for(lk, std::chrono::seconds(5), [&] { return release; });
-    });
+    std::atomic<bool> moved{false};
+    f.state->node_anchor = [&] {
+        return moved ? Stamp(4, 2, kChild) : Stamp(2, 1, kParent);
+    };
+    const std::vector<std::function<HttpResponse()>> requests{
+        [&] { return Call(r, "GET", "/status"); },
+        [&] { return OutputCall(r, "0"); },
+        [&] { return Branches(r, MakeBranchReq(100, std::nullopt), false); },
+        [&] { return Branches(r, MakeBranchReq(100, std::nullopt), true); },
+    };
+    std::vector<std::future<HttpResponse>> answers;
     {
-        std::unique_lock<std::mutex> lk(m);
-        cv.wait(lk, [&] { return locked; });
+        std::lock_guard<std::mutex> held(f.state->db->mutex);
+        for (const auto &request : requests) {
+            answers.push_back(std::async(std::launch::async, request));
+        }
+        for (auto &answer : answers) {
+            BOOST_CHECK(answer.wait_for(std::chrono::milliseconds(100)) ==
+                        std::future_status::timeout);
+        }
+        f.state->db->db.Connect(CommittedBlock{
+            kChild,
+            kParent,
+            {ConfirmedTx{Loc(B32(6), 2, 7),
+                         {},
+                         {SpentInput{OutPoint{TxId{Fill(4)}, 0}, 0}},
+                         Facts({OutPoint{TxId{Fill(4)}, 0}})}},
+            FixtureHeader(kChild, kParent)});
+        moved = true;
     }
-    BOOST_CHECK_EQUAL(Call(r, "GET", "/status").status, 503);
-    BOOST_CHECK_EQUAL(OutputCall(r, "0").status, 503);
-    BOOST_CHECK_EQUAL(
-        Branches(r, MakeBranchReq(100, std::nullopt), false).status, 503);
-    BOOST_CHECK_EQUAL(
-        Branches(r, MakeBranchReq(100, std::nullopt), true).status, 503);
-    {
-        std::lock_guard<std::mutex> lk(m);
-        BOOST_CHECK(!release);
-        release = true;
+    std::vector<HttpResponse> got;
+    for (auto &answer : answers) {
+        got.push_back(answer.get());
+        BOOST_REQUIRE_EQUAL(got.back().status, 200);
     }
-    cv.notify_all();
-    owner.join();
+    BOOST_CHECK(DecodeProto<proto::LotusOutputResponse>(got[1])
+                    .output()
+                    .has_spend());
+    const auto coins = DecodeProto<proto::BranchQueryResponse>(got[2]);
+    BOOST_REQUIRE_EQUAL(coins.items_size(), 1);
+    BOOST_CHECK_EQUAL(coins.items(0).record().out_idx(), 1u);
+    BOOST_CHECK_EQUAL(
+        DecodeProto<proto::BranchQueryResponse>(got[3]).items_size(), 2);
 }
 
 BOOST_AUTO_TEST_CASE(closed_service_is_unavailable) {

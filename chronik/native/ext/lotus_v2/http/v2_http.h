@@ -155,7 +155,7 @@ struct V2HttpState {
     std::shared_ptr<std::atomic<bool>> index_error;
     /** Per-service-open entropy. */
     std::array<uint8_t, 16> service_epoch{};
-    /** Confirmed database; reads answer 503 if another owner holds it. */
+    /** Confirmed database; a read waits while another owner holds it. */
     std::shared_ptr<SharedV2Db> db;
     /** Coherent stamped node observation; empty when unavailable. */
     std::function<AuthoritativeState()> node_anchor;

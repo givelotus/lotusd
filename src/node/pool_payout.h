@@ -34,17 +34,8 @@ namespace lotus::v2::node {
 /** Who a worker payout goes to: the branch root of its one-leaf output. */
 using PoolPayee = Hash32;
 
-/**
- * Each block pays the oldest unpaid work, as much as this part of all of
- * it. A share is so paid some eight pool blocks after it is found, for what
- * the pool has unpaid then and not for the luck of its own round.
- */
+/** A block pays a recipient for this part of its unpaid work. */
 inline constexpr uint64_t POOL_PAYOUT_DIVISOR = 8;
-/**
- * Of a coinbase's worker outputs, this part at least goes to the recipients
- * that have waited longest, whatever their weight.
- */
-inline constexpr size_t POOL_WAITING_OUTPUTS_DIVISOR = 8;
 /**
  * Unpaid work this many pool blocks old is dropped if what its recipient
  * has unpaid is worth less than the dust limit.
@@ -155,34 +146,18 @@ void AddPoolShare(PoolUnpaid &unpaid, uint32_t round, const PoolPayee &payee,
  * Nothing is paid, taken or dropped when the reward is below the dust
  * limit, when no worker output fits, or when there is no unpaid work.
  *
- * Target: the block pays for a POOL_PAYOUT_DIVISOR-th of all unpaid weight,
- * rounded up.
+ * The block pays each recipient for a POOL_PAYOUT_DIVISOR-th of its unpaid
+ * weight, rounded up: floor(reward * weight / total) by the weight paid for,
+ * and the atoms the division leaves to the most work paid for (the lowest
+ * payee of equals).
  *
- * Candidates: the recipients whose whole unpaid weight, at the reward for
- * the target weight, is worth the dust limit. The others keep their work;
+ * When there are more recipients than outputs, those with the most unpaid
+ * weight are paid (of equals the one with the oldest work, then the lowest
+ * payee); the others keep all their work.
+ *
+ * A recipient whose payment would be less than the dust limit is paid for all
+ * its work instead. If that is less too it is not paid and keeps its work;
  * what of it is older than POOL_UNPAID_EXPIRY_ROUNDS is dropped.
- *
- * Recipients: candidates by the most unpaid weight (then the oldest unpaid
- * work, then the lowest payee) until they have the target weight unpaid
- * between them, leaving at least a POOL_WAITING_OUTPUTS_DIVISOR-th of the
- * outputs (and one). Every output left goes to the candidates with the
- * oldest unpaid work (then the most unpaid weight, then the lowest payee).
- *
- * Work paid: the recipients' unpaid work, oldest round first, up to the
- * target weight. A round that would pass the target is paid in part: each
- * recipient the same part of its work in that round, rounded down, or all
- * of it when what would be left is worth less than the dust limit at the
- * reward for the target weight. (If that pays nothing at all, the round is
- * paid whole.)
- *
- * Payment: each recipient gets floor(reward * weight / total) by the weight
- * of its work paid. A recipient that would get less than the dust limit is
- * not paid and keeps its work, and the others' payments are worked out
- * again without it; the recipient with the most work paid is never left
- * out.
- *
- * Remainder: the atoms the division leaves go to the recipient with the
- * most work paid (the lowest payee of equals).
  *
  * @param round the round that new shares are in
  */

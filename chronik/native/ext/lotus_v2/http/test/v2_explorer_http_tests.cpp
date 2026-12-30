@@ -277,39 +277,9 @@ BOOST_AUTO_TEST_CASE(list_continuations_and_restart_fences) {
 }
 
 BOOST_AUTO_TEST_CASE(
-    held_owner_unknown_authority_and_aba_never_return_success_or_404) {
+    unknown_authority_and_aba_never_return_success_or_404) {
     Fixture f;
     const Router app = f.MakeRouter();
-    {
-        std::mutex m;
-        std::condition_variable cv;
-        bool locked = false, release = false;
-        std::thread owner([&] {
-            std::lock_guard<std::mutex> guard(f.state->db->mutex);
-            std::unique_lock<std::mutex> lk(m);
-            locked = true;
-            cv.notify_all();
-            cv.wait_for(lk, std::chrono::seconds(5), [&] { return release; });
-        });
-        {
-            std::unique_lock<std::mutex> lk(m);
-            cv.wait(lk, [&] { return locked; });
-        }
-        for (const std::string &path : Routes()) {
-            BOOST_CHECK_MESSAGE(Get(app, path).status == 503, path);
-        }
-        for (const std::string kind : {"outputs", "utxos"}) {
-            proto::BranchQueryRequest req;
-            req.add_any_branch(BytesFill(8));
-            BOOST_CHECK_EQUAL(Post(app, "/branches/" + kind, req).status, 503);
-        }
-        {
-            std::lock_guard<std::mutex> lk(m);
-            release = true;
-        }
-        cv.notify_all();
-        owner.join();
-    }
     f.state->node_anchor = nullptr;
     BOOST_CHECK_EQUAL(Get(app, "/explorer/blocks").status, 503);
     auto calls = std::make_shared<int>(0);

@@ -29,7 +29,16 @@
 #include "utxo_tree_cache.h"
 #include "utxo_tree_store.h"
 
+#ifdef WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+// windows.h first: psapi.h uses its types.
+#include <psapi.h>
+#else
 #include <sys/resource.h>
+#endif
 
 #include <algorithm>
 #include <chrono>
@@ -140,12 +149,24 @@ double Seconds(std::chrono::steady_clock::time_point since) {
 }
 
 double PeakRssMiB() {
+#ifdef WIN32
+    // Windows has no getrusage; its peak working set is the same figure.
+    PROCESS_MEMORY_COUNTERS counters{};
+    counters.cb = sizeof(counters);
+    if (!K32GetProcessMemoryInfo(GetCurrentProcess(), &counters,
+                                 sizeof(counters))) {
+        return 0;
+    }
+    return static_cast<double>(counters.PeakWorkingSetSize) /
+           (1024.0 * 1024.0);
+#else
     rusage usage{};
     getrusage(RUSAGE_SELF, &usage);
 #ifdef __APPLE__
     return static_cast<double>(usage.ru_maxrss) / (1024.0 * 1024.0);
 #else
     return static_cast<double>(usage.ru_maxrss) / 1024.0;
+#endif
 #endif
 }
 

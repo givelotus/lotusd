@@ -7,10 +7,17 @@
 import base64
 import http.client
 import json
+import os
 import urllib.parse
 
 from test_framework.test_framework import BitcoinTestFramework
-from test_framework.util import assert_equal, assert_raises_rpc_error, p2p_port
+from test_framework.util import (
+    assert_equal,
+    assert_raises_rpc_error,
+    get_auth_cookie,
+    p2p_port,
+    rpc_port,
+)
 from test_framework.xpiaddr import encode
 
 
@@ -129,6 +136,45 @@ class MiningPoolLifecycleTest(BitcoinTestFramework):
             status, payload = self.request(a, "POST", "/pool/submit", body)
             assert_equal(status, expected)
         assert_equal(json.loads(payload)["reason"], "body-too-large")
+
+        self.test_no_pool_during_startup()
+
+    def test_no_pool_during_startup(self):
+        self.log.info("The pool does not run before the chain is loaded")
+        if os.name == "nt":
+            return  # No named pipes to hold the startup with.
+        node = self.nodes[0]
+        self.stop_node(0)
+        # Reading this file, after the HTTP server starts and before the chain
+        # is loaded, waits until the pipe is opened for writing. It holds no
+        # asmap, so the node then stops.
+        pipe = os.path.join(node.datadir, "held_asmap")
+        os.mkfifo(pipe)
+        node.start([f"-asmap={pipe}"])
+        try:
+            node.wait_for_cookie_credentials()
+            user, password = get_auth_cookie(node.datadir, self.chain)
+            node.url = f"http://{user}:{password}@127.0.0.1:{rpc_port(0)}"
+
+            def http_is_up():
+                try:
+                    self.request(node, "GET", "/")
+                except ConnectionError:
+                    return False
+                return True
+
+            self.wait_until(http_is_up)
+            for route in ("/pool/jobs", "/pool/stats"):
+                status, payload = self.request(node, "GET", route)
+                assert_equal(status, 503)
+                assert_equal(json.loads(payload)["error"], "mining-pool-unavailable")
+        finally:
+            with open(pipe, "wb"):
+                pass
+        node.wait_until_stopped(
+            expected_ret_code=1,
+            expected_stderr=f'Error: Could not parse asmap file "{pipe}"',
+        )
 
 
 if __name__ == "__main__":

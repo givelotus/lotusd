@@ -31,9 +31,10 @@ namespace avalanche {
 /**
  * A stake amount for tests: 25,000,000 XPI, about what two blocks issue at
  * launch. One such stake is 2% of what a 100-block chain has issued, so a
- * test quorum built from it meets the network's supply share
- * (Consensus::Params::avalancheMinQuorumSupplyPermille). The smallest stake
- * a node accepts is its network's (Consensus::Params::avalancheStakeDust).
+ * test quorum built from it meets the supply share regtest asks for
+ * (Consensus::Params::avalancheMinQuorumSupplyPermille); mainnet and testnet
+ * ask for none. The smallest stake a node accepts is its network's
+ * (Consensus::Params::avalancheStakeDust).
  */
 static constexpr Amount PROOF_DUST_THRESHOLD = 25'000'000 * COIN;
 
