@@ -6,9 +6,11 @@
 import hashlib
 import os
 from pathlib import Path
+from threading import Thread
 
+from test_framework.authproxy import JSONRPCException
 from test_framework.test_framework import BitcoinTestFramework
-from test_framework.util import assert_equal, assert_raises_rpc_error
+from test_framework.util import assert_equal, assert_raises_rpc_error, get_rpc_proxy
 
 
 class WalletRestoreTest(BitcoinTestFramework):
@@ -25,6 +27,63 @@ class WalletRestoreTest(BitcoinTestFramework):
             for p in Path(root).rglob("*")
         }
 
+    def test_create_while_restoring(self, backups):
+        """Of two calls making the same wallet one may win, and its wallet stays."""
+        node = self.nodes[0]
+        for i in range(60):
+            name = f"race{i}"
+            done = []
+
+            def call(method, *args):
+                rpc = get_rpc_proxy(node.url, 1, coveragedir=node.coverage_dir)
+                try:
+                    getattr(rpc, method)(*args)
+                    done.append(method)
+                except JSONRPCException:
+                    pass
+
+            threads = [
+                Thread(target=call, args=("createwallet", name)),
+                Thread(
+                    target=call,
+                    args=("restorewallet", name, str(backups[i % len(backups)])),
+                ),
+            ]
+            for t in threads if i % 4 < 2 else reversed(threads):
+                t.start()
+            for t in threads:
+                t.join()
+            assert len(done) <= 1, f"both made {name}"
+            assert_equal([n for n in node.listwallets() if n == name], [name] * len(done))
+            if done:
+                address = node.get_wallet_rpc(name).getnewaddress()
+                node.unloadwallet(name)
+                node.loadwallet(name)
+                assert node.get_wallet_rpc(name).getaddressinfo(address)["ismine"]
+                node.unloadwallet(name)
+
+    def test_nosettings(self, wallets, backup, address):
+        """What works stays, even if the node cannot note it for the next start."""
+        self.restart_node(0, ["-nosettings"])
+        node = self.nodes[0]
+        warning = "Wallet load on startup setting could not be updated"
+        for name, make in [
+            ("kept", lambda: node.restorewallet("kept", str(backup), True)),
+            (
+                "created",
+                lambda: node.createwallet(wallet_name="created", load_on_startup=True),
+            ),
+        ]:
+            assert warning in make()["warning"]
+            assert name in node.listwallets()
+            assert (wallets / name / self.wallet_data_filename).exists()
+            assert warning in node.unloadwallet(name, False)["warning"]
+            assert warning in node.loadwallet(name, True)["warning"]
+        assert node.get_wallet_rpc("kept").getaddressinfo(address)["ismine"]
+        self.restart_node(0)
+        node.loadwallet("kept")
+        assert node.get_wallet_rpc("kept").getaddressinfo(address)["ismine"]
+
     def run_test(self):
         node = self.nodes[0]
         files = Path(node.datadir)
@@ -35,6 +94,8 @@ class WalletRestoreTest(BitcoinTestFramework):
         backup = files / "mine.bak"
         node.get_wallet_rpc("mine").backupwallet(str(backup))
         node.unloadwallet("mine")
+        # Open wallets are flushed now and then, which would change the files.
+        node.unloadwallet(self.default_wallet_name)
 
         corrupt = files / "corrupt.bak"
         corrupt.write_bytes(b"not a wallet" * 1000)
@@ -120,6 +181,12 @@ class WalletRestoreTest(BitcoinTestFramework):
         for name in ["new", "deep/er/new"]:
             assert_equal(node.restorewallet(name, str(backup))["name"], name)
             assert node.get_wallet_rpc(name).getaddressinfo(address)["ismine"]
+
+        self.log.info("Creating and restoring one wallet at the same time")
+        self.test_create_while_restoring([backup, corrupt, cut_short])
+
+        self.log.info("Loading at startup cannot be saved without a settings file")
+        self.test_nosettings(wallets, backup, address)
 
 
 if __name__ == "__main__":
