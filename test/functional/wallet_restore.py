@@ -27,40 +27,52 @@ class WalletRestoreTest(BitcoinTestFramework):
             for p in Path(root).rglob("*")
         }
 
-    def test_create_while_restoring(self, backups):
+    def test_create_while_restoring(self, wallets, backups, rounds=60):
         """Of two calls making the same wallet one may win, and its wallet stays."""
         node = self.nodes[0]
-        for i in range(60):
-            name = f"race{i}"
+        link = Path(node.datadir) / "link"
+        link.symlink_to(wallets, target_is_directory=True)
+        # No option but the kind of wallet, which the tests can choose.
+        options = [False, False, "", False, bool(self.options.descriptors)]
+        spellings = {
+            "the same name": lambda name: name,
+            "a link to its folder": lambda name: str(link / name),
+        }
+        if (wallets / "MINE").exists():
+            spellings["other letter case"] = str.upper
+
+        def race(name, other_name, backup, create_first):
             done = []
 
             def call(method, *args):
                 rpc = get_rpc_proxy(node.url, 1, coveragedir=node.coverage_dir)
                 try:
-                    getattr(rpc, method)(*args)
-                    done.append(method)
+                    done.append(getattr(rpc, method)(*args)["name"])
                 except JSONRPCException:
                     pass
 
             threads = [
-                Thread(target=call, args=("createwallet", name)),
-                Thread(
-                    target=call,
-                    args=("restorewallet", name, str(backups[i % len(backups)])),
-                ),
+                Thread(target=call, args=("createwallet", other_name, *options)),
+                Thread(target=call, args=("restorewallet", name, str(backup))),
             ]
-            for t in threads if i % 4 < 2 else reversed(threads):
+            for t in threads if create_first else reversed(threads):
                 t.start()
             for t in threads:
                 t.join()
             assert len(done) <= 1, f"both made {name}"
-            assert_equal([n for n in node.listwallets() if n == name], [name] * len(done))
-            if done:
-                address = node.get_wallet_rpc(name).getnewaddress()
-                node.unloadwallet(name)
-                node.loadwallet(name)
-                assert node.get_wallet_rpc(name).getaddressinfo(address)["ismine"]
-                node.unloadwallet(name)
+            assert_equal([n for n in node.listwallets() if n != "mine"], done)
+            for made in done:
+                address = node.get_wallet_rpc(made).getnewaddress()
+                node.unloadwallet(made)
+                node.loadwallet(made)
+                assert node.get_wallet_rpc(made).getaddressinfo(address)["ismine"]
+                node.unloadwallet(made)
+
+        for number, (what, spell) in enumerate(spellings.items()):
+            self.log.info(f"Creating and restoring one wallet at once, using {what}")
+            for i in range(rounds):
+                name = f"race{number}x{i}"
+                race(name, spell(name), backups[i % len(backups)], i % 4 < 2)
 
     def test_nosettings(self, wallets, backup, address):
         """What works stays, even if the node cannot note it for the next start."""
@@ -182,8 +194,9 @@ class WalletRestoreTest(BitcoinTestFramework):
             assert_equal(node.restorewallet(name, str(backup))["name"], name)
             assert node.get_wallet_rpc(name).getaddressinfo(address)["ismine"]
 
-        self.log.info("Creating and restoring one wallet at the same time")
-        self.test_create_while_restoring([backup, corrupt, cut_short])
+        for name in ["new", "deep/er/new"]:
+            node.unloadwallet(name)
+        self.test_create_while_restoring(wallets, [backup, corrupt, cut_short])
 
         self.log.info("Loading at startup cannot be saved without a settings file")
         self.test_nosettings(wallets, backup, address)

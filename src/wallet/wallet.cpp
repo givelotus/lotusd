@@ -268,12 +268,22 @@ class WalletReservation {
     const fs::path m_path;
     const bool m_held;
 
+    static bool Hold(const fs::path &path) {
+        LOCK(g_loading_wallet_mutex);
+        for (const fs::path &held : g_loading_wallet_set) {
+            // The same folder can be spelled differently, through a link or in
+            // another letter case.
+            std::error_code ec;
+            if (held == path || fs::equivalent(held, path, ec)) {
+                return false;
+            }
+        }
+        return g_loading_wallet_set.insert(path).second;
+    }
+
 public:
     explicit WalletReservation(const std::string &name)
-        : m_path(ResolveWalletPath(name)),
-          m_held(WITH_LOCK(g_loading_wallet_mutex,
-                           return g_loading_wallet_set.insert(m_path).second)) {
-    }
+        : m_path(ResolveWalletPath(name)), m_held(Hold(m_path)) {}
     ~WalletReservation() {
         if (m_held) {
             WITH_LOCK(g_loading_wallet_mutex,
@@ -564,13 +574,16 @@ RestoreWallet(WalletContext &context, const fs::path &backup_file,
             return already_exists();
         }
         // Held until the files are kept or removed.
-        const WalletReservation reservation{wallet_name};
-        if (!reservation.IsHeld(error)) {
-            return nullptr;
-        }
+        std::optional<WalletReservation> reservation;
         RestoredFiles files{context, wallet_name, wallet_path};
         if (!files.MakeFolder()) {
             return already_exists();
+        }
+        // Only now that the folder exists can other spellings of it be found.
+        if (!reservation.emplace(wallet_name).IsHeld(error)) {
+            // Whoever holds it is using the folder.
+            files.Keep();
+            return nullptr;
         }
         files.Copy(backup_file);
 
