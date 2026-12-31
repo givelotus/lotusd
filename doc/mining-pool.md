@@ -57,9 +57,10 @@ not add a legacy signing bridge or change consensus reward policy.
 ## Jobs and shares
 
 A job is handed out to one worker, and only that worker's shares for it are
-taken. The pool keeps a job for two minutes after handing it out, and keeps a
-worker's eight newest jobs once it has an accepted share, and its newest
-alone before; a share for a job it no longer keeps, or for a job whose parent
+taken. The pool keeps a job for two minutes after handing it out, however
+many a worker has. So any number of rigs can mine under one worker name, each
+on a job of its own; no two jobs have the same header, though the jobs of one worker have the same
+nonce prefix. A share for a job it no longer keeps, or for a job whose parent
 is no longer the chain's tip, is rejected `job-not-found`. A job takes 64
 shares; past that a share for it is rejected `job-not-found` too, and the
 miner asks for a new job, which comes with its worker's target as variable
@@ -67,20 +68,42 @@ difficulty has moved it. The pool takes note of the tip, with the chain lock
 held, whenever it brings the unpaid shares in line with the chain (which
 every job does), when one of its blocks joins the chain and every second, so
 that taking a share never waits for the chain lock. Two minutes outlasts a
-long poll (at most 30 seconds) and a block interval, and eight jobs is
-several times what a miner that asks for a job every 5 seconds and with
-every share has in flight. How many workers there are does not matter: each
-keeps its own jobs.
+long poll (at most 30 seconds) and a block interval. How many workers there
+are does not matter: each keeps its own jobs.
 
 Kept jobs may take 64 MiB at most. Each is counted with room for its 64
 shares when it is made, so shares never take memory a job does not already
-hold. Past 64 MiB the pool forgets jobs in this order: first those of
-workers that have no accepted share, chosen as for a new worker past the
-worker limit (below); then those of the worker whose last accepted share is
-oldest. Asking for a job is free, and a
-job asked for that way never takes the place of a job of a worker that has
-done work: when there is no room for it, the request is answered
-`code: retry` (HTTP 503 with `Retry-After`) and nothing is kept.
+hold. A job takes about 22 KB when its coinbase is full (some 217 workers
+paid), so 3,000 of them fit; it takes about 6 KB when 40 are paid. A miner
+that long polls for 25 seconds at a time has five or six jobs in two minutes.
+Past 64 MiB the pool forgets the oldest job of whoever has the most. Workers
+with an accepted share count by worker name, so a farm that gives each rig a
+name of its own is not one that has many. Workers without one count by the
+address they pay, because a name costs nothing to make up. So a worker name
+that asks for thousands of jobs displaces its own, and rigs that mine under
+one name keep the job they are on while they are fewer than the jobs that fit.
+
+Asking for a job is free, so jobs of workers without an accepted share
+displace only each other when they take more than an eighth of the memory.
+Within that eighth, one name with a share cannot keep them out, however much
+it asks for. The eighth is not guaranteed against many names that each have a
+share: once each of those has no more jobs than the address without a share
+that has the most, that address gives up its oldest. When there is no room for
+a job at all, the request is answered `code: retry` (HTTP 503 with
+`Retry-After`) and nothing is kept.
+
+Names with a share can be had for a few seconds of a GPU each, and they can
+fill the memory together. Then every name keeps about as many jobs as the
+others. Rigs with a name each keep the job they are on; a farm under one name
+keeps 9 jobs, for example, when 300 such names ask for 5,000. A name for each
+rig is safer.
+
+A flood of job requests from one address does not disturb rigs that start
+under a new name. A flood from thousands of addresses, one job each, does: the
+new name then has the most jobs, and keeps only its newest until one of its
+rigs finds a share. That job too goes once enough others have asked: some 380
+when miners with shares fill the other seven eighths and coinbases are full,
+up to 3,000 when they do not. No rule can tell such addresses from new miners.
 
 A share is judged against the share target the job was handed out with, not
 the worker's target when the share arrives, and weighs what that target
@@ -115,7 +138,7 @@ minutes after it last asked for a job, or sooner if the pool has forgotten
 its jobs for room. It remembers 16,384 workers at most. Past that a new
 worker takes the place of a worker without an accepted share: the one that
 asked for its job first among those paid to the address that has the most
-such workers. An address asking under made up worker names is that address,
+jobs of such workers. An address asking under made up worker names is that address,
 and its new names take the places of its own, not of the workers of other
 addresses. When many addresses have one such worker each, none can be told
 from another, and the one that asked first goes. When every worker has an
