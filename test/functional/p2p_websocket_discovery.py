@@ -36,6 +36,11 @@ class P2PWebSocketDiscoveryTest(BitcoinTestFramework):
         ]
         self.add_nodes(self.num_nodes, self.extra_args)
         self.start_node(0)
+        # Only a node that is out of initial block download announces itself. Mined
+        # before node1 connects, this block lets the announcement go out at once.
+        # Later it would wait for the next address broadcast, a random time without
+        # an upper limit.
+        self.generate(self.nodes[0], 1, sync_fun=self.no_op)
         # node1 makes automatic outbound connections (no connect=0).
         conf = os.path.join(self.nodes[1].datadir, "lotusd.conf")
         with open(conf, encoding="utf8") as f:
@@ -54,7 +59,6 @@ class P2PWebSocketDiscoveryTest(BitcoinTestFramework):
         node0, node1 = self.nodes[0], self.nodes[1]
 
         self.log.info("node1 learns the NET_WSS address of node0 over ADDRv2")
-        self.generate(node0, 1, sync_fun=self.no_op)
         self.wait_until(
             lambda: any(
                 a["network"] == "wss" and a["address"] == "localhost"
