@@ -6,7 +6,9 @@
 
 - node1 (automatic outbound connections enabled) learns node0's
   -externaldomain (a NET_WSS address) over ADDRv2 through a TCP peer and
-  then dials it on its own over wss://, without any -addnode.
+  then dials it on its own over wss://, without any -addnode. A build with
+  WebTransport first dials the same address over that, which node0 announces
+  too, and over wss:// with -p2pwebtransportdial=off.
 - node2/node3 peer with node0 over wss://, and node4 uses ws:// on node0's
   RPC port (all p2p-lotus).
 """
@@ -36,6 +38,11 @@ class P2PWebSocketDiscoveryTest(BitcoinTestFramework):
         ]
         self.add_nodes(self.num_nodes, self.extra_args)
         self.start_node(0)
+        # Only a node that is out of initial block download announces itself. Mined
+        # before node1 connects, this block lets the announcement go out at once.
+        # Later it would wait for the next address broadcast, a random time without
+        # an upper limit.
+        self.generate(self.nodes[0], 1, sync_fun=self.no_op)
         # node1 makes automatic outbound connections (no connect=0).
         conf = os.path.join(self.nodes[1].datadir, "lotusd.conf")
         with open(conf, encoding="utf8") as f:
@@ -54,7 +61,6 @@ class P2PWebSocketDiscoveryTest(BitcoinTestFramework):
         node0, node1 = self.nodes[0], self.nodes[1]
 
         self.log.info("node1 learns the NET_WSS address of node0 over ADDRv2")
-        self.generate(node0, 1, sync_fun=self.no_op)
         self.wait_until(
             lambda: any(
                 a["network"] == "wss" and a["address"] == "localhost"
@@ -62,6 +68,18 @@ class P2PWebSocketDiscoveryTest(BitcoinTestFramework):
             ),
             timeout=120,
         )
+
+        if self.config["components"].getboolean("ENABLE_WEBTRANSPORT"):
+            self.log.info("...and dials it automatically over WebTransport")
+            self.wait_until(
+                lambda: any(
+                    p["transport"] == "webtransport"
+                    and p["addr"] == f"localhost:{p2p_port(PUBLIC_PORT_INDEX)}"
+                    for p in node1.getpeerinfo()
+                ),
+                timeout=120,
+            )
+            self.restart_node(1, ["-p2pwebtransportdial=off"])
 
         self.log.info("...and dials it automatically over wss://")
         # (Lotus v2: node1's first peering with node0 is ws:// as well.)

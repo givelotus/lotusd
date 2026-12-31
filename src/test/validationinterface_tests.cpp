@@ -1294,8 +1294,18 @@ BOOST_AUTO_TEST_CASE(bounded_worker_stats_count_waits_depth_and_task_time) {
     BOOST_CHECK_EQUAL(stats.full_waits.load(), 0);
     auto producer = std::async(
         std::launch::async, [&] { return queue.Enqueue(1, [&] { ++ran; }); });
-    BOOST_CHECK(producer.wait_for(50ms) == std::future_status::timeout);
+    // Hold the worker for 50 ms from when the producer's wait is counted: its
+    // clock runs by then, however late the thread started.
+    const auto deadline = std::chrono::steady_clock::now() + 60s;
+    while (stats.full_waits.load() == 0 &&
+           std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(1ms);
+    }
+    const bool waiting = stats.full_waits.load() == 1;
+    const bool blocked = producer.wait_for(50ms) == std::future_status::timeout;
     release.set_value();
+    BOOST_CHECK(waiting);
+    BOOST_CHECK(blocked);
     BOOST_REQUIRE(producer.wait_for(10s) == std::future_status::ready);
     BOOST_CHECK(producer.get());
     queue.Sync();
