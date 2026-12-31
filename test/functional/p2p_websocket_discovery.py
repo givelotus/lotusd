@@ -8,7 +8,9 @@
   -externaldomain (a NET_WSS address) over ADDRv2 through a TCP peer and
   then dials it on its own over wss://, without any -addnode. A build with
   WebTransport first dials the same address over that, which node0 announces
-  too, and over wss:// with -p2pwebtransportdial=off.
+  too, also with -p2pwebtransportdial=only and as a wt:// URL, and over wss://
+  with -p2pwebtransportdial=off. node0 listens on 127.0.0.1 only, so where
+  localhost is ::1 first, each dial must go on to the second address.
 - node2/node3 peer with node0 over wss://, and node4 uses ws:// on node0's
   RPC port (all p2p-lotus).
 """
@@ -70,15 +72,27 @@ class P2PWebSocketDiscoveryTest(BitcoinTestFramework):
         )
 
         if self.config["components"].getboolean("ENABLE_WEBTRANSPORT"):
+            public = p2p_port(PUBLIC_PORT_INDEX)
+
+            def wait_for_webtransport(addr):
+                self.wait_until(
+                    lambda: any(
+                        p["transport"] == "webtransport" and p["addr"] == addr
+                        for p in node1.getpeerinfo()
+                    ),
+                    timeout=120,
+                )
+
             self.log.info("...and dials it automatically over WebTransport")
-            self.wait_until(
-                lambda: any(
-                    p["transport"] == "webtransport"
-                    and p["addr"] == f"localhost:{p2p_port(PUBLIC_PORT_INDEX)}"
-                    for p in node1.getpeerinfo()
-                ),
-                timeout=120,
-            )
+            wait_for_webtransport(f"localhost:{public}")
+            self.log.info("...also when that is the only transport allowed")
+            self.restart_node(1, ["-p2pwebtransportdial=only"])
+            wait_for_webtransport(f"localhost:{public}")
+            self.log.info("...and as a wt:// URL")
+            self.restart_node(1, ["-p2pwebtransportdial=off"])
+            url = f"wt://localhost:{public}/p2p/wt"
+            node1.addnode(url, "onetry")
+            wait_for_webtransport(url)
             self.restart_node(1, ["-p2pwebtransportdial=off"])
 
         self.log.info("...and dials it automatically over wss://")
