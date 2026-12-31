@@ -98,12 +98,21 @@ static void UpdateWalletSetting(interfaces::Chain &chain,
     if (!load_on_startup) {
         return;
     }
-    if (load_on_startup.value() && !AddWalletSetting(chain, wallet_name)) {
+    // Writing the settings throws when they are disabled (-nosettings). The
+    // wallet is open or closed by now, so this must not fail the whole call.
+    const auto update = [&](const auto &change) {
+        try {
+            return change(chain, wallet_name);
+        } catch (const std::exception &e) {
+            LogPrintf("Wallet load on startup setting: %s\n", e.what());
+            return false;
+        }
+    };
+    if (load_on_startup.value() && !update(AddWalletSetting)) {
         warnings.emplace_back(
             Untranslated("Wallet load on startup setting could not be updated, "
                          "so wallet may not be loaded next node startup."));
-    } else if (!load_on_startup.value() &&
-               !RemoveWalletSetting(chain, wallet_name)) {
+    } else if (!load_on_startup.value() && !update(RemoveWalletSetting)) {
         warnings.emplace_back(
             Untranslated("Wallet load on startup setting could not be updated, "
                          "so wallet may still be loaded next node startup."));
@@ -201,7 +210,7 @@ void NotifyWalletLoaded(WalletContext &context,
 static GlobalMutex g_loading_wallet_mutex;
 static GlobalMutex g_wallet_release_mutex;
 static std::condition_variable g_wallet_release_cv;
-static std::set<std::string>
+static std::set<fs::path>
     g_loading_wallet_set GUARDED_BY(g_loading_wallet_mutex);
 static std::set<std::string>
     g_unloading_wallet_set GUARDED_BY(g_wallet_release_mutex);
@@ -244,6 +253,54 @@ void WaitForDeleteWallet(std::shared_ptr<CWallet> &&wallet) {
 }
 
 namespace {
+/** A wallet's place, without "." and "..", so one place has one spelling. */
+fs::path ResolveWalletPath(const std::string &name) {
+    const fs::path path{fsbridge::AbsPathJoin(GetWalletDir(), fs::u8path(name))
+                            .lexically_normal()};
+    return path.has_filename() ? path : fs::path{path.parent_path()};
+}
+
+/**
+ * Only one call at a time may load, create or restore a wallet. A restore that
+ * fails removes its files again, so nobody else may start using them.
+ */
+class WalletReservation {
+    const fs::path m_path;
+    const bool m_held;
+
+    static bool Hold(const fs::path &path) {
+        LOCK(g_loading_wallet_mutex);
+        for (const fs::path &held : g_loading_wallet_set) {
+            // The same folder can be spelled differently, through a link or in
+            // another letter case.
+            std::error_code ec;
+            if (held == path || fs::equivalent(held, path, ec)) {
+                return false;
+            }
+        }
+        return g_loading_wallet_set.insert(path).second;
+    }
+
+public:
+    explicit WalletReservation(const std::string &name)
+        : m_path(ResolveWalletPath(name)), m_held(Hold(m_path)) {}
+    ~WalletReservation() {
+        if (m_held) {
+            WITH_LOCK(g_loading_wallet_mutex,
+                      g_loading_wallet_set.erase(m_path));
+        }
+    }
+    WalletReservation(const WalletReservation &) = delete;
+    WalletReservation &operator=(const WalletReservation &) = delete;
+
+    bool IsHeld(bilingual_str &error) const {
+        if (!m_held) {
+            error = Untranslated("Wallet already being loading.");
+        }
+        return m_held;
+    }
+};
+
 std::shared_ptr<CWallet>
 LoadWalletInternal(WalletContext &context, const std::string &name,
                    std::optional<bool> load_on_start,
@@ -290,17 +347,13 @@ LoadWallet(WalletContext &context, const std::string &name,
            std::optional<bool> load_on_start, const DatabaseOptions &options,
            DatabaseStatus &status, bilingual_str &error,
            std::vector<bilingual_str> &warnings) {
-    auto result = WITH_LOCK(g_loading_wallet_mutex,
-                            return g_loading_wallet_set.insert(name));
-    if (!result.second) {
-        error = Untranslated("Wallet already being loading.");
+    const WalletReservation reservation{name};
+    if (!reservation.IsHeld(error)) {
         status = DatabaseStatus::FAILED_LOAD;
         return nullptr;
     }
-    auto wallet = LoadWalletInternal(context, name, load_on_start, options,
-                                     status, error, warnings);
-    WITH_LOCK(g_loading_wallet_mutex, g_loading_wallet_set.erase(result.first));
-    return wallet;
+    return LoadWalletInternal(context, name, load_on_start, options, status,
+                              error, warnings);
 }
 
 std::shared_ptr<CWallet>
@@ -308,6 +361,12 @@ CreateWallet(WalletContext &context, const std::string &name,
              std::optional<bool> load_on_start, DatabaseOptions &options,
              DatabaseStatus &status, bilingual_str &error,
              std::vector<bilingual_str> &warnings) {
+    const WalletReservation reservation{name};
+    if (!reservation.IsHeld(error)) {
+        status = DatabaseStatus::FAILED_CREATE;
+        return nullptr;
+    }
+
     uint64_t wallet_creation_flags = options.create_flags;
     const SecureString &passphrase = options.create_passphrase;
 
@@ -405,6 +464,86 @@ CreateWallet(WalletContext &context, const std::string &name,
     return wallet;
 }
 
+namespace {
+/**
+ * The folders and the wallet file made by one restore. Unless it is kept, it
+ * removes exactly those again, and never anything that was there before.
+ */
+class RestoredFiles {
+    WalletContext &m_context;
+    const std::string m_wallet_name;
+    const fs::path m_wallet_path;
+    const fs::path m_wallet_file;
+    //! Folders made here, the outermost first
+    std::vector<fs::path> m_folders;
+    bool m_copied{false};
+    bool m_keep{false};
+
+public:
+    RestoredFiles(WalletContext &context, const std::string &wallet_name,
+                  const fs::path &wallet_path)
+        : m_context(context), m_wallet_name(wallet_name),
+          m_wallet_path(wallet_path),
+          m_wallet_file(wallet_path / WALLET_DATABASE_FILENAME) {}
+
+    /** Make the wallet's folder. False if there is something already. */
+    bool MakeFolder() {
+        std::vector<fs::path> missing;
+        for (fs::path path = m_wallet_path; !fs::exists(path);
+             path = path.parent_path()) {
+            missing.push_back(path);
+        }
+        bool made{false};
+        for (auto it = missing.rbegin(); it != missing.rend(); ++it) {
+            made = fs::create_directory(*it);
+            if (made) {
+                m_folders.push_back(*it);
+            }
+        }
+        return made;
+    }
+
+    void Copy(const fs::path &backup_file) {
+        try {
+            fs::copy_file(backup_file, m_wallet_file, fs::copy_options::none);
+            m_copied = true;
+        } catch (const fs::filesystem_error &e) {
+            // A copy that stopped halfway, on a full disk for example, left a
+            // file; one that found a file there did not make it.
+            m_copied = e.code() != std::errc::file_exists;
+            throw;
+        }
+    }
+
+    void Keep() { m_keep = true; }
+
+    ~RestoredFiles() {
+        // Never the files of a wallet that is open, whatever failed after that.
+        if (!m_keep && !GetWallet(m_context, m_wallet_name)) {
+            Remove();
+        }
+    }
+
+private:
+    void Remove() {
+        std::error_code ec;
+        if (m_copied) {
+            fs::remove(m_wallet_file, ec);
+            for (const char *suffix : {"-journal", "-wal", "-shm"}) {
+                fs::remove(fs::PathFromString(fs::PathToString(m_wallet_file) +
+                                              suffix),
+                           ec);
+            }
+        }
+        // This removes a folder only if it is empty.
+        for (auto it = m_folders.rbegin(); it != m_folders.rend(); ++it) {
+            fs::remove(*it, ec);
+        }
+    }
+};
+
+} // namespace
+
 std::shared_ptr<CWallet>
 RestoreWallet(WalletContext &context, const fs::path &backup_file,
               const std::string &wallet_name, std::optional<bool> load_on_start,
@@ -412,11 +551,17 @@ RestoreWallet(WalletContext &context, const fs::path &backup_file,
               std::vector<bilingual_str> &warnings) {
     DatabaseOptions options;
     options.require_existing = true;
+    status = DatabaseStatus::FAILED_LOAD;
 
-    const fs::path wallet_path =
-        fsbridge::AbsPathJoin(GetWalletDir(), fs::u8path(wallet_name));
-    auto wallet_file = wallet_path / WALLET_DATABASE_FILENAME;
-    std::shared_ptr<CWallet> wallet;
+    const fs::path wallet_path{ResolveWalletPath(wallet_name)};
+    const auto already_exists = [&] {
+        error = Untranslated(
+            strprintf("Failed to create database path '%s'. Database already "
+                      "exists.",
+                      fs::PathToString(wallet_path)));
+        status = DatabaseStatus::FAILED_ALREADY_EXISTS;
+        return nullptr;
+    };
 
     try {
         if (!fs::exists(backup_file)) {
@@ -425,30 +570,37 @@ RestoreWallet(WalletContext &context, const fs::path &backup_file,
             return nullptr;
         }
 
-        if (fs::exists(wallet_path) || !TryCreateDirectories(wallet_path)) {
-            error = Untranslated(strprintf(
-                "Failed to create database path '%s'. Database already exists.",
-                fs::PathToString(wallet_path)));
-            status = DatabaseStatus::FAILED_ALREADY_EXISTS;
+        if (fs::exists(wallet_path)) {
+            return already_exists();
+        }
+        // Held until the files are kept or removed.
+        std::optional<WalletReservation> reservation;
+        RestoredFiles files{context, wallet_name, wallet_path};
+        if (!files.MakeFolder()) {
+            return already_exists();
+        }
+        // Only now that the folder exists can other spellings of it be found.
+        if (!reservation.emplace(wallet_name).IsHeld(error)) {
+            // Whoever holds it is using the folder.
+            files.Keep();
             return nullptr;
         }
+        files.Copy(backup_file);
 
-        fs::copy_file(backup_file, wallet_file, fs::copy_options::none);
-
-        wallet = LoadWallet(context, wallet_name, load_on_start, options,
-                            status, error, warnings);
+        std::shared_ptr<CWallet> wallet =
+            LoadWalletInternal(context, wallet_name, load_on_start, options,
+                               status, error, warnings);
+        if (wallet) {
+            files.Keep();
+        }
+        return wallet;
     } catch (const std::exception &e) {
-        assert(!wallet);
         if (!error.empty()) {
             error += Untranslated("\n");
         }
         error += strprintf(Untranslated("Unexpected exception: %s"), e.what());
+        return nullptr;
     }
-    if (!wallet) {
-        fs::remove_all(wallet_path);
-    }
-
-    return wallet;
 }
 
 /** @defgroup mapWallet
