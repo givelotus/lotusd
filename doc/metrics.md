@@ -266,7 +266,7 @@ work, under this naming scheme; they are not listed here.
 | `fullnode_chronik_lag_blocks` | gauge | | 1 | Blocks the index is behind the chain tip, at scrape time. |
 | `fullnode_chronik_queue_events_total` | counter | | 1 | Events (transactions, blocks, finalizations) Chronik's queue accepted from the validation event thread. |
 | `fullnode_chronik_queue_lock_wait_seconds_total` | counter | | 1 | Time that thread waited for the queue's lock. |
-| `fullnode_chronik_queue_full_waits_total` | counter | | 1 | Events that found the queue full, so that the thread waited for Chronik. |
+| `fullnode_chronik_queue_full_waits_total` | counter | | 1 | Events that found the queue full, so that the thread waited for Chronik. Counted when the wait begins; `fullnode_chronik_queue_full_wait_seconds_total` grows when it ends. |
 | `fullnode_chronik_queue_full_wait_seconds_total` | counter | | 1 | Time that thread waited for room in the full queue. |
 | `fullnode_chronik_queue_depth` | gauge | | 1 | Events in the queue, waiting or being indexed, at scrape time. |
 | `fullnode_chronik_queue_depth_peak` | gauge | | 1 | Most events the queue held at once. |

@@ -34,7 +34,8 @@ struct BoundedTaskQueueStats {
     //! Time producers waited for the queue's lock (only measured when the
     //! lock was taken, so an uncontended Enqueue reads no clock)
     std::atomic<uint64_t> lock_wait_ns{0};
-    //! Tasks whose producer found the queue full and waited for space
+    //! Tasks whose producer found the queue full and waited for space, counted
+    //! when the wait begins; its time is added to full_wait_ns when it ends
     std::atomic<uint64_t> full_waits{0};
     //! Time producers waited for space
     std::atomic<uint64_t> full_wait_ns{0};
@@ -189,10 +190,10 @@ public:
                 if (!fits()) {
                     const auto start =
                         m_stats ? Clock::now() : Clock::time_point{};
+                    if (m_stats) Add(m_stats->full_waits, 1);
                     m_drained.wait(lock, fits);
                     if (m_stats) {
                         Add(m_stats->full_wait_ns, Nanos(Clock::now() - start));
-                        Add(m_stats->full_waits, 1);
                     }
                 }
             }
