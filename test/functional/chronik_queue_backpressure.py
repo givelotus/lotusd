@@ -130,7 +130,7 @@ class ChronikQueueBackpressureTest(BitcoinTestFramework):
         self.log.info("Every event that waited is counted, with its wait")
         s = self.fresh_scrape()
         # At least the first event past the limit found the queue full (the
-        # wait is counted when it ends); later ones may find room
+        # wait is counted when it begins); later ones may find room
         full_waits = s.value(m("chronik_queue_full_waits_total"))
         assert 1 <= full_waits <= NUM_TXS - QUEUE_LIMIT, full_waits
         # The first of them waited from its arrival until the resume
