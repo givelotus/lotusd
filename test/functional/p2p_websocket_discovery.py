@@ -6,7 +6,9 @@
 
 - node1 (automatic outbound connections enabled) learns node0's
   -externaldomain (a NET_WSS address) over ADDRv2 through a TCP peer and
-  then dials it on its own over wss://, without any -addnode.
+  then dials it on its own over wss://, without any -addnode. A build with
+  WebTransport first dials the same address over that, which node0 announces
+  too, and over wss:// with -p2pwebtransportdial=off.
 - node2/node3 peer with node0 over wss://, and node4 uses ws:// on node0's
   RPC port (all p2p-lotus).
 """
@@ -66,6 +68,18 @@ class P2PWebSocketDiscoveryTest(BitcoinTestFramework):
             ),
             timeout=120,
         )
+
+        if self.config["components"].getboolean("ENABLE_WEBTRANSPORT"):
+            self.log.info("...and dials it automatically over WebTransport")
+            self.wait_until(
+                lambda: any(
+                    p["transport"] == "webtransport"
+                    and p["addr"] == f"localhost:{p2p_port(PUBLIC_PORT_INDEX)}"
+                    for p in node1.getpeerinfo()
+                ),
+                timeout=120,
+            )
+            self.restart_node(1, ["-p2pwebtransportdial=off"])
 
         self.log.info("...and dials it automatically over wss://")
         # (Lotus v2: node1's first peering with node0 is ws:// as well.)
