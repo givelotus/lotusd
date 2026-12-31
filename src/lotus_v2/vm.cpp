@@ -2028,6 +2028,1917 @@ namespace {
                                        {}, signature);
             }
         }
+        // Execute calls itself for each nested branch and loop, and 64 levels
+        // must fit the 512 KiB stack of a macOS thread. The three functions
+        // below are kept out of it so that a level costs only its small frame.
+
+        // Pops and charges the condition of IF or NOTIF: whether the first arm
+        // runs.
+        [[gnu::noinline]] bool PopCondition(const Instruction &ins) {
+            const VmBytes cond_bytes = Pop();
+            const std::array<size_t, 1> cond_op{cond_bytes.size()};
+            Charge(OpCost(ins.op, cond_op, {}, cost_profile, false));
+            if (ins.peer != ins.end) {
+                Charge(OpCost(0x63, {}, {}, cost_profile, false));
+            }
+            Charge(OpCost(0x64, {}, {}, cost_profile, false));
+            return Boolean(cond_bytes) != (ins.op == 0x62);
+        }
+        // Pops and charges the iteration count of a loop.
+        [[gnu::noinline]] size_t PopLoopBound(VmOpcode op) {
+            const VmBytes bound_bytes = Pop();
+            const Int bound = Numeric(bound_bytes);
+            if (bound < 0 || bound > 256) throw VmFailure("loop bound");
+            const std::array<size_t, 1> loop_op{bound_bytes.size()};
+            Charge(OpCost(op, loop_op, {}, cost_profile, false));
+            return size_t(bound);
+        }
+        // Runs instruction `i` of the sequence that starts at `begin`: one that
+        // is not a branch or a loop. Returns what Execute returns.
+        [[gnu::noinline]] unsigned Step(size_t begin, size_t i,
+                                        unsigned active_loops) {
+            const auto &ins = code[i];
+            const VmOpcode op = ins.op;
+            step_operands.clear();
+            step_results.clear();
+            step_selector.reset();
+            tracking_step = true;
+            if (op >= 1 && op <= 0x4c) {
+                Push(ins.data);
+                tracking_step = false;
+                Charge(OpCost(op, step_operands, step_results, cost_profile,
+                              false));
+                return 0;
+            }
+            if (op == 0) {
+                Push(Number(0));
+                tracking_step = false;
+                Charge(OpCost(op, step_operands, step_results, cost_profile,
+                              false));
+                return 0;
+            }
+            if (op >= 0x4d && op <= 0x5d) {
+                Push(Number(op == 0x4d ? -1 : op - 0x4d));
+                tracking_step = false;
+                Charge(OpCost(op, step_operands, step_results, cost_profile,
+                              false));
+                return 0;
+            }
+            switch (op) {
+                case 0x60:
+                    break;
+                case 0x65:
+                    if (!Boolean(Pop())) throw VmFailure("VERIFY false");
+                    break;
+                case 0x66:
+                    throw VmFailure("RETURN");
+                case 0x6b: {
+                    // N(depth) BREAK: always exits `depth` enclosing
+                    // loops.
+                    const Int depth = Numeric(Pop());
+                    if (depth < 1 || depth > active_loops)
+                        throw VmFailure("BREAK depth");
+                    tracking_step = false;
+                    Charge(OpCost(op, step_operands, step_results,
+                                  cost_profile, false));
+                    return unsigned(depth);
+                }
+                case 0x6d: {
+                    // Boolean(cond) N(depth) COND_BREAK: the depth is
+                    // popped and range-checked first, so a bad depth
+                    // fails whatever the condition is. N(1) exits
+                    // `depth` enclosing loops; N(0) continues.
+                    const Int depth = Numeric(Pop());
+                    if (depth < 1 || depth > active_loops)
+                        throw VmFailure("COND_BREAK depth");
+                    if (!Boolean(Pop())) break;
+                    tracking_step = false;
+                    Charge(OpCost(op, step_operands, step_results,
+                                  cost_profile, false));
+                    return unsigned(depth);
+                }
+                case 0x70:
+                    Push(Pop(), true);
+                    break;
+                case 0x71: {
+                    if (alternate.empty())
+                        throw VmFailure("alternate underflow");
+                    VmBytes value = std::move(alternate.back());
+                    bytes -= value.size();
+                    alternate.pop_back();
+                    step_operands.push_back(value.size());
+                    Push(std::move(value));
+                    break;
+                }
+                case 0x72:
+                    Require(2);
+                    Pop();
+                    Pop();
+                    break;
+                case 0x73: {
+                    Require(2);
+                    auto a = stack[stack.size() - 2];
+                    auto b = stack.back();
+                    Push(std::move(a));
+                    Push(std::move(b));
+                    break;
+                }
+                case 0x74: {
+                    Require(3);
+                    auto a = stack[stack.size() - 3];
+                    auto b = stack[stack.size() - 2];
+                    auto c = stack.back();
+                    Push(std::move(a));
+                    Push(std::move(b));
+                    Push(std::move(c));
+                    break;
+                }
+                case 0x75: {
+                    Require(4);
+                    auto a = stack[stack.size() - 4];
+                    auto b = stack[stack.size() - 3];
+                    Push(std::move(a));
+                    Push(std::move(b));
+                    break;
+                }
+                case 0x76:
+                    Require(6);
+                    for (auto it = stack.end() - 6; it != stack.end(); ++it)
+                        step_operands.push_back(it->size());
+                    std::rotate(stack.end() - 6, stack.end() - 4,
+                                stack.end());
+                    break;
+                case 0x77:
+                    Require(4);
+                    for (auto it = stack.end() - 4; it != stack.end(); ++it)
+                        step_operands.push_back(it->size());
+                    std::rotate(stack.end() - 4, stack.end() - 2,
+                                stack.end());
+                    break;
+                case 0x78:
+                    Push(Number(stack.size()));
+                    break;
+                case 0x79:
+                    Pop();
+                    break;
+                case 0x7a:
+                    Require(1);
+                    step_operands.push_back(stack.back().size());
+                    Push(stack.back());
+                    break;
+                case 0x7b: {
+                    Require(2);
+                    auto top = Pop();
+                    Pop();
+                    Push(std::move(top));
+                    step_operands.erase(step_operands.begin());
+                    step_results.pop_back();
+                    break;
+                }
+                case 0x7c:
+                    Require(2);
+                    step_operands.push_back(stack[stack.size() - 2].size());
+                    Push(stack[stack.size() - 2]);
+                    break;
+                case 0x7d: {
+                    const Int index = Numeric(Pop());
+                    if (index < 0 || index >= Int(stack.size()))
+                        throw VmFailure("PICK index");
+                    const auto &picked =
+                        stack[stack.size() - 1 - size_t(index)];
+                    step_operands.push_back(picked.size());
+                    Push(picked);
+                    break;
+                }
+                case 0x7e: {
+                    const Int index = Numeric(Pop());
+                    if (index < 0 || index >= Int(stack.size()))
+                        throw VmFailure("ROLL index");
+                    auto item = stack.end() - 1 - size_t(index);
+                    step_operands.push_back(item->size());
+                    if (i > begin && LiteralValue(&code[i - 1])) {
+                        step_results.push_back(item->size());
+                    }
+                    std::rotate(item, item + 1, stack.end());
+                    if (cost_profile.approved_pricing) {
+                        Charge(RollDepthCost(size_t(index)));
+                    }
+                    break;
+                }
+                case 0x7f:
+                    Require(3);
+                    for (auto it = stack.end() - 3; it != stack.end(); ++it)
+                        step_operands.push_back(it->size());
+                    std::rotate(stack.end() - 3, stack.end() - 2,
+                                stack.end());
+                    break;
+                case 0x80:
+                    Require(2);
+                    step_operands.push_back(stack[stack.size() - 2].size());
+                    step_operands.push_back(stack[stack.size() - 1].size());
+                    std::swap(stack[stack.size() - 1],
+                              stack[stack.size() - 2]);
+                    break;
+                case 0x81: {
+                    Require(2);
+                    step_operands.push_back(stack[stack.size() - 2].size());
+                    step_operands.push_back(stack[stack.size() - 1].size());
+                    auto top = stack.back();
+                    std::swap(stack[stack.size() - 1],
+                              stack[stack.size() - 2]);
+                    Push(std::move(top));
+                    break;
+                }
+                case 0x88: {
+                    auto b = Pop(), a = Pop();
+                    if (a.size() > profile.max_element_bytes - b.size())
+                        throw VmFailure("CAT element bound");
+                    a.insert(a.end(), b.begin(), b.end());
+                    Push(std::move(a));
+                    break;
+                }
+                case 0x89: {
+                    const Int offset = Numeric(Pop());
+                    auto value = Pop();
+                    if (offset < 0 || offset > Int(value.size()))
+                        throw VmFailure("SPLIT index");
+                    const size_t position = size_t(offset);
+                    VmBytes right(value.begin() + position, value.end());
+                    value.resize(position);
+                    Push(std::move(value));
+                    Push(std::move(right));
+                    break;
+                }
+                case 0x8a: {
+                    const Int width = Numeric(Pop());
+                    const BigInt value = NumericBig(Pop());
+                    if (width < 0 || width > Int(profile.max_element_bytes))
+                        throw VmFailure("NUM2BIN width");
+                    Push(value.ToSignedBytes(size_t(width), "NUM2BIN overflow"));
+                    break;
+                }
+                case 0x8b: {
+                    auto encoded = Pop();
+                    if (encoded.size() > VM_MAX_NUMERIC_BYTES)
+                        throw VmFailure("BIN2NUM width");
+                    const BigInt value = BigInt::FromSignedBytes(encoded);
+                    const size_t out_width =
+                        std::max<size_t>(VM_MIN_NUMERIC_BYTES, value.MinimalSignedWidth());
+                    Push(value.ToSignedBytes(out_width));
+                    break;
+                }
+                case 0x8c:
+                    Require(1);
+                    step_operands.push_back(stack.back().size());
+                    Push(Number(stack.back().size()));
+                    break;
+                case 0x8d: {
+                    auto value = Pop();
+                    SimdInvertInPlace(value.data(), value.size());
+                    Push(std::move(value));
+                    break;
+                }
+                case 0x8e:
+                case 0x8f:
+                case 0x90: {
+                    auto b = Pop(), a = Pop();
+                    Push(SimdBitwiseBinOp(uint8_t(op), a, b));
+                    break;
+                }
+                case 0x91:
+                case 0x92: {
+                    auto b = Pop(), a = Pop();
+                    Push(Number(a == b));
+                    if (op == 0x92) {
+                        if (!Boolean(Pop()))
+                            throw VmFailure("EQUALVERIFY false");
+                        step_operands.pop_back();
+                        step_results.pop_back();
+                    }
+                    break;
+                }
+                case 0x93: {
+                    auto b = Pop(), a = Pop();
+                    bool a_smaller = a.size() < b.size();
+                    for (size_t j = std::max(a.size(), b.size()); j > 0; --j) {
+                        const uint8_t ab = j <= a.size() ? a[j - 1] : 0;
+                        const uint8_t bb = j <= b.size() ? b[j - 1] : 0;
+                        if (ab != bb) {
+                            a_smaller = ab < bb;
+                            break;
+                        }
+                    }
+                    if (a_smaller) {
+                        Push(std::move(a));
+                        Push(std::move(b));
+                    } else {
+                        Push(std::move(b));
+                        Push(std::move(a));
+                    }
+                    break;
+                }
+                case 0x94: {
+                    const Int shift = Numeric(Pop());
+                    auto value = Pop();
+                    const Int bits = Int(value.size()) * 8;
+                    VmBytes result(value.size());
+                    if (shift > -bits && shift < bits) {
+                        const size_t distance = size_t(shift < 0 ? -shift : shift);
+                        const size_t whole = distance / 8;
+                        const unsigned remain = unsigned(distance % 8);
+                        for (size_t j = 0; j < value.size(); ++j) {
+                            if (shift >= 0) {
+                                if (j < whole) continue;
+                                const size_t source = j - whole;
+                                result[j] = uint8_t(value[source] << remain);
+                                if (remain && source)
+                                    result[j] |= uint8_t(value[source - 1] >>
+                                                         (8 - remain));
+                            } else {
+                                if (whole > value.size() - j - 1) continue;
+                                const size_t source = j + whole;
+                                result[j] = uint8_t(value[source] >> remain);
+                                if (remain && source + 1 < value.size())
+                                    result[j] |= uint8_t(value[source + 1] <<
+                                                         (8 - remain));
+                            }
+                        }
+                    }
+                    Push(std::move(result));
+                    break;
+                }
+                case 0x95: { // SLICE: bytes N(off) N(len) -> bytes[off:off+len]
+                    const Int length = Numeric(Pop());
+                    const Int offset = Numeric(Pop());
+                    auto value = Pop();
+                    if (offset < 0 || length < 0 ||
+                        offset > Int(value.size()) ||
+                        length > Int(value.size()) - offset)
+                        throw VmFailure("SLICE bounds");
+                    const size_t pos = size_t(offset);
+                    const size_t count = size_t(length);
+                    VmBytes result(value.begin() + pos,
+                                   value.begin() + pos + count);
+                    Push(std::move(result));
+                    break;
+                }
+                case 0x96: { // SPLICE: bytes repl N(off) N(len) -> bytes'
+                    const Int length = Numeric(Pop());
+                    const Int offset = Numeric(Pop());
+                    auto repl = Pop();
+                    auto value = Pop();
+                    if (offset < 0 || length < 0 ||
+                        offset > Int(value.size()) ||
+                        length > Int(value.size()) - offset)
+                        throw VmFailure("SPLICE bounds");
+                    const size_t pos = size_t(offset);
+                    const size_t count = size_t(length);
+                    const size_t remaining = value.size() - count;
+                    if (remaining > profile.max_element_bytes - repl.size())
+                        throw VmFailure("SPLICE element bound");
+                    VmBytes result;
+                    result.reserve(remaining + repl.size());
+                    result.insert(result.end(), value.begin(),
+                                  value.begin() + pos);
+                    result.insert(result.end(), repl.begin(), repl.end());
+                    result.insert(result.end(), value.begin() + pos + count,
+                                  value.end());
+                    Push(std::move(result));
+                    break;
+                }
+                case 0x97: { // POPCOUNT: bytes -> N(number of set bits)
+                    const auto value = Pop();
+                    Push(Number(Int(PopcountBytes(value))));
+                    break;
+                }
+                case 0x98:
+                case 0x99:
+                case 0x9a:
+                case 0x9b:
+                case 0x9c:
+                case 0x9d: {
+                    const auto raw_a = Pop();
+                    if (op == 0x9c) {
+                        const bool b = Boolean(raw_a);
+                        Push(Number(!b));
+                        break;
+                    }
+                    const BigInt a = NumericBig(raw_a);
+                    if (op == 0x9d) {
+                        Push(Number(!a.IsZero()));
+                        break;
+                    }
+                    const size_t width = raw_a.size();
+                    BigInt out;
+                    if (op == 0x98) out = AddBig(a, BigInt::FromInt(1));
+                    if (op == 0x99) out = SubBig(a, BigInt::FromInt(1));
+                    if (op == 0x9a) out = NegBig(a);
+                    if (op == 0x9b) out = a.neg ? NegBig(a) : a;
+                    Push(out.ToSignedBytes(width));
+                    break;
+                }
+                case 0x83: { // MULMOD
+                    const auto raw_m = Pop(), raw_b = Pop(), raw_a = Pop();
+                    step_operands.push_back(MulModSurcharge(
+                        NumericLimbs(raw_a.size()), NumericLimbs(raw_b.size()),
+                        NumericLimbs(raw_m.size())));
+                    const BigInt m = NumericBig(raw_m), b = NumericBig(raw_b),
+                                 a = NumericBig(raw_a);
+                    const Mag mod = ModulusMag(m);
+                    // (|a| * |b|) mod m, then m minus it when exactly one
+                    // operand is negative: the residue of a * b.
+                    Mag r = MulModMag(a.limbs, b.limbs, mod);
+                    if (a.neg != b.neg && !r.empty()) r = SubMag(mod, r);
+                    BigInt out{false, std::move(r)};
+                    out.Normalize();
+                    Push(out.ToSignedBytes(raw_m.size()));
+                    break;
+                }
+                case 0xf9: { // MODEXP
+                    const auto raw_e = Pop(), raw_m = Pop(), raw_b = Pop();
+                    const BigInt e = NumericBig(raw_e), m = NumericBig(raw_m),
+                                 b = NumericBig(raw_b);
+                    if (e.neg) throw VmFailure("negative exponent");
+                    const size_t bits = BitLengthMag(e.limbs);
+                    step_operands.push_back(ModExpSurcharge(
+                        NumericLimbs(raw_b.size()), NumericLimbs(raw_m.size()),
+                        bits));
+                    const Mag mod = ModulusMag(m);
+                    const Mag base = ResidueMag(b, mod);
+                    // 1 mod m, which is 0 when m is 1: 0^0 mod m is 1 mod m.
+                    Mag acc = DivModMag(Mag{1}, mod).second;
+                    for (size_t i = bits; i > 0; --i) {
+                        acc = MulModMag(acc, acc, mod);
+                        if ((e.limbs[(i - 1) / 64] >> ((i - 1) % 64)) & 1)
+                            acc = MulModMag(acc, base, mod);
+                    }
+                    BigInt out{false, std::move(acc)};
+                    out.Normalize();
+                    Push(out.ToSignedBytes(raw_m.size()));
+                    break;
+                }
+                case 0xfa: { // MODINV
+                    const auto raw_m = Pop(), raw_a = Pop();
+                    step_operands.push_back(ModInvSurcharge(
+                        NumericLimbs(raw_a.size()), NumericLimbs(raw_m.size())));
+                    const BigInt m = NumericBig(raw_m), a = NumericBig(raw_a);
+                    const Mag mod = ModulusMag(m);
+                    // Extended Euclid on (m, a mod m); t is the
+                    // coefficient of a.
+                    BigInt r{false, mod}, next_r{false, ResidueMag(a, mod)};
+                    BigInt t, next_t = BigInt::FromInt(1);
+                    next_r.Normalize();
+                    while (!next_r.IsZero()) {
+                        auto [q, rem] = DivModBig(r, next_r);
+                        BigInt new_t = SubBig(t, MulBig(q, next_t));
+                        t = std::move(next_t);
+                        next_t = std::move(new_t);
+                        r = std::move(next_r);
+                        next_r = std::move(rem);
+                    }
+                    if (CompareMag(r.limbs, Mag{1}) > 0)
+                        throw VmFailure("no modular inverse");
+                    BigInt out{false, ResidueMag(t, mod)};
+                    out.Normalize();
+                    Push(out.ToSignedBytes(raw_m.size()));
+                    break;
+                }
+                case 0x9e:
+                case 0x9f:
+                case 0xa0:
+                case 0xa1:
+                case 0xa2:
+                case 0xa3:
+                case 0xa4:
+                case 0xa5:
+                case 0xa6:
+                case 0xa7:
+                case 0xa8:
+                case 0xa9:
+                case 0xaa:
+                case 0xab:
+                case 0xac:
+                case 0xad:
+                case 0xae: {
+                    const auto raw_b = Pop(), raw_a = Pop();
+                    if (op == 0xa0 || op == 0xa1 || op == 0xa2) {
+                        const size_t limbs_a = std::max<size_t>(
+                            1, (std::min<size_t>(raw_a.size(),
+                                                 VM_MAX_NUMERIC_BYTES) +
+                                15) /
+                                   16);
+                        const size_t limbs_b = std::max<size_t>(
+                            1, (std::min<size_t>(raw_b.size(),
+                                                 VM_MAX_NUMERIC_BYTES) +
+                                15) /
+                                   16);
+                        const size_t quad = limbs_a * limbs_b;
+                        if (quad > 1)
+                            step_operands.push_back((quad - 1) * 16);
+                    }
+                    if (op == 0xa4 || op == 0xa5) {
+                        const bool b = Boolean(raw_b), a = Boolean(raw_a);
+                        Push(Number(op == 0xa4 ? (a && b) : (a || b)));
+                        break;
+                    }
+                    const BigInt b = NumericBig(raw_b), a = NumericBig(raw_a);
+                    if (op >= 0xa6 && op <= 0xac) {
+                        const int cmp = CompareBig(a, b);
+                        bool flag = false;
+                        if (op == 0xa6 || op == 0xa7) flag = (cmp == 0);
+                        if (op == 0xa8) flag = (cmp != 0);
+                        if (op == 0xa9) flag = (cmp < 0);
+                        if (op == 0xaa) flag = (cmp > 0);
+                        if (op == 0xab) flag = (cmp <= 0);
+                        if (op == 0xac) flag = (cmp >= 0);
+                        Push(Number(flag));
+                        if (op == 0xa7) {
+                            if (!Boolean(Pop()))
+                                throw VmFailure("NUMEQUALVERIFY false");
+                            step_operands.pop_back();
+                            step_results.pop_back();
+                        }
+                        break;
+                    }
+                    const size_t width = std::max(raw_a.size(), raw_b.size());
+                    if (op == 0x9e) {
+                        Push(AddBig(a, b).ToSignedBytes(width));
+                        break;
+                    }
+                    if (op == 0x9f) {
+                        Push(SubBig(a, b).ToSignedBytes(width));
+                        break;
+                    }
+                    if (op == 0xa0) {
+                        const BigInt prod = MulBig(a, b);
+                        const size_t out_width = std::max(width, prod.MinimalSignedWidth());
+                        if (out_width > VM_MAX_MUL_BYTES)
+                            throw VmFailure("int128 overflow");
+                        Push(prod.ToSignedBytes(out_width));
+                        break;
+                    }
+                    if (op == 0xa1 || op == 0xa2) {
+                        auto [q, r] = DivModBig(a, b);
+                        (void)q.ToSignedBytes(width, "invalid division");
+                        Push((op == 0xa1 ? q : r).ToSignedBytes(width, "invalid division"));
+                        break;
+                    }
+                    if (op == 0xa3) {
+                        const size_t a_width = raw_a.size();
+                        const Int shift = b.ToClampedInt128();
+                        const Int max_bits = Int(a_width) * 8;
+                        BigInt out;
+                        if (shift >= max_bits) {
+                            if (!a.IsZero()) throw VmFailure("MULPOW2 overflow");
+                        } else if (shift >= 0) {
+                            out.neg = a.neg;
+                            out.limbs = ShlMag(a.limbs, size_t(shift));
+                            out.Normalize();
+                        } else if (shift > -max_bits) {
+                            out.neg = a.neg;
+                            out.limbs = ShrMag(a.limbs, size_t(-shift));
+                            out.Normalize();
+                        }
+                        Push(out.ToSignedBytes(a_width, "MULPOW2 overflow"));
+                        break;
+                    }
+                    if (op == 0xad) {
+                        Push((CompareBig(a, b) <= 0 ? a : b).ToSignedBytes(width));
+                        break;
+                    }
+                    if (op == 0xae) {
+                        Push((CompareBig(a, b) >= 0 ? a : b).ToSignedBytes(width));
+                        break;
+                    }
+                    break;
+                }
+                case 0xaf: {
+                    const BigInt high = NumericBig(Pop());
+                    const BigInt low = NumericBig(Pop());
+                    const BigInt value = NumericBig(Pop());
+                    Push(Number(CompareBig(low, value) <= 0 && CompareBig(value, high) < 0));
+                    break;
+                }
+                case 0xb0:
+                case 0xb1: {
+                    const UInt carry = CarryInput(Pop());
+                    const auto raw_b = Pop(), raw_a = Pop();
+                    if (raw_a.size() > VM_MAX_NUMERIC_BYTES ||
+                        raw_b.size() > VM_MAX_NUMERIC_BYTES)
+                        throw VmFailure("operand is not U");
+                    const size_t width = std::max<size_t>(
+                        VM_MIN_NUMERIC_BYTES, std::max(raw_a.size(), raw_b.size()));
+                    VmBytes out(width, 0);
+                    bool flag = false;
+                    if (op == 0xb0) {
+                        uint16_t c = uint16_t(carry);
+                        for (size_t j = 0; j < width; ++j) {
+                            const uint16_t aj = j < raw_a.size() ? raw_a[j] : 0;
+                            const uint16_t bj = j < raw_b.size() ? raw_b[j] : 0;
+                            const uint16_t s = aj + bj + c;
+                            out[j] = uint8_t(s & 0xff);
+                            c = s >> 8;
+                        }
+                        flag = (c != 0);
+                    } else {
+                        int16_t b_in = int16_t(carry);
+                        for (size_t j = 0; j < width; ++j) {
+                            const int16_t aj = j < raw_a.size() ? raw_a[j] : 0;
+                            const int16_t bj = j < raw_b.size() ? raw_b[j] : 0;
+                            const int16_t d = aj - bj - b_in;
+                            out[j] = uint8_t(d & 0xff);
+                            b_in = d < 0 ? 1 : 0;
+                        }
+                        flag = (b_in != 0);
+                    }
+                    Push(std::move(out));
+                    Push(Number(flag));
+                    break;
+                }
+                case 0xb2: {
+                    const auto raw_b = Pop(), raw_a = Pop();
+                    if (raw_a.size() > VM_MAX_NUMERIC_BYTES ||
+                        raw_b.size() > VM_MAX_NUMERIC_BYTES)
+                        throw VmFailure("operand is not U");
+                    const size_t limbs_a = std::max<size_t>(
+                        1, (raw_a.size() + 15) / 16);
+                    const size_t limbs_b = std::max<size_t>(
+                        1, (raw_b.size() + 15) / 16);
+                    const size_t quad = limbs_a * limbs_b;
+                    if (quad > 1) step_operands.push_back((quad - 1) * 16);
+                    const size_t width = std::max<size_t>(
+                        VM_MIN_NUMERIC_BYTES, std::max(raw_a.size(), raw_b.size()));
+                    const Mag prod =
+                        MulMag(MagFromUnsignedBytes(raw_a), MagFromUnsignedBytes(raw_b));
+                    const VmBytes full = MagToUnsignedBytes(prod, 2 * width);
+                    VmBytes low(full.begin(), full.begin() + width);
+                    VmBytes high(full.begin() + width, full.end());
+                    Push(std::move(high));
+                    Push(std::move(low));
+                    break;
+                }
+                case 0xb3: {
+                    const auto raw_a = Pop();
+                    const size_t limbs = std::max<size_t>(
+                        1, (std::min<size_t>(raw_a.size(),
+                                             VM_MAX_NUMERIC_BYTES) +
+                            15) /
+                               16);
+                    if (limbs > 1)
+                        step_operands.push_back((limbs * limbs - 1) * 16);
+                    Push(Number(Log2Q64(NumericBig(raw_a))));
+                    break;
+                }
+                case 0xb4: {
+                    const auto raw_a = Pop();
+                    const size_t limbs = std::max<size_t>(
+                        1, (std::min<size_t>(raw_a.size(),
+                                             VM_MAX_NUMERIC_BYTES) +
+                            15) /
+                               16);
+                    if (limbs > 1)
+                        step_operands.push_back((limbs * limbs - 1) * 16);
+                    const BigInt root = IntegerSqrt(NumericBig(raw_a));
+                    Push(root.ToSignedBytes(raw_a.size()));
+                    break;
+                }
+                case 0xbd:   // CHECKDATASIG
+                case 0xc6: { // CHECKDATASIGVERIFY
+                    // signature message key N(algorithm)
+                    const Int algorithm = Numeric(Pop());
+                    const auto key = Pop();
+                    const auto message = Pop();
+                    const auto signature = Pop();
+                    if (algorithm < 0 || algorithm > 9)
+                        throw VmFailure("CHECKDATASIG algorithm");
+                    step_selector = algorithm;
+                    if (algorithm <= 6 && message.size() != 32)
+                        throw VmFailure("CHECKDATASIG message width");
+                    const bool verified =
+                        CheckDataSignature(uint8_t(algorithm), key,
+                                           message, signature, op == 0xc6);
+                    if (op == 0xbd)
+                        Push(Number(verified));
+                    else if (!verified)
+                        throw VmFailure("CHECKDATASIGVERIFY false");
+                    break;
+                }
+                case 0xb5: { // WOTS_PK: sig msg pk_seed adrs_base N(params) -> pk_out
+                    const Int raw_params = Numeric(Pop());
+                    const VmBytes adrs_base = Pop();
+                    const VmBytes pk_seed = Pop();
+                    const VmBytes msg = Pop();
+                    const VmBytes sig = Pop();
+                    const auto decoded = DecodeWotsPkParams(raw_params);
+                    if (!decoded) throw VmFailure("WOTS_PK parameters");
+                    const WotsPkParams &p = *decoded;
+                    if (p.mode == 2) {
+                        if (!pk_seed.empty() || !adrs_base.empty() ||
+                            msg.size() != 32 || sig.size() != p.L * 32)
+                            throw VmFailure("WOTS_PK input framing");
+                    } else {
+                        if (pk_seed.size() != p.n || adrs_base.size() != 22)
+                            throw VmFailure("WOTS_PK input framing");
+                        for (size_t i = 14; i < 22; ++i)
+                            if (adrs_base[i] != 0)
+                                throw VmFailure("WOTS_PK adrs tail");
+                        if (p.mode == 0) {
+                            if (adrs_base[9] > 254 || msg.size() != p.n ||
+                                sig.size() != p.L * p.n)
+                                throw VmFailure("WOTS_PK input framing");
+                        } else {
+                            if (adrs_base[9] > 249 || msg.size() != 32 ||
+                                sig.size() != 2 + p.L * p.n)
+                                throw VmFailure("WOTS_PK input framing");
+                        }
+                    }
+
+                    CSHA256 sha_mid;
+                    blake3_hasher b3_mid{};
+                    if (p.mode != 2) {
+                        std::array<uint8_t, 64> seed_pad{};
+                        std::memcpy(seed_pad.data(), pk_seed.data(), p.n);
+                        if (p.hash_alg == 0) {
+                            sha_mid.Write(seed_pad.data(), seed_pad.size());
+                        } else {
+                            b3_mid = InitBlake3SeedMidstate(seed_pad);
+                        }
+                    }
+                    auto hash_mid = [&](const uint8_t *data, size_t len,
+                                        uint8_t *out32) {
+                        if (p.hash_alg == 0) {
+                            CSHA256 h = sha_mid;
+                            h.Write(data, len);
+                            h.Finalize(out32);
+                        } else {
+                            blake3_hasher h = b3_mid;
+                            blake3_hasher_update(&h, data, len);
+                            blake3_hasher_finalize(&h, out32, p.n);
+                        }
+                    };
+                    auto hash_plain = [&](const uint8_t *data, size_t len,
+                                          uint8_t *out32) {
+                        if (p.hash_alg == 0) {
+                            CSHA256 h;
+                            h.Write(data, len);
+                            h.Finalize(out32);
+                        } else {
+                            blake3_hasher h;
+                            blake3_hasher_init(&h);
+                            blake3_hasher_update(&h, data, len);
+                            blake3_hasher_finalize(&h, out32, 32);
+                        }
+                    };
+
+                    std::vector<uint16_t> indexes;
+                    if (p.mode == 1) {
+                        std::array<uint8_t, 52> grind{};
+                        std::memcpy(grind.data(), adrs_base.data(), 9);
+                        grind[9] = uint8_t(adrs_base[9] + 6);
+                        std::memcpy(grind.data() + 10, msg.data(), 32);
+                        // bytes 42..49 are zero
+                        grind[50] = sig[0];
+                        grind[51] = sig[1];
+                        uint8_t hashed[32];
+                        hash_mid(grind.data(), grind.size(), hashed);
+                        indexes = Base2b(
+                            std::span<const uint8_t>(hashed, p.n), p.b, p.L);
+                        size_t idx_sum = 0;
+                        for (uint16_t d : indexes) idx_sum += d;
+                        if (idx_sum != p.target_sum)
+                            throw VmFailure("WOTS_PK constant-sum mismatch");
+                    } else {
+                        indexes = Base2b(msg, p.b, p.len1);
+                        size_t msg_sum = 0;
+                        for (uint16_t d : indexes) msg_sum += d;
+                        const size_t cs =
+                            p.len1 * size_t(p.w - 1) - msg_sum;
+                        indexes.resize(p.L);
+                        const uint16_t mask = uint16_t(p.w - 1);
+                        for (size_t i = 0; i < p.len2; ++i)
+                            indexes[p.len1 + p.len2 - 1 - i] =
+                                uint16_t((cs >> (p.b * i)) & mask);
+                    }
+
+                    const size_t sig_offset = p.mode == 1 ? 2 : 0;
+                    VmBytes tips(p.L * p.n);
+                    size_t actual_steps = 0;
+                    if (p.mode == 2) {
+                        for (size_t i = 0; i < p.L; ++i) {
+                            uint8_t node[32];
+                            std::memcpy(node,
+                                        sig.data() + sig_offset + i * 32,
+                                        32);
+                            for (uint32_t j = indexes[i];
+                                 j < uint32_t(p.w - 1); ++j) {
+                                uint8_t next[32];
+                                hash_plain(node, 32, next);
+                                std::memcpy(node, next, 32);
+                                ++actual_steps;
+                            }
+                            std::memcpy(tips.data() + i * 32, node, 32);
+                        }
+                    } else {
+                        std::array<uint8_t, 22 + 32> step_buf{};
+                        std::memcpy(step_buf.data(), adrs_base.data(), 22);
+                        const size_t step_len = 22 + p.n;
+                        for (size_t i = 0; i < p.L; ++i) {
+                            std::memcpy(step_buf.data() + 22,
+                                        sig.data() + sig_offset + i * p.n,
+                                        p.n);
+                            step_buf[14] = uint8_t(i >> 24);
+                            step_buf[15] = uint8_t(i >> 16);
+                            step_buf[16] = uint8_t(i >> 8);
+                            step_buf[17] = uint8_t(i);
+                            for (uint32_t j = indexes[i];
+                                 j < uint32_t(p.w - 1); ++j) {
+                                step_buf[18] = uint8_t(j >> 24);
+                                step_buf[19] = uint8_t(j >> 16);
+                                step_buf[20] = uint8_t(j >> 8);
+                                step_buf[21] = uint8_t(j);
+                                uint8_t next[32];
+                                hash_mid(step_buf.data(), step_len, next);
+                                std::memcpy(step_buf.data() + 22, next, p.n);
+                                ++actual_steps;
+                            }
+                            std::memcpy(tips.data() + i * p.n,
+                                        step_buf.data() + 22, p.n);
+                        }
+                    }
+
+                    VmBytes pk_out(p.n);
+                    uint8_t digest[32];
+                    if (p.mode == 2) {
+                        hash_plain(tips.data(), tips.size(), digest);
+                    } else {
+                        std::array<uint8_t, 22> pk_adrs{};
+                        std::memcpy(pk_adrs.data(), adrs_base.data(), 22);
+                        pk_adrs[9] = uint8_t(adrs_base[9] + 1);
+                        std::memset(pk_adrs.data() + 14, 0, 8);
+                        if (p.hash_alg == 0) {
+                            CSHA256 h = sha_mid;
+                            h.Write(pk_adrs.data(), pk_adrs.size());
+                            h.Write(tips.data(), tips.size());
+                            h.Finalize(digest);
+                        } else {
+                            blake3_hasher h = b3_mid;
+                            blake3_hasher_update(&h, pk_adrs.data(),
+                                                 pk_adrs.size());
+                            blake3_hasher_update(&h, tips.data(),
+                                                 tips.size());
+                            blake3_hasher_finalize(&h, digest, p.n);
+                        }
+                    }
+                    std::memcpy(pk_out.data(), digest, p.n);
+                    Push(std::move(pk_out));
+                    const size_t exec_steps =
+                        actual_steps + p.c_T + (p.mode == 1 ? 1 : 0);
+                    Charge(RawMul(WotsPkStepCost(p, cost_profile, false),
+                                  exec_steps));
+                    break;
+                }
+                case 0xb6: { // TWEAK_MERKLE: leaf auth_path pk_seed adrs_base N(params) -> root
+                    const Int raw_params = Numeric(Pop());
+                    const VmBytes adrs_base = Pop();
+                    const VmBytes pk_seed = Pop();
+                    const VmBytes auth_path = Pop();
+                    const VmBytes leaf = Pop();
+                    const auto decoded = DecodeTweakMerkleParams(raw_params);
+                    if (!decoded) throw VmFailure("TWEAK_MERKLE parameters");
+                    const TweakMerkleParams &p = *decoded;
+                    if (leaf.size() != p.n || pk_seed.size() != p.n ||
+                        adrs_base.size() != 22 ||
+                        auth_path.size() % p.n != 0)
+                        throw VmFailure("TWEAK_MERKLE input framing");
+                    const size_t k = auth_path.size() / p.n;
+                    if (k > 255) throw VmFailure("TWEAK_MERKLE depth");
+                    uint64_t start_height = 0;
+                    uint64_t start_index = 0;
+                    if (p.adrs_mode == 0) {
+                        start_height = adrs_base[0];
+                        for (size_t i = 0; i < 8; ++i)
+                            start_index =
+                                (start_index << 8) | adrs_base[1 + i];
+                        if (start_height + k > 255)
+                            throw VmFailure("TWEAK_MERKLE height overflow");
+                    } else {
+                        for (size_t i = 0; i < 4; ++i) {
+                            start_height =
+                                (start_height << 8) | adrs_base[14 + i];
+                            start_index =
+                                (start_index << 8) | adrs_base[18 + i];
+                        }
+                        if (start_height + k > UINT32_MAX)
+                            throw VmFailure("TWEAK_MERKLE height overflow");
+                    }
+
+                    std::array<uint8_t, 64> seed_pad{};
+                    std::memcpy(seed_pad.data(), pk_seed.data(), p.n);
+                    CSHA256 sha_mid;
+                    blake3_hasher b3_mid{};
+                    if (p.hash_alg == 0) {
+                        sha_mid.Write(seed_pad.data(), seed_pad.size());
+                    } else {
+                        b3_mid = InitBlake3SeedMidstate(seed_pad);
+                    }
+                    auto hash_mid = [&](const uint8_t *data, size_t len,
+                                        uint8_t *out32) {
+                        if (p.hash_alg == 0) {
+                            CSHA256 h = sha_mid;
+                            h.Write(data, len);
+                            h.Finalize(out32);
+                        } else {
+                            blake3_hasher h = b3_mid;
+                            blake3_hasher_update(&h, data, len);
+                            blake3_hasher_finalize(&h, out32, p.n);
+                        }
+                    };
+
+                    std::array<uint8_t, 32> node{};
+                    std::memcpy(node.data(), leaf.data(), p.n);
+                    std::array<uint8_t, 22 + 64> buf{};
+                    std::memcpy(buf.data(), adrs_base.data(), 22);
+                    if (p.hash_leaf) {
+                        std::memcpy(buf.data() + 22, node.data(), p.n);
+                        uint8_t next[32];
+                        hash_mid(buf.data(), 22 + p.n, next);
+                        std::memcpy(node.data(), next, p.n);
+                    }
+                    for (size_t j = 0; j < k; ++j) {
+                        const uint8_t *sibling = auth_path.data() + j * p.n;
+                        const bool right =
+                            (j < 64) && (((start_index >> j) & 1u) != 0);
+                        const uint64_t h_next = start_height + j + 1;
+                        const uint64_t idx_next =
+                            (j + 1 < 64) ? (start_index >> (j + 1)) : 0;
+                        if (p.adrs_mode == 0) {
+                            buf[0] = uint8_t(h_next);
+                            for (size_t b = 0; b < 8; ++b)
+                                buf[1 + b] =
+                                    uint8_t(idx_next >> (56 - 8 * b));
+                        } else {
+                            for (size_t b = 0; b < 4; ++b) {
+                                buf[14 + b] =
+                                    uint8_t(h_next >> (24 - 8 * b));
+                                buf[18 + b] =
+                                    uint8_t(idx_next >> (24 - 8 * b));
+                            }
+                        }
+                        if (right) {
+                            std::memcpy(buf.data() + 22, sibling, p.n);
+                            std::memcpy(buf.data() + 22 + p.n, node.data(),
+                                        p.n);
+                        } else {
+                            std::memcpy(buf.data() + 22, node.data(), p.n);
+                            std::memcpy(buf.data() + 22 + p.n, sibling,
+                                        p.n);
+                        }
+                        uint8_t next[32];
+                        hash_mid(buf.data(), 22 + 2 * p.n, next);
+                        std::memcpy(node.data(), next, p.n);
+                    }
+                    Push(VmBytes(node.begin(), node.begin() + p.n));
+                    Charge(RawMul(
+                        TweakMerkleStepCost(p, cost_profile, false),
+                        k + (p.hash_leaf ? 1 : 0)));
+                    break;
+                }
+                case 0xb8:
+                case 0xb9: {
+                    VmBytes digest = Sha256(Pop());
+                    if (op == 0xb9) digest = Sha256(digest);
+                    Push(std::move(digest));
+                    break;
+                }
+                case 0x84: // SHA3_256
+                    Push(Sha3_256Digest(Pop()));
+                    break;
+                case 0xb7: // KECCAK256
+                    Push(Keccak256Digest(Pop()));
+                    break;
+                case 0xba:
+                    Push(Blake3(Pop()));
+                    break;
+                case 0xbe: {
+                    VmBytes script = Pop();
+                    Hash leaf = BranchLeaf(script);
+                    Push(VmBytes(leaf.begin(), leaf.end()));
+                    break;
+                }
+                case 0xbf: {
+                    auto b = Pop(), a = Pop();
+                    if (a.size() != 32 || b.size() != 32)
+                        throw VmFailure("NODEHASH width");
+                    Hash ah{}, bh{};
+                    std::copy(a.begin(), a.end(), ah.begin());
+                    std::copy(b.begin(), b.end(), bh.begin());
+                    Hash node = BranchNode(ah, bh);
+                    Push(VmBytes(node.begin(), node.end()));
+                    break;
+                }
+                case 0xc0:
+                case 0xc1: {
+                    const Int selected = Numeric(Pop());
+                    if (selected < 0 || selected > 3)
+                        throw VmFailure("Merkle hash selector");
+                    const auto proof = Pop();
+                    const bool indexed = op == 0xc1;
+                    VmBytes key;
+                    if (indexed) key = Pop();
+                    const auto leaf = Pop();
+                    if (leaf.size() != 32 || proof.size() % 32 ||
+                        (!indexed && proof.size() / 32 > 64) ||
+                        (indexed && (key.empty() || key.size() > 32 ||
+                                     proof.size() / 32 > 8 * key.size())))
+                        throw VmFailure("Merkle proof framing");
+                    Hash acc{};
+                    std::copy(leaf.begin(), leaf.end(), acc.begin());
+                    for (size_t layer = 0; layer < proof.size() / 32;
+                         ++layer) {
+                        Hash sibling{};
+                        std::copy_n(proof.begin() + 32 * layer, 32,
+                                    sibling.begin());
+                        const bool right = indexed
+                            ? ((key[layer / 8] >> (layer % 8)) & 1)
+                            : LessHashLittleEndian(sibling, acc);
+                        const Hash &left = right ? sibling : acc;
+                        const Hash &other = right ? acc : sibling;
+                        acc = MerkleStep(uint8_t(selected), indexed,
+                                         uint16_t(layer), left, other);
+                    }
+                    Push(VmBytes(acc.begin(), acc.end()));
+                    Charge(RawMul(MerkleStepCost(selected),
+                                  proof.size() / 32));
+                    break;
+                }
+                case 0xc2: {
+                    const Int selected = Numeric(Pop());
+                    if (selected < 0 || selected > 2)
+                        throw VmFailure("SIGHASH mode");
+                    const auto &ctx = Context();
+                    if ((selected &&
+                         ctx.tx.inputs[ctx.input_index].flags == 3) ||
+                        (selected == 2 &&
+                         ctx.input_index >= ctx.tx.outputs.size()))
+                        throw VmFailure("SIGHASH invocation mode");
+                    Hash message;
+                    std::string error;
+                    if (!SigningMessage(*prepared_signing, ctx.input_index,
+                                        ctx.witness_index, uint8_t(selected),
+                                        ctx.positive_delta, message, error))
+                        throw VmFailure("SIGHASH message unavailable",
+                                        VmStatus::OperationalError);
+                    Push(VmBytes(message.begin(), message.end()));
+                    break;
+                }
+                case 0xbb:   // CHECKSIG
+                case 0xbc: { // CHECKSIGVERIFY
+                    auto key = Pop(), signature = Pop();
+                    // CHECKSIGVERIFY's check may go to the batch. So may
+                    // a CHECKSIG that is the script's last instruction:
+                    // its result is the final stack, and false fails
+                    // the script there as surely as the batch does. The
+                    // result, the error class and the charge are those
+                    // of any CHECKSIG.
+                    const SigCheck checked = CheckTransactionSignature(
+                        key, signature,
+                        op == 0xbc || i + 1 == code.size());
+                    if (op == 0xbc) {
+                        if (checked == SigCheck::False)
+                            throw VmFailure("CHECKSIGVERIFY false");
+                    } else {
+                        Push(Number(checked == SigCheck::False ? 0 : 1));
+                    }
+                    break;
+                }
+                case 0xc4:   // CHECKMULTISIG
+                case 0xc5: { // CHECKMULTISIGVERIFY
+                    // bitfield sig_1..sig_m key_1..key_n N(m) N(n).
+                    // Bit i of the bitfield (byte i/8, bit i%8) selects
+                    // key_(i+1); the signatures answer the selected keys
+                    // in ascending key order. Each pair goes through
+                    // CHECKSIG's own check. CHECKMULTISIG pushes true
+                    // when all m verify and false otherwise;
+                    // CHECKMULTISIGVERIFY pushes nothing and fails the
+                    // script unless all m verify, so its checks may go
+                    // to the batch.
+                    const Int n = Numeric(Pop());
+                    const Int m = Numeric(Pop());
+                    if (n < 1 || n > Int(VM_CHECKMULTISIG_MAX_KEYS) ||
+                        m < 1 || m > n)
+                        throw VmFailure("CHECKMULTISIG counts");
+                    step_selector = m;
+                    Require(size_t(n) + size_t(m) + 1);
+                    std::vector<VmBytes> keys(static_cast<size_t>(n));
+                    for (size_t k = keys.size(); k-- > 0;) keys[k] = Pop();
+                    std::vector<VmBytes> signatures(static_cast<size_t>(m));
+                    for (size_t k = signatures.size(); k-- > 0;)
+                        signatures[k] = Pop();
+                    const VmBytes bitfield = Pop();
+                    for (const auto &key : keys)
+                        if (key.size() != 32)
+                            throw VmFailure("CHECKMULTISIG key width");
+                    if (bitfield.size() != (keys.size() + 7) / 8)
+                        throw VmFailure("CHECKMULTISIG bitfield width");
+                    size_t selected = 0;
+                    for (size_t bit = 0; bit < 8 * bitfield.size(); ++bit) {
+                        if (!((bitfield[bit / 8] >> (bit % 8)) & 1))
+                            continue;
+                        if (bit >= keys.size())
+                            throw VmFailure("CHECKMULTISIG bitfield range");
+                        ++selected;
+                    }
+                    if (selected != signatures.size())
+                        throw VmFailure("CHECKMULTISIG bitfield count");
+                    // Every selected pair is checked, so a malformed
+                    // selected key is a script error even after a
+                    // signature that does not verify. As for CHECKSIG,
+                    // a CHECKMULTISIG that is the script's last
+                    // instruction may leave its checks to the batch:
+                    // its result is the final stack.
+                    const bool deferrable =
+                        op == 0xc5 || i + 1 == code.size();
+                    bool result = true;
+                    size_t next = 0;
+                    for (size_t k = 0; k < keys.size(); ++k) {
+                        if (!((bitfield[k / 8] >> (k % 8)) & 1)) continue;
+                        if (CheckTransactionSignature(
+                                keys[k], signatures[next++], deferrable) ==
+                            SigCheck::False)
+                            result = false;
+                    }
+                    if (op == 0xc4)
+                        Push(Number(result ? 1 : 0));
+                    else if (!result)
+                        throw VmFailure("CHECKMULTISIGVERIFY false");
+                    break;
+                }
+                case 0xfd:   // CHECKDATAMULTISIG
+                case 0xfe: { // CHECKDATAMULTISIGVERIFY
+                    // bitfield sig_1..sig_m message key_1..key_n N(m)
+                    // N(n) N(algorithm): CHECKMULTISIG's operands with
+                    // the message between signatures and keys, as
+                    // CHECKDATASIG places it, and its algorithm on top.
+                    // The bitfield selects keys as for CHECKMULTISIG; a
+                    // key it does not select is only checked for the
+                    // profile's key size. Each selected pair goes
+                    // through CHECKDATASIG's own checks: a malformed
+                    // selected key is a script error, a signature that
+                    // does not verify (of any size) is false.
+                    const Int algorithm = Numeric(Pop());
+                    const Int n = Numeric(Pop());
+                    const Int m = Numeric(Pop());
+                    if (algorithm < 0 || algorithm > 9)
+                        throw VmFailure("CHECKDATAMULTISIG algorithm");
+                    if (n < 1 || n > Int(VM_CHECKMULTISIG_MAX_KEYS) ||
+                        m < 1 || m > n)
+                        throw VmFailure("CHECKDATAMULTISIG counts");
+                    step_selector = DataMultisigSelector(algorithm, m);
+                    Require(size_t(n) + size_t(m) + 2);
+                    std::vector<VmBytes> keys(static_cast<size_t>(n));
+                    for (size_t k = keys.size(); k-- > 0;) keys[k] = Pop();
+                    const VmBytes message = Pop();
+                    std::vector<VmBytes> signatures(static_cast<size_t>(m));
+                    for (size_t k = signatures.size(); k-- > 0;)
+                        signatures[k] = Pop();
+                    const VmBytes bitfield = Pop();
+                    if (algorithm <= 6 && message.size() != 32)
+                        throw VmFailure("CHECKDATAMULTISIG message width");
+                    const size_t key_bytes =
+                        DataKeyBytes(uint8_t(algorithm));
+                    for (const auto &key : keys)
+                        if (key.size() != key_bytes)
+                            throw VmFailure("CHECKDATAMULTISIG key width");
+                    if (bitfield.size() != (keys.size() + 7) / 8)
+                        throw VmFailure(
+                            "CHECKDATAMULTISIG bitfield width");
+                    size_t selected = 0;
+                    for (size_t bit = 0; bit < 8 * bitfield.size(); ++bit) {
+                        if (!((bitfield[bit / 8] >> (bit % 8)) & 1))
+                            continue;
+                        if (bit >= keys.size())
+                            throw VmFailure(
+                                "CHECKDATAMULTISIG bitfield range");
+                        ++selected;
+                    }
+                    if (selected != signatures.size())
+                        throw VmFailure("CHECKDATAMULTISIG bitfield count");
+                    // Every selected pair is checked, so a malformed
+                    // selected key is a script error even after a
+                    // signature that does not verify. Only the VERIFY
+                    // form defers, as CHECKDATASIGVERIFY does: BIP340
+                    // and Ed25519 to the batch, the ECDSA profiles to
+                    // the deferred checks, ML-DSA never.
+                    const bool deferrable =
+                        op == VM_CHECKDATAMULTISIGVERIFY;
+                    bool result = true;
+                    size_t next = 0;
+                    for (size_t k = 0; k < keys.size(); ++k) {
+                        if (!((bitfield[k / 8] >> (k % 8)) & 1)) continue;
+                        if (!CheckDataSignature(uint8_t(algorithm), keys[k],
+                                                message, signatures[next++],
+                                                deferrable))
+                            result = false;
+                    }
+                    if (op == VM_CHECKDATAMULTISIG)
+                        Push(Number(result ? 1 : 0));
+                    else if (!result)
+                        throw VmFailure("CHECKDATAMULTISIGVERIFY false");
+                    break;
+                }
+                case 0xc3: { // STATEHASH: item_1..item_k N(k) -> Hash32
+                    const Int k = Numeric(Pop());
+                    if (k < 0 || k > Int(VM_STATEHASH_MAX_ITEMS))
+                        throw VmFailure("STATEHASH item count");
+                    Require(size_t(k));
+                    std::vector<VmBytes> items(static_cast<size_t>(k));
+                    for (size_t i = size_t(k); i-- > 0;) items[i] = Pop();
+                    // Charge the CompactSize framing on top of the items.
+                    if (tracking_step)
+                        step_operands.push_back(
+                            StateHashFramingBytes(items));
+                    const Hash digest = ContractStateHash(items);
+                    Push(VmBytes(digest.begin(), digest.end()));
+                    break;
+                }
+                case 0xc7: { // SMT_ROOT: leaf32 key32 mask32 siblings -> root32
+                    const auto siblings = Pop();
+                    const auto mask = Pop();
+                    const auto key = Pop();
+                    const auto leaf = Pop();
+                    if (leaf.size() != 32 || key.size() != 32 ||
+                        mask.size() != 32)
+                        throw VmFailure("SMT_ROOT operand width");
+                    size_t popcount = 0;
+                    for (uint8_t byte : mask)
+                        popcount += std::popcount(byte);
+                    if (siblings.size() != 32 * popcount)
+                        throw VmFailure("SMT_ROOT sibling length");
+                    const auto &empty = EmptySmtNodes();
+                    Hash acc{};
+                    std::copy(leaf.begin(), leaf.end(), acc.begin());
+                    size_t sib_offset = 0;
+                    for (size_t s = 0; s < 256; ++s) {
+                        const bool key_bit =
+                            ((key[s / 8] >> (s % 8)) & 1) != 0;
+                        const bool mask_bit =
+                            ((mask[s / 8] >> (s % 8)) & 1) != 0;
+                        Hash sibling;
+                        if (mask_bit) {
+                            std::memcpy(sibling.data(),
+                                        siblings.data() + sib_offset, 32);
+                            sib_offset += 32;
+                            if (sibling == empty[s])
+                                throw VmFailure(
+                                    "SMT_ROOT non-canonical empty sibling");
+                        } else {
+                            sibling = empty[s];
+                        }
+                        const Hash &left = key_bit ? sibling : acc;
+                        const Hash &right = key_bit ? acc : sibling;
+                        acc = SmtNodeHash(uint8_t(s), left, right);
+                    }
+                    Push(VmBytes(acc.begin(), acc.end()));
+                    break;
+                }
+                case 0xc8:
+                    Context();
+                    Push(Number(7));
+                    break;
+                case 0xc9:
+                    Push(Number(input_count));
+                    break;
+                case 0xca:
+                    Push(Number(output_count));
+                    break;
+                case 0xcb: {
+                    Context();
+                    Push(Number(mint_count));
+                    break;
+                }
+                case 0xcc:
+                    Push(Number(Context().tx.lock >> 8));
+                    break;
+                case 0xcd:
+                    Push(Number(Context().tx.lock & 255));
+                    break;
+                case 0xce: {
+                    const auto &ctx = Context();
+                    (void)ctx;
+                    if (!cached_txid)
+                        cached_txid = prepared_signing->Identities().txid;
+                    Push(VmBytes(cached_txid->begin(), cached_txid->end()));
+                    break;
+                }
+                case 0xcf: {
+                    const auto &chain = Context().chain_id;
+                    Push(VmBytes(chain.begin(), chain.end()));
+                    break;
+                }
+                case 0xd0:
+                    Push(Number(Context().input_index));
+                    break;
+                case 0x85: // TXREADCOUNT
+                    Push(Number(Context().tx.reads.size()));
+                    break;
+                case 0x86: { // READCOIN: j field -> item
+                    const Int field = Numeric(Pop());
+                    const Int index = Numeric(Pop());
+                    Push(ReadCoinField(index, field));
+                    break;
+                }
+                case 0xd1: {
+                    const auto &tx = Context().tx;
+                    const size_t i =
+                        Index(Numeric(Pop()), tx.inputs.size());
+                    Push(Number(tx.inputs[i].flags));
+                    break;
+                }
+                case 0xd2: {
+                    const auto &input = InputAt(Numeric(Pop()));
+                    Push(VmBytes(input.prev_txid.begin(),
+                                 input.prev_txid.end()));
+                    break;
+                }
+                case 0xd3:
+                    Push(Number(InputAt(Numeric(Pop())).prev_index));
+                    break;
+                case 0xd4:
+                    Push(Number(InputAt(Numeric(Pop())).sequence));
+                    break;
+                case 0xd5: {
+                    const auto &input = InputAt(Numeric(Pop()));
+                    if (input.flags != 1)
+                        throw VmFailure("path index at nonspend input");
+                    Push(Number(input.path_index));
+                    break;
+                }
+                case 0xd6:
+                    Push(Number(CoinAt(Numeric(Pop())).value));
+                    break;
+                case 0xd7: {
+                    const auto &coin = CoinAt(Numeric(Pop()));
+                    Push(coin.HasToken() ? VmBytes(coin.token_id.begin(),
+                                                   coin.token_id.end())
+                                         : VmBytes(32));
+                    break;
+                }
+                case 0xd8:
+                    Push(Number(CoinAt(Numeric(Pop())).branches.size()));
+                    break;
+                case 0xd9: {
+                    const Int branch = Numeric(Pop());
+                    const auto &coin = CoinAt(Numeric(Pop()));
+                    const auto &root =
+                        coin.branches[Index(branch, coin.branches.size())];
+                    Push(VmBytes(root.begin(), root.end()));
+                    break;
+                }
+                case 0xda:
+                    Push(Number(CoinAt(Numeric(Pop())).paths.size()));
+                    break;
+                case 0xdb: {
+                    const Int path = Numeric(Pop());
+                    const auto &coin = CoinAt(Numeric(Pop()));
+                    Push(PathBytes(
+                        coin.paths[Index(path, coin.paths.size())]));
+                    break;
+                }
+                case 0xdc: {
+                    // The coin's wire: a legacy coin has its
+                    // LegacyCoinWire (EncodeCoinOutput).
+                    VmBytes encoded;
+                    std::string error;
+                    if (!EncodeCoinOutput(CoinAt(Numeric(Pop())), encoded,
+                                          error))
+                        throw VmFailure("coin encoding unavailable",
+                                        VmStatus::OperationalError);
+                    Push(std::move(encoded));
+                    break;
+                }
+                case 0xdd: {
+                    auto root = Pop();
+                    const auto &coin = CoinAt(Numeric(Pop()));
+                    Push(Number(RequiresBranch(coin, root)));
+                    break;
+                }
+                case 0xdf: { // INPUTWITNESSARG: i w a -> bytes
+                    const Int a = Numeric(Pop());
+                    const Int w = Numeric(Pop());
+                    const auto &input = InputAt(Numeric(Pop()));
+                    // Any input's arguments are readable (plan I-12).
+                    // A spend has one witness per path slot; a mint has
+                    // exactly witness 0; a coinbase has none.
+                    if (input.flags == 2)
+                        throw VmFailure("witness argument at coinbase input");
+                    if (input.flags == 3 && w != 0)
+                        throw VmFailure("introspection index out of range");
+                    const auto &witness =
+                        input.witnesses[Index(w, input.witnesses.size())];
+                    Push(witness.arguments[Index(
+                        a, witness.arguments.size())]);
+                    break;
+                }
+                case 0xde: // UTXOFLAGS
+                    Push(Number(CoinAt(Numeric(Pop())).flags));
+                    break;
+                case 0xe0:
+                    Push(Number(OutputAt(Numeric(Pop())).flags));
+                    break;
+                case 0xe1:
+                    Push(Number(OutputAt(Numeric(Pop())).value));
+                    break;
+                case 0xe2: {
+                    const auto &output = OutputAt(Numeric(Pop()));
+                    Push(output.HasToken()
+                             ? VmBytes(output.token_id.begin(),
+                                       output.token_id.end())
+                             : VmBytes(32));
+                    break;
+                }
+                case 0xe3:
+                    Push(Number(OutputAt(Numeric(Pop())).branches.size()));
+                    break;
+                case 0xe4: {
+                    const Int branch = Numeric(Pop());
+                    const auto &output = OutputAt(Numeric(Pop()));
+                    const auto &root = output.branches[
+                        Index(branch, output.branches.size())];
+                    Push(VmBytes(root.begin(), root.end()));
+                    break;
+                }
+                case 0xe5:
+                    Push(Number(OutputAt(Numeric(Pop())).paths.size()));
+                    break;
+                case 0xe6: {
+                    const Int path = Numeric(Pop());
+                    const auto &output = OutputAt(Numeric(Pop()));
+                    Push(PathBytes(output.paths[
+                        Index(path, output.paths.size())]));
+                    break;
+                }
+                case 0xe7:
+                    Push(OutputBytes(OutputAt(Numeric(Pop()))));
+                    break;
+                case 0xe8: {
+                    auto root = Pop();
+                    const auto &output = OutputAt(Numeric(Pop()));
+                    Push(Number(RequiresBranch(output, root)));
+                    break;
+                }
+                case 0xe9: {
+                    auto root = Pop();
+                    const auto &output = OutputAt(Numeric(Pop()));
+                    if (root.size() != 32)
+                        throw VmFailure("exclusive root width");
+                    Push(Number(ExclusiveBranch(output, root)));
+                    break;
+                }
+                case 0xea: {
+                    auto root = Pop();
+                    const auto &output = OutputAt(Numeric(Pop()));
+                    Push(Number(ContinuesBranch(output, root)));
+                    break;
+                }
+                case 0x6c: { // EMITLOG (simulation only)
+                    if (!simulation)
+                        throw VmFailure("EMITLOG is invalid on-chain");
+                    const Int k = Numeric(Pop());
+                    if (k < 0 || k > Int(VM_EMITLOG_MAX_ITEMS))
+                        throw VmFailure("EMITLOG item count");
+                    Require(size_t(k));
+                    std::vector<VmBytes> items(static_cast<size_t>(k));
+                    for (size_t n = items.size(); n-- > 0;)
+                        items[n] = Pop();
+                    simulation->EmitLog(uint32_t(i), std::move(items));
+                    break;
+                }
+                case 0xeb: { // ENFORCEOUTPUT
+                    const Int claim = Numeric(Pop());
+                    const VmBytes template_bytes = Pop();
+                    const auto &ctx = Context();
+                    if (!ctx.effects)
+                        throw VmFailure(
+                            "ENFORCEOUTPUT without transaction effects",
+                            true);
+                    if (claim < 0 || claim > Int(UINT64_MAX))
+                        throw VmFailure("ENFORCEOUTPUT claim range");
+                    OutputTemplate t;
+                    std::string error;
+                    if (!ParseOutputTemplate(template_bytes, t, error))
+                        throw VmFailure(error.c_str());
+                    const auto &input = ctx.tx.inputs[ctx.input_index];
+                    const bool mint = input.flags == 3;
+                    if (mint &&
+                        t.paths_mode == OutputTemplate::PATHS_INHERIT)
+                        throw VmFailure("template inherit in mint");
+                    uint64_t expected_value = t.value;
+                    std::vector<VmBytes> popped; // reported by simulation
+                    if (t.value_mode == OutputTemplate::VALUE_FROM_STACK) {
+                        VmBytes raw = Pop();
+                        const Int value = Numeric(raw);
+                        popped.push_back(std::move(raw));
+                        if (value < 0 || value > Int(UINT64_MAX))
+                            throw VmFailure("ENFORCEOUTPUT value range");
+                        expected_value = uint64_t(value);
+                    }
+                    // (slot, root) pins; stack roots pop highest slot
+                    // first, so scripts push them in ascending order.
+                    std::vector<std::pair<size_t, Hash32>> pins;
+                    for (size_t slot = 0, k = 0; slot < 16; ++slot)
+                        if ((t.branch_mask >> slot) & 1)
+                            pins.emplace_back(slot, t.branches[k++]);
+                    for (size_t slot = 16; slot-- > 0;) {
+                        if (!((t.branch_stack_mask >> slot) & 1)) continue;
+                        const VmBytes root = Pop();
+                        if (root.size() != 32)
+                            throw VmFailure("ENFORCEOUTPUT root width");
+                        Hash32 pinned;
+                        std::copy(root.begin(), root.end(), pinned.begin());
+                        pins.emplace_back(slot, pinned);
+                        popped.push_back(root);
+                    }
+                    Hash32 expected_state = t.state_root;
+                    if (t.state_mode == OutputTemplate::STATE_STACK) {
+                        const VmBytes root = Pop();
+                        if (root.size() != 32)
+                            throw VmFailure("ENFORCEOUTPUT state width");
+                        std::copy(root.begin(), root.end(),
+                                  expected_state.begin());
+                        if (expected_state == Hash32{})
+                            throw VmFailure("ENFORCEOUTPUT zero state");
+                        popped.push_back(root);
+                    }
+                    const auto &outputs = ctx.tx.outputs;
+                    size_t first = 0, last = outputs.size();
+                    if (t.output_mode == OutputTemplate::OUTPUT_TEMPLATE) {
+                        if (t.output_index >= outputs.size())
+                            throw VmFailure(
+                                "introspection index out of range");
+                        first = t.output_index;
+                        last = first + 1;
+                    } else if (t.output_mode ==
+                               OutputTemplate::OUTPUT_STACK) {
+                        VmBytes raw = Pop();
+                        first = Index(Numeric(raw), outputs.size());
+                        popped.push_back(std::move(raw));
+                        last = first + 1;
+                    }
+                    const Output *coin =
+                        mint ? nullptr : &CoinAt(Int(ctx.input_index));
+                    const Hash32 self_root =
+                        mint ? input.prev_txid
+                             : coin->branches[coin->paths[input.path_index]
+                                                         [ctx.witness_index]];
+                    auto matches = [&](const Output &out) {
+                        if (out.IsBurn() != t.burn) return false;
+                        switch (t.value_mode) {
+                        case OutputTemplate::VALUE_EXACT:
+                        case OutputTemplate::VALUE_FROM_STACK:
+                            if (out.value != expected_value) return false;
+                            break;
+                        case OutputTemplate::VALUE_MIN:
+                            if (out.value < expected_value) return false;
+                            break;
+                        }
+                        switch (t.token_mode) {
+                        case OutputTemplate::TOKEN_NATIVE:
+                            if (out.HasToken()) return false;
+                            break;
+                        case OutputTemplate::TOKEN_EXACT:
+                            if (t.token_id == Hash32{}
+                                    ? out.HasToken()
+                                    : (!out.HasToken() ||
+                                       out.token_id != t.token_id))
+                                return false;
+                            break;
+                        case OutputTemplate::TOKEN_SELF:
+                            if (!out.HasToken() ||
+                                out.token_id != self_root)
+                                return false;
+                            break;
+                        }
+                        if (t.branch_count &&
+                            out.branches.size() != t.branch_count)
+                            return false;
+                        for (const auto &[slot, root] : pins)
+                            if (slot >= out.branches.size() ||
+                                out.branches[slot] != root)
+                                return false;
+                        switch (t.paths_mode) {
+                        case OutputTemplate::OMIT:
+                            // A burn has no paths, so pinned roots are
+                            // compared by slot only.
+                            if (!t.burn)
+                                for (const auto &pin : pins)
+                                    if (!RequiresBranch(
+                                            out, VmBytes(pin.second.begin(),
+                                                         pin.second.end())))
+                                        return false;
+                            break;
+                        case OutputTemplate::PATHS_EXPLICIT:
+                            if (out.paths != t.paths) return false;
+                            break;
+                        case OutputTemplate::PATHS_INHERIT: {
+                            if (out.paths != coin->paths ||
+                                out.branches.size() != coin->branches.size())
+                                return false;
+                            if (!t.wildcard) {
+                                for (size_t i = 0; i < out.branches.size();
+                                     ++i) {
+                                    const bool pinned = std::any_of(
+                                        pins.begin(), pins.end(),
+                                        [&](const auto &pin) {
+                                            return pin.first == i;
+                                        });
+                                    if (!pinned &&
+                                        out.branches[i] != coin->branches[i])
+                                        return false;
+                                }
+                            }
+                            break;
+                        }
+                        }
+                        if (t.state_mode == OutputTemplate::STATE_NONE)
+                            return !out.HasState();
+                        return out.HasState() &&
+                               out.state_root == expected_state;
+                    };
+                    // A flat charge per transaction output, the same
+                    // as the static charge: it covers the scan and the
+                    // claim's phase-2 edges (one per matching output).
+                    Charge(RawMul(cost_profile.opcode[0xeb].per_tx_output,
+                                  output_count));
+                    // The match mask: every output in range the
+                    // template matches. Phase 2 assigns the claim.
+                    std::vector<uint16_t> matched;
+                    for (size_t j = first; j < last; ++j)
+                        if (matches(outputs[j]))
+                            matched.push_back(uint16_t(j));
+                    if (matched.empty() && simulation &&
+                        t.output_mode == OutputTemplate::OUTPUT_ANY) {
+                        // Constructive matching: a draft built from the
+                        // template, with placeholders for free slots.
+                        Output draft;
+                        std::vector<uint8_t> placeholders;
+                        draft.value =
+                            t.value_mode == OutputTemplate::OMIT
+                                ? uint64_t(claim)
+                                : expected_value;
+                        if (t.token_mode == OutputTemplate::TOKEN_SELF ||
+                            (t.token_mode == OutputTemplate::TOKEN_EXACT &&
+                             t.token_id != Hash32{})) {
+                            draft.flags |= OUTPUT_FLAG_HAS_TOKEN;
+                            draft.token_id =
+                                t.token_mode == OutputTemplate::TOKEN_SELF
+                                    ? self_root
+                                    : t.token_id;
+                        }
+                        const bool inherit =
+                            t.paths_mode == OutputTemplate::PATHS_INHERIT;
+                        size_t count = t.branch_count;
+                        if (inherit) count = coin->branches.size();
+                        if (!count) {
+                            count = 1;
+                            for (const auto &pin : pins)
+                                count = std::max(count, pin.first + 1);
+                        }
+                        draft.branches.resize(count);
+                        for (size_t slot = 0; slot < count; ++slot) {
+                            const auto pin = std::find_if(
+                                pins.begin(), pins.end(),
+                                [&](const auto &p) {
+                                    return p.first == slot;
+                                });
+                            if (pin != pins.end()) {
+                                draft.branches[slot] = pin->second;
+                            } else if (inherit && !t.wildcard) {
+                                draft.branches[slot] = coin->branches[slot];
+                            } else {
+                                const std::array<uint8_t, 3> id{
+                                    uint8_t(outputs.size()),
+                                    uint8_t(outputs.size() >> 8),
+                                    uint8_t(slot)};
+                                draft.branches[slot] = TaggedHash(
+                                    HashDomain::SimPlaceholder, id);
+                                placeholders.push_back(uint8_t(slot));
+                            }
+                        }
+                        if (t.burn) {
+                            draft.flags |= OUTPUT_FLAG_IS_BURN;
+                        } else if (t.paths_mode ==
+                                   OutputTemplate::PATHS_EXPLICIT) {
+                            draft.paths = t.paths;
+                        } else if (inherit) {
+                            draft.paths = coin->paths;
+                        } else {
+                            draft.paths.emplace_back();
+                            for (size_t slot = 0; slot < count; ++slot)
+                                draft.paths.back().push_back(
+                                    uint8_t(slot));
+                        }
+                        if (t.state_mode != OutputTemplate::STATE_NONE) {
+                            draft.flags |= OUTPUT_FLAG_HAS_STATE;
+                            draft.state_root = expected_state;
+                        }
+                        if (!matches(draft))
+                            throw VmFailure(
+                                "ENFORCEOUTPUT draft cannot match template");
+                        const size_t found = simulation->AppendDraft(
+                            std::move(draft), template_bytes,
+                            std::move(popped), uint64_t(claim),
+                            std::move(placeholders));
+                        output_count = uint16_t(outputs.size());
+                        matched = {uint16_t(found)}; // the draft
+                    }
+                    if (matched.empty())
+                        throw VmFailure("ENFORCEOUTPUT no matching output");
+                    // Order-free records (I-11): the claim and its match
+                    // mask; nothing is consumed or pushed. A
+                    // state-constraining template authorizes every
+                    // output it matches (each carries exactly the
+                    // expected root).
+                    const uint16_t witness = uint16_t(ctx.witness_index);
+                    if (t.state_mode != OutputTemplate::STATE_NONE)
+                        staged_effects.Add(kStateAuthorizationKind, witness,
+                                           StateAuthorization{matched});
+                    staged_effects.Add(
+                        kOutputClaimsKind, witness,
+                        OutputClaim{uint64_t(claim), std::move(matched)});
+                    break;
+                }
+                case 0xec: { // TXTOKENBALANCE: asset -> N(in) N(out)
+                    const VmBytes asset = Pop();
+                    const auto &ctx = Context();
+                    if (asset.size() != 32)
+                        throw VmFailure("token balance asset width");
+                    const VmAssetTotalsMap *totals = nullptr;
+                    if (ctx.prepared) {
+                        totals = &ctx.prepared->AssetTotals();
+                    } else {
+                        if (!local_asset_totals) {
+                            std::string error;
+                            local_asset_totals.emplace();
+                            if (!ComputeVmAssetTotals(ctx.tx, ctx.resolved,
+                                                      *local_asset_totals,
+                                                      error))
+                                throw VmFailure("asset sum overflow");
+                        }
+                        totals = &*local_asset_totals;
+                    }
+                    Hash32 key;
+                    std::copy(asset.begin(), asset.end(), key.begin());
+                    const auto found = totals->find(key);
+                    const VmAssetTotals value =
+                        found == totals->end() ? VmAssetTotals{}
+                                               : found->second;
+                    Push(Number(Int(value.inputs)));
+                    Push(Number(Int(value.outputs)));
+                    break;
+                }
+                case 0xed: { // STATEVERIFY: Hash32 ->
+                    const VmBytes root = Pop();
+                    const auto &ctx = Context();
+                    if (ctx.tx.inputs[ctx.input_index].flags != 1)
+                        throw VmFailure("STATEVERIFY requires spend");
+                    if (root.size() != 32)
+                        throw VmFailure("STATEVERIFY root width");
+                    const auto &coin = CoinAt(Int(ctx.input_index));
+                    if (!coin.HasState())
+                        throw VmFailure("STATEVERIFY coin lacks state");
+                    if (!std::equal(root.begin(), root.end(),
+                                    coin.state_root.begin()))
+                        throw VmFailure("STATEVERIFY mismatch");
+                    break;
+                }
+                case 0xee: { // UTXOSTATEROOT: zeros without HAS_STATE
+                    const auto &coin = CoinAt(Numeric(Pop()));
+                    Push(coin.HasState() ? VmBytes(coin.state_root.begin(),
+                                                   coin.state_root.end())
+                                         : VmBytes(32));
+                    break;
+                }
+                case 0xef: { // OUTPUTSTATEROOT: zeros without HAS_STATE
+                    const auto &output = OutputAt(Numeric(Pop()));
+                    Push(output.HasState()
+                             ? VmBytes(output.state_root.begin(),
+                                       output.state_root.end())
+                             : VmBytes(32));
+                    break;
+                }
+                case 0xf0:
+                    Context();
+                    Push(VmBytes(active_script.begin(), active_script.end()));
+                    break;
+                case 0xf1:
+                    Push(Number(
+                        Context().tx.inputs[Context().input_index].flags));
+                    break;
+                case 0xf2: {
+                    const auto &ctx = Context();
+                    const auto &input = ctx.tx.inputs[ctx.input_index];
+                    const Hash &root =
+                        input.flags == 3
+                            ? input.prev_txid
+                            : ctx.resolved[ctx.input_index]->branches
+                                  [ctx.resolved[ctx.input_index]
+                                       ->paths[input.path_index]
+                                              [ctx.witness_index]];
+                    Push(VmBytes(root.begin(), root.end()));
+                    break;
+                }
+                case 0xf3: {
+                    const Int bound = Numeric(Pop());
+                    const Int kind = Numeric(Pop());
+                    const uint64_t lock = Context().tx.lock;
+                    if ((kind != 1 && kind != 2) || bound < 0 ||
+                        bound > Int((uint64_t(1) << 56) - 1) ||
+                        uint8_t(lock) != uint8_t(kind) ||
+                        (lock >> 8) < uint64_t(bound))
+                        throw VmFailure("absolute lock unsatisfied");
+                    break;
+                }
+                case 0xf4: {
+                    const Int bound = Numeric(Pop());
+                    const Int kind = Numeric(Pop());
+                    const auto &ctx = Context();
+                    const auto &input = ctx.tx.inputs[ctx.input_index];
+                    const uint32_t sequence = input.sequence;
+                    const bool time_kind = (sequence & (uint32_t(1) << 22)) != 0;
+                    if (input.flags != 1 || (kind != 1 && kind != 2) ||
+                        bound < 0 || bound > 65535 ||
+                        sequence == UINT32_MAX ||
+                        time_kind != (kind == 2) ||
+                        (sequence & 65535) < uint32_t(bound))
+                        throw VmFailure("relative lock unsatisfied");
+                    break;
+                }
+                case 0xf5: { // ACTIVEBRANCHINDEX: -1 for a mint
+                    const auto &ctx = Context();
+                    const auto &input = ctx.tx.inputs[ctx.input_index];
+                    if (input.flags == 3) {
+                        Push(Number(-1));
+                        break;
+                    }
+                    const auto &coin = CoinAt(Int(ctx.input_index));
+                    Push(Number(
+                        coin.paths[input.path_index][ctx.witness_index]));
+                    break;
+                }
+                case 0xf7: { // BLS_G1_MSM: p_1 s_1 .. p_k s_k N(k) -> G1
+                    const Int k = Numeric(Pop());
+                    if (k < 1 || k > Int(VM_BLS_MSM_MAX_TERMS))
+                        throw VmFailure("BLS_G1_MSM count");
+                    step_selector = k;
+                    Require(2 * size_t(k));
+                    std::vector<VmBytes> items(2 * size_t(k));
+                    for (size_t j = items.size(); j-- > 0;) items[j] = Pop();
+                    std::vector<bls12_381::MsmTerm> terms;
+                    terms.reserve(size_t(k));
+                    for (size_t j = 0; j < items.size(); j += 2)
+                        terms.push_back({items[j], items[j + 1]});
+                    bls12_381::G1Bytes sum;
+                    std::string error;
+                    if (!bls12_381::G1MultiScalarMul(terms, sum, error))
+                        throw VmFailure(error.c_str());
+                    Push(VmBytes(sum.begin(), sum.end()));
+                    break;
+                }
+                case 0xf8: { // BLS_PAIRING_CHECK: g1_1 g2_1 .. N(k) -> Boolean
+                    const Int k = Numeric(Pop());
+                    if (k < 1 || k > Int(VM_BLS_PAIRING_MAX_PAIRS))
+                        throw VmFailure("BLS_PAIRING_CHECK count");
+                    step_selector = k;
+                    Require(2 * size_t(k));
+                    std::vector<VmBytes> items(2 * size_t(k));
+                    for (size_t j = items.size(); j-- > 0;) items[j] = Pop();
+                    std::vector<bls12_381::PairingTerm> pairs;
+                    pairs.reserve(size_t(k));
+                    for (size_t j = 0; j < items.size(); j += 2)
+                        pairs.push_back({items[j], items[j + 1]});
+                    bool is_one = false;
+                    std::string error;
+                    if (!bls12_381::PairingProductIsOne(pairs, is_one, error))
+                        throw VmFailure(error.c_str());
+                    Push(Number(is_one ? 1 : 0));
+                    break;
+                }
+                case 0xf6: { // ACTIVEWITNESSINDEX: 0 for a mint
+                    const auto &ctx = Context();
+                    Push(Number(ctx.tx.inputs[ctx.input_index].flags == 3
+                                    ? 0
+                                    : ctx.witness_index));
+                    break;
+                }
+                default:
+                    throw VmFailure("assigned opcode not implemented",
+                                    true);
+            }
+            tracking_step = false;
+            Charge(OpCost(op, step_operands, step_results, cost_profile,
+                          false, step_selector));
+            return 0;
+        }
         // 0=continue; positive value exits that many active loops.
         unsigned Execute(size_t begin, size_t end, unsigned active_loops) {
             for (size_t i = begin; i < end; ++i) {
@@ -2045,15 +3956,7 @@ namespace {
                 }
 #endif
                 if (op == 0x61 || op == 0x62) {
-                    VmBytes cond_bytes = Pop();
-                    const std::array<size_t, 1> cond_op{cond_bytes.size()};
-                    Charge(OpCost(op, cond_op, {}, cost_profile, false));
-                    if (ins.peer != ins.end) {
-                        Charge(OpCost(0x63, {}, {}, cost_profile, false));
-                    }
-                    Charge(OpCost(0x64, {}, {}, cost_profile, false));
-                    bool condition = Boolean(cond_bytes);
-                    if (op == 0x62) condition = !condition;
+                    const bool condition = PopCondition(ins);
                     size_t branch_begin = condition ? i + 1 : ins.peer + 1;
                     size_t branch_end = condition ? ins.peer : ins.end;
                     unsigned signal =
@@ -2063,13 +3966,8 @@ namespace {
                     continue;
                 }
                 if (op == 0x69) {
-                    VmBytes bound_bytes = Pop();
-                    const Int bound = Numeric(bound_bytes);
-                    if (bound < 0 || bound > 256)
-                        throw VmFailure("loop bound");
-                    const std::array<size_t, 1> loop_op{bound_bytes.size()};
-                    Charge(OpCost(op, loop_op, {}, cost_profile, false));
-                    for (size_t index = 0; index < size_t(bound); ++index) {
+                    const size_t bound = PopLoopBound(op);
+                    for (size_t index = 0; index < bound; ++index) {
                         Tick();
                         Push(Number(index));
                         Charge(OpCost(0x6a, {}, {}, cost_profile, false));
@@ -2083,1884 +3981,8 @@ namespace {
                     i = ins.peer;
                     continue;
                 }
-                step_operands.clear();
-                step_results.clear();
-                step_selector.reset();
-                tracking_step = true;
-                if (op >= 1 && op <= 0x4c) {
-                    Push(ins.data);
-                    tracking_step = false;
-                    Charge(OpCost(op, step_operands, step_results, cost_profile,
-                                  false));
-                    continue;
-                }
-                if (op == 0) {
-                    Push(Number(0));
-                    tracking_step = false;
-                    Charge(OpCost(op, step_operands, step_results, cost_profile,
-                                  false));
-                    continue;
-                }
-                if (op >= 0x4d && op <= 0x5d) {
-                    Push(Number(op == 0x4d ? -1 : op - 0x4d));
-                    tracking_step = false;
-                    Charge(OpCost(op, step_operands, step_results, cost_profile,
-                                  false));
-                    continue;
-                }
-                switch (op) {
-                    case 0x60:
-                        break;
-                    case 0x65:
-                        if (!Boolean(Pop())) throw VmFailure("VERIFY false");
-                        break;
-                    case 0x66:
-                        throw VmFailure("RETURN");
-                    case 0x6b: {
-                        // N(depth) BREAK: always exits `depth` enclosing
-                        // loops.
-                        const Int depth = Numeric(Pop());
-                        if (depth < 1 || depth > active_loops)
-                            throw VmFailure("BREAK depth");
-                        tracking_step = false;
-                        Charge(OpCost(op, step_operands, step_results,
-                                      cost_profile, false));
-                        return unsigned(depth);
-                    }
-                    case 0x6d: {
-                        // Boolean(cond) N(depth) COND_BREAK: the depth is
-                        // popped and range-checked first, so a bad depth
-                        // fails whatever the condition is. N(1) exits
-                        // `depth` enclosing loops; N(0) continues.
-                        const Int depth = Numeric(Pop());
-                        if (depth < 1 || depth > active_loops)
-                            throw VmFailure("COND_BREAK depth");
-                        if (!Boolean(Pop())) break;
-                        tracking_step = false;
-                        Charge(OpCost(op, step_operands, step_results,
-                                      cost_profile, false));
-                        return unsigned(depth);
-                    }
-                    case 0x70:
-                        Push(Pop(), true);
-                        break;
-                    case 0x71: {
-                        if (alternate.empty())
-                            throw VmFailure("alternate underflow");
-                        VmBytes value = std::move(alternate.back());
-                        bytes -= value.size();
-                        alternate.pop_back();
-                        step_operands.push_back(value.size());
-                        Push(std::move(value));
-                        break;
-                    }
-                    case 0x72:
-                        Require(2);
-                        Pop();
-                        Pop();
-                        break;
-                    case 0x73: {
-                        Require(2);
-                        auto a = stack[stack.size() - 2];
-                        auto b = stack.back();
-                        Push(std::move(a));
-                        Push(std::move(b));
-                        break;
-                    }
-                    case 0x74: {
-                        Require(3);
-                        auto a = stack[stack.size() - 3];
-                        auto b = stack[stack.size() - 2];
-                        auto c = stack.back();
-                        Push(std::move(a));
-                        Push(std::move(b));
-                        Push(std::move(c));
-                        break;
-                    }
-                    case 0x75: {
-                        Require(4);
-                        auto a = stack[stack.size() - 4];
-                        auto b = stack[stack.size() - 3];
-                        Push(std::move(a));
-                        Push(std::move(b));
-                        break;
-                    }
-                    case 0x76:
-                        Require(6);
-                        for (auto it = stack.end() - 6; it != stack.end(); ++it)
-                            step_operands.push_back(it->size());
-                        std::rotate(stack.end() - 6, stack.end() - 4,
-                                    stack.end());
-                        break;
-                    case 0x77:
-                        Require(4);
-                        for (auto it = stack.end() - 4; it != stack.end(); ++it)
-                            step_operands.push_back(it->size());
-                        std::rotate(stack.end() - 4, stack.end() - 2,
-                                    stack.end());
-                        break;
-                    case 0x78:
-                        Push(Number(stack.size()));
-                        break;
-                    case 0x79:
-                        Pop();
-                        break;
-                    case 0x7a:
-                        Require(1);
-                        step_operands.push_back(stack.back().size());
-                        Push(stack.back());
-                        break;
-                    case 0x7b: {
-                        Require(2);
-                        auto top = Pop();
-                        Pop();
-                        Push(std::move(top));
-                        step_operands.erase(step_operands.begin());
-                        step_results.pop_back();
-                        break;
-                    }
-                    case 0x7c:
-                        Require(2);
-                        step_operands.push_back(stack[stack.size() - 2].size());
-                        Push(stack[stack.size() - 2]);
-                        break;
-                    case 0x7d: {
-                        const Int index = Numeric(Pop());
-                        if (index < 0 || index >= Int(stack.size()))
-                            throw VmFailure("PICK index");
-                        const auto &picked =
-                            stack[stack.size() - 1 - size_t(index)];
-                        step_operands.push_back(picked.size());
-                        Push(picked);
-                        break;
-                    }
-                    case 0x7e: {
-                        const Int index = Numeric(Pop());
-                        if (index < 0 || index >= Int(stack.size()))
-                            throw VmFailure("ROLL index");
-                        auto item = stack.end() - 1 - size_t(index);
-                        step_operands.push_back(item->size());
-                        if (i > begin && LiteralValue(&code[i - 1])) {
-                            step_results.push_back(item->size());
-                        }
-                        std::rotate(item, item + 1, stack.end());
-                        if (cost_profile.approved_pricing) {
-                            Charge(RollDepthCost(size_t(index)));
-                        }
-                        break;
-                    }
-                    case 0x7f:
-                        Require(3);
-                        for (auto it = stack.end() - 3; it != stack.end(); ++it)
-                            step_operands.push_back(it->size());
-                        std::rotate(stack.end() - 3, stack.end() - 2,
-                                    stack.end());
-                        break;
-                    case 0x80:
-                        Require(2);
-                        step_operands.push_back(stack[stack.size() - 2].size());
-                        step_operands.push_back(stack[stack.size() - 1].size());
-                        std::swap(stack[stack.size() - 1],
-                                  stack[stack.size() - 2]);
-                        break;
-                    case 0x81: {
-                        Require(2);
-                        step_operands.push_back(stack[stack.size() - 2].size());
-                        step_operands.push_back(stack[stack.size() - 1].size());
-                        auto top = stack.back();
-                        std::swap(stack[stack.size() - 1],
-                                  stack[stack.size() - 2]);
-                        Push(std::move(top));
-                        break;
-                    }
-                    case 0x88: {
-                        auto b = Pop(), a = Pop();
-                        if (a.size() > profile.max_element_bytes - b.size())
-                            throw VmFailure("CAT element bound");
-                        a.insert(a.end(), b.begin(), b.end());
-                        Push(std::move(a));
-                        break;
-                    }
-                    case 0x89: {
-                        const Int offset = Numeric(Pop());
-                        auto value = Pop();
-                        if (offset < 0 || offset > Int(value.size()))
-                            throw VmFailure("SPLIT index");
-                        const size_t position = size_t(offset);
-                        VmBytes right(value.begin() + position, value.end());
-                        value.resize(position);
-                        Push(std::move(value));
-                        Push(std::move(right));
-                        break;
-                    }
-                    case 0x8a: {
-                        const Int width = Numeric(Pop());
-                        const BigInt value = NumericBig(Pop());
-                        if (width < 0 || width > Int(profile.max_element_bytes))
-                            throw VmFailure("NUM2BIN width");
-                        Push(value.ToSignedBytes(size_t(width), "NUM2BIN overflow"));
-                        break;
-                    }
-                    case 0x8b: {
-                        auto encoded = Pop();
-                        if (encoded.size() > VM_MAX_NUMERIC_BYTES)
-                            throw VmFailure("BIN2NUM width");
-                        const BigInt value = BigInt::FromSignedBytes(encoded);
-                        const size_t out_width =
-                            std::max<size_t>(VM_MIN_NUMERIC_BYTES, value.MinimalSignedWidth());
-                        Push(value.ToSignedBytes(out_width));
-                        break;
-                    }
-                    case 0x8c:
-                        Require(1);
-                        step_operands.push_back(stack.back().size());
-                        Push(Number(stack.back().size()));
-                        break;
-                    case 0x8d: {
-                        auto value = Pop();
-                        SimdInvertInPlace(value.data(), value.size());
-                        Push(std::move(value));
-                        break;
-                    }
-                    case 0x8e:
-                    case 0x8f:
-                    case 0x90: {
-                        auto b = Pop(), a = Pop();
-                        Push(SimdBitwiseBinOp(uint8_t(op), a, b));
-                        break;
-                    }
-                    case 0x91:
-                    case 0x92: {
-                        auto b = Pop(), a = Pop();
-                        Push(Number(a == b));
-                        if (op == 0x92) {
-                            if (!Boolean(Pop()))
-                                throw VmFailure("EQUALVERIFY false");
-                            step_operands.pop_back();
-                            step_results.pop_back();
-                        }
-                        break;
-                    }
-                    case 0x93: {
-                        auto b = Pop(), a = Pop();
-                        bool a_smaller = a.size() < b.size();
-                        for (size_t j = std::max(a.size(), b.size()); j > 0; --j) {
-                            const uint8_t ab = j <= a.size() ? a[j - 1] : 0;
-                            const uint8_t bb = j <= b.size() ? b[j - 1] : 0;
-                            if (ab != bb) {
-                                a_smaller = ab < bb;
-                                break;
-                            }
-                        }
-                        if (a_smaller) {
-                            Push(std::move(a));
-                            Push(std::move(b));
-                        } else {
-                            Push(std::move(b));
-                            Push(std::move(a));
-                        }
-                        break;
-                    }
-                    case 0x94: {
-                        const Int shift = Numeric(Pop());
-                        auto value = Pop();
-                        const Int bits = Int(value.size()) * 8;
-                        VmBytes result(value.size());
-                        if (shift > -bits && shift < bits) {
-                            const size_t distance = size_t(shift < 0 ? -shift : shift);
-                            const size_t whole = distance / 8;
-                            const unsigned remain = unsigned(distance % 8);
-                            for (size_t j = 0; j < value.size(); ++j) {
-                                if (shift >= 0) {
-                                    if (j < whole) continue;
-                                    const size_t source = j - whole;
-                                    result[j] = uint8_t(value[source] << remain);
-                                    if (remain && source)
-                                        result[j] |= uint8_t(value[source - 1] >>
-                                                             (8 - remain));
-                                } else {
-                                    if (whole > value.size() - j - 1) continue;
-                                    const size_t source = j + whole;
-                                    result[j] = uint8_t(value[source] >> remain);
-                                    if (remain && source + 1 < value.size())
-                                        result[j] |= uint8_t(value[source + 1] <<
-                                                             (8 - remain));
-                                }
-                            }
-                        }
-                        Push(std::move(result));
-                        break;
-                    }
-                    case 0x95: { // SLICE: bytes N(off) N(len) -> bytes[off:off+len]
-                        const Int length = Numeric(Pop());
-                        const Int offset = Numeric(Pop());
-                        auto value = Pop();
-                        if (offset < 0 || length < 0 ||
-                            offset > Int(value.size()) ||
-                            length > Int(value.size()) - offset)
-                            throw VmFailure("SLICE bounds");
-                        const size_t pos = size_t(offset);
-                        const size_t count = size_t(length);
-                        VmBytes result(value.begin() + pos,
-                                       value.begin() + pos + count);
-                        Push(std::move(result));
-                        break;
-                    }
-                    case 0x96: { // SPLICE: bytes repl N(off) N(len) -> bytes'
-                        const Int length = Numeric(Pop());
-                        const Int offset = Numeric(Pop());
-                        auto repl = Pop();
-                        auto value = Pop();
-                        if (offset < 0 || length < 0 ||
-                            offset > Int(value.size()) ||
-                            length > Int(value.size()) - offset)
-                            throw VmFailure("SPLICE bounds");
-                        const size_t pos = size_t(offset);
-                        const size_t count = size_t(length);
-                        const size_t remaining = value.size() - count;
-                        if (remaining > profile.max_element_bytes - repl.size())
-                            throw VmFailure("SPLICE element bound");
-                        VmBytes result;
-                        result.reserve(remaining + repl.size());
-                        result.insert(result.end(), value.begin(),
-                                      value.begin() + pos);
-                        result.insert(result.end(), repl.begin(), repl.end());
-                        result.insert(result.end(), value.begin() + pos + count,
-                                      value.end());
-                        Push(std::move(result));
-                        break;
-                    }
-                    case 0x97: { // POPCOUNT: bytes -> N(number of set bits)
-                        const auto value = Pop();
-                        Push(Number(Int(PopcountBytes(value))));
-                        break;
-                    }
-                    case 0x98:
-                    case 0x99:
-                    case 0x9a:
-                    case 0x9b:
-                    case 0x9c:
-                    case 0x9d: {
-                        const auto raw_a = Pop();
-                        if (op == 0x9c) {
-                            const bool b = Boolean(raw_a);
-                            Push(Number(!b));
-                            break;
-                        }
-                        const BigInt a = NumericBig(raw_a);
-                        if (op == 0x9d) {
-                            Push(Number(!a.IsZero()));
-                            break;
-                        }
-                        const size_t width = raw_a.size();
-                        BigInt out;
-                        if (op == 0x98) out = AddBig(a, BigInt::FromInt(1));
-                        if (op == 0x99) out = SubBig(a, BigInt::FromInt(1));
-                        if (op == 0x9a) out = NegBig(a);
-                        if (op == 0x9b) out = a.neg ? NegBig(a) : a;
-                        Push(out.ToSignedBytes(width));
-                        break;
-                    }
-                    case 0x83: { // MULMOD
-                        const auto raw_m = Pop(), raw_b = Pop(), raw_a = Pop();
-                        step_operands.push_back(MulModSurcharge(
-                            NumericLimbs(raw_a.size()), NumericLimbs(raw_b.size()),
-                            NumericLimbs(raw_m.size())));
-                        const BigInt m = NumericBig(raw_m), b = NumericBig(raw_b),
-                                     a = NumericBig(raw_a);
-                        const Mag mod = ModulusMag(m);
-                        // (|a| * |b|) mod m, then m minus it when exactly one
-                        // operand is negative: the residue of a * b.
-                        Mag r = MulModMag(a.limbs, b.limbs, mod);
-                        if (a.neg != b.neg && !r.empty()) r = SubMag(mod, r);
-                        BigInt out{false, std::move(r)};
-                        out.Normalize();
-                        Push(out.ToSignedBytes(raw_m.size()));
-                        break;
-                    }
-                    case 0xf9: { // MODEXP
-                        const auto raw_e = Pop(), raw_m = Pop(), raw_b = Pop();
-                        const BigInt e = NumericBig(raw_e), m = NumericBig(raw_m),
-                                     b = NumericBig(raw_b);
-                        if (e.neg) throw VmFailure("negative exponent");
-                        const size_t bits = BitLengthMag(e.limbs);
-                        step_operands.push_back(ModExpSurcharge(
-                            NumericLimbs(raw_b.size()), NumericLimbs(raw_m.size()),
-                            bits));
-                        const Mag mod = ModulusMag(m);
-                        const Mag base = ResidueMag(b, mod);
-                        // 1 mod m, which is 0 when m is 1: 0^0 mod m is 1 mod m.
-                        Mag acc = DivModMag(Mag{1}, mod).second;
-                        for (size_t i = bits; i > 0; --i) {
-                            acc = MulModMag(acc, acc, mod);
-                            if ((e.limbs[(i - 1) / 64] >> ((i - 1) % 64)) & 1)
-                                acc = MulModMag(acc, base, mod);
-                        }
-                        BigInt out{false, std::move(acc)};
-                        out.Normalize();
-                        Push(out.ToSignedBytes(raw_m.size()));
-                        break;
-                    }
-                    case 0xfa: { // MODINV
-                        const auto raw_m = Pop(), raw_a = Pop();
-                        step_operands.push_back(ModInvSurcharge(
-                            NumericLimbs(raw_a.size()), NumericLimbs(raw_m.size())));
-                        const BigInt m = NumericBig(raw_m), a = NumericBig(raw_a);
-                        const Mag mod = ModulusMag(m);
-                        // Extended Euclid on (m, a mod m); t is the
-                        // coefficient of a.
-                        BigInt r{false, mod}, next_r{false, ResidueMag(a, mod)};
-                        BigInt t, next_t = BigInt::FromInt(1);
-                        next_r.Normalize();
-                        while (!next_r.IsZero()) {
-                            auto [q, rem] = DivModBig(r, next_r);
-                            BigInt new_t = SubBig(t, MulBig(q, next_t));
-                            t = std::move(next_t);
-                            next_t = std::move(new_t);
-                            r = std::move(next_r);
-                            next_r = std::move(rem);
-                        }
-                        if (CompareMag(r.limbs, Mag{1}) > 0)
-                            throw VmFailure("no modular inverse");
-                        BigInt out{false, ResidueMag(t, mod)};
-                        out.Normalize();
-                        Push(out.ToSignedBytes(raw_m.size()));
-                        break;
-                    }
-                    case 0x9e:
-                    case 0x9f:
-                    case 0xa0:
-                    case 0xa1:
-                    case 0xa2:
-                    case 0xa3:
-                    case 0xa4:
-                    case 0xa5:
-                    case 0xa6:
-                    case 0xa7:
-                    case 0xa8:
-                    case 0xa9:
-                    case 0xaa:
-                    case 0xab:
-                    case 0xac:
-                    case 0xad:
-                    case 0xae: {
-                        const auto raw_b = Pop(), raw_a = Pop();
-                        if (op == 0xa0 || op == 0xa1 || op == 0xa2) {
-                            const size_t limbs_a = std::max<size_t>(
-                                1, (std::min<size_t>(raw_a.size(),
-                                                     VM_MAX_NUMERIC_BYTES) +
-                                    15) /
-                                       16);
-                            const size_t limbs_b = std::max<size_t>(
-                                1, (std::min<size_t>(raw_b.size(),
-                                                     VM_MAX_NUMERIC_BYTES) +
-                                    15) /
-                                       16);
-                            const size_t quad = limbs_a * limbs_b;
-                            if (quad > 1)
-                                step_operands.push_back((quad - 1) * 16);
-                        }
-                        if (op == 0xa4 || op == 0xa5) {
-                            const bool b = Boolean(raw_b), a = Boolean(raw_a);
-                            Push(Number(op == 0xa4 ? (a && b) : (a || b)));
-                            break;
-                        }
-                        const BigInt b = NumericBig(raw_b), a = NumericBig(raw_a);
-                        if (op >= 0xa6 && op <= 0xac) {
-                            const int cmp = CompareBig(a, b);
-                            bool flag = false;
-                            if (op == 0xa6 || op == 0xa7) flag = (cmp == 0);
-                            if (op == 0xa8) flag = (cmp != 0);
-                            if (op == 0xa9) flag = (cmp < 0);
-                            if (op == 0xaa) flag = (cmp > 0);
-                            if (op == 0xab) flag = (cmp <= 0);
-                            if (op == 0xac) flag = (cmp >= 0);
-                            Push(Number(flag));
-                            if (op == 0xa7) {
-                                if (!Boolean(Pop()))
-                                    throw VmFailure("NUMEQUALVERIFY false");
-                                step_operands.pop_back();
-                                step_results.pop_back();
-                            }
-                            break;
-                        }
-                        const size_t width = std::max(raw_a.size(), raw_b.size());
-                        if (op == 0x9e) {
-                            Push(AddBig(a, b).ToSignedBytes(width));
-                            break;
-                        }
-                        if (op == 0x9f) {
-                            Push(SubBig(a, b).ToSignedBytes(width));
-                            break;
-                        }
-                        if (op == 0xa0) {
-                            const BigInt prod = MulBig(a, b);
-                            const size_t out_width = std::max(width, prod.MinimalSignedWidth());
-                            if (out_width > VM_MAX_MUL_BYTES)
-                                throw VmFailure("int128 overflow");
-                            Push(prod.ToSignedBytes(out_width));
-                            break;
-                        }
-                        if (op == 0xa1 || op == 0xa2) {
-                            auto [q, r] = DivModBig(a, b);
-                            (void)q.ToSignedBytes(width, "invalid division");
-                            Push((op == 0xa1 ? q : r).ToSignedBytes(width, "invalid division"));
-                            break;
-                        }
-                        if (op == 0xa3) {
-                            const size_t a_width = raw_a.size();
-                            const Int shift = b.ToClampedInt128();
-                            const Int max_bits = Int(a_width) * 8;
-                            BigInt out;
-                            if (shift >= max_bits) {
-                                if (!a.IsZero()) throw VmFailure("MULPOW2 overflow");
-                            } else if (shift >= 0) {
-                                out.neg = a.neg;
-                                out.limbs = ShlMag(a.limbs, size_t(shift));
-                                out.Normalize();
-                            } else if (shift > -max_bits) {
-                                out.neg = a.neg;
-                                out.limbs = ShrMag(a.limbs, size_t(-shift));
-                                out.Normalize();
-                            }
-                            Push(out.ToSignedBytes(a_width, "MULPOW2 overflow"));
-                            break;
-                        }
-                        if (op == 0xad) {
-                            Push((CompareBig(a, b) <= 0 ? a : b).ToSignedBytes(width));
-                            break;
-                        }
-                        if (op == 0xae) {
-                            Push((CompareBig(a, b) >= 0 ? a : b).ToSignedBytes(width));
-                            break;
-                        }
-                        break;
-                    }
-                    case 0xaf: {
-                        const BigInt high = NumericBig(Pop());
-                        const BigInt low = NumericBig(Pop());
-                        const BigInt value = NumericBig(Pop());
-                        Push(Number(CompareBig(low, value) <= 0 && CompareBig(value, high) < 0));
-                        break;
-                    }
-                    case 0xb0:
-                    case 0xb1: {
-                        const UInt carry = CarryInput(Pop());
-                        const auto raw_b = Pop(), raw_a = Pop();
-                        if (raw_a.size() > VM_MAX_NUMERIC_BYTES ||
-                            raw_b.size() > VM_MAX_NUMERIC_BYTES)
-                            throw VmFailure("operand is not U");
-                        const size_t width = std::max<size_t>(
-                            VM_MIN_NUMERIC_BYTES, std::max(raw_a.size(), raw_b.size()));
-                        VmBytes out(width, 0);
-                        bool flag = false;
-                        if (op == 0xb0) {
-                            uint16_t c = uint16_t(carry);
-                            for (size_t j = 0; j < width; ++j) {
-                                const uint16_t aj = j < raw_a.size() ? raw_a[j] : 0;
-                                const uint16_t bj = j < raw_b.size() ? raw_b[j] : 0;
-                                const uint16_t s = aj + bj + c;
-                                out[j] = uint8_t(s & 0xff);
-                                c = s >> 8;
-                            }
-                            flag = (c != 0);
-                        } else {
-                            int16_t b_in = int16_t(carry);
-                            for (size_t j = 0; j < width; ++j) {
-                                const int16_t aj = j < raw_a.size() ? raw_a[j] : 0;
-                                const int16_t bj = j < raw_b.size() ? raw_b[j] : 0;
-                                const int16_t d = aj - bj - b_in;
-                                out[j] = uint8_t(d & 0xff);
-                                b_in = d < 0 ? 1 : 0;
-                            }
-                            flag = (b_in != 0);
-                        }
-                        Push(std::move(out));
-                        Push(Number(flag));
-                        break;
-                    }
-                    case 0xb2: {
-                        const auto raw_b = Pop(), raw_a = Pop();
-                        if (raw_a.size() > VM_MAX_NUMERIC_BYTES ||
-                            raw_b.size() > VM_MAX_NUMERIC_BYTES)
-                            throw VmFailure("operand is not U");
-                        const size_t limbs_a = std::max<size_t>(
-                            1, (raw_a.size() + 15) / 16);
-                        const size_t limbs_b = std::max<size_t>(
-                            1, (raw_b.size() + 15) / 16);
-                        const size_t quad = limbs_a * limbs_b;
-                        if (quad > 1) step_operands.push_back((quad - 1) * 16);
-                        const size_t width = std::max<size_t>(
-                            VM_MIN_NUMERIC_BYTES, std::max(raw_a.size(), raw_b.size()));
-                        const Mag prod =
-                            MulMag(MagFromUnsignedBytes(raw_a), MagFromUnsignedBytes(raw_b));
-                        const VmBytes full = MagToUnsignedBytes(prod, 2 * width);
-                        VmBytes low(full.begin(), full.begin() + width);
-                        VmBytes high(full.begin() + width, full.end());
-                        Push(std::move(high));
-                        Push(std::move(low));
-                        break;
-                    }
-                    case 0xb3: {
-                        const auto raw_a = Pop();
-                        const size_t limbs = std::max<size_t>(
-                            1, (std::min<size_t>(raw_a.size(),
-                                                 VM_MAX_NUMERIC_BYTES) +
-                                15) /
-                                   16);
-                        if (limbs > 1)
-                            step_operands.push_back((limbs * limbs - 1) * 16);
-                        Push(Number(Log2Q64(NumericBig(raw_a))));
-                        break;
-                    }
-                    case 0xb4: {
-                        const auto raw_a = Pop();
-                        const size_t limbs = std::max<size_t>(
-                            1, (std::min<size_t>(raw_a.size(),
-                                                 VM_MAX_NUMERIC_BYTES) +
-                                15) /
-                                   16);
-                        if (limbs > 1)
-                            step_operands.push_back((limbs * limbs - 1) * 16);
-                        const BigInt root = IntegerSqrt(NumericBig(raw_a));
-                        Push(root.ToSignedBytes(raw_a.size()));
-                        break;
-                    }
-                    case 0xbd:   // CHECKDATASIG
-                    case 0xc6: { // CHECKDATASIGVERIFY
-                        // signature message key N(algorithm)
-                        const Int algorithm = Numeric(Pop());
-                        const auto key = Pop();
-                        const auto message = Pop();
-                        const auto signature = Pop();
-                        if (algorithm < 0 || algorithm > 9)
-                            throw VmFailure("CHECKDATASIG algorithm");
-                        step_selector = algorithm;
-                        if (algorithm <= 6 && message.size() != 32)
-                            throw VmFailure("CHECKDATASIG message width");
-                        const bool verified =
-                            CheckDataSignature(uint8_t(algorithm), key,
-                                               message, signature, op == 0xc6);
-                        if (op == 0xbd)
-                            Push(Number(verified));
-                        else if (!verified)
-                            throw VmFailure("CHECKDATASIGVERIFY false");
-                        break;
-                    }
-                    case 0xb5: { // WOTS_PK: sig msg pk_seed adrs_base N(params) -> pk_out
-                        const Int raw_params = Numeric(Pop());
-                        const VmBytes adrs_base = Pop();
-                        const VmBytes pk_seed = Pop();
-                        const VmBytes msg = Pop();
-                        const VmBytes sig = Pop();
-                        const auto decoded = DecodeWotsPkParams(raw_params);
-                        if (!decoded) throw VmFailure("WOTS_PK parameters");
-                        const WotsPkParams &p = *decoded;
-                        if (p.mode == 2) {
-                            if (!pk_seed.empty() || !adrs_base.empty() ||
-                                msg.size() != 32 || sig.size() != p.L * 32)
-                                throw VmFailure("WOTS_PK input framing");
-                        } else {
-                            if (pk_seed.size() != p.n || adrs_base.size() != 22)
-                                throw VmFailure("WOTS_PK input framing");
-                            for (size_t i = 14; i < 22; ++i)
-                                if (adrs_base[i] != 0)
-                                    throw VmFailure("WOTS_PK adrs tail");
-                            if (p.mode == 0) {
-                                if (adrs_base[9] > 254 || msg.size() != p.n ||
-                                    sig.size() != p.L * p.n)
-                                    throw VmFailure("WOTS_PK input framing");
-                            } else {
-                                if (adrs_base[9] > 249 || msg.size() != 32 ||
-                                    sig.size() != 2 + p.L * p.n)
-                                    throw VmFailure("WOTS_PK input framing");
-                            }
-                        }
-
-                        CSHA256 sha_mid;
-                        blake3_hasher b3_mid{};
-                        if (p.mode != 2) {
-                            std::array<uint8_t, 64> seed_pad{};
-                            std::memcpy(seed_pad.data(), pk_seed.data(), p.n);
-                            if (p.hash_alg == 0) {
-                                sha_mid.Write(seed_pad.data(), seed_pad.size());
-                            } else {
-                                b3_mid = InitBlake3SeedMidstate(seed_pad);
-                            }
-                        }
-                        auto hash_mid = [&](const uint8_t *data, size_t len,
-                                            uint8_t *out32) {
-                            if (p.hash_alg == 0) {
-                                CSHA256 h = sha_mid;
-                                h.Write(data, len);
-                                h.Finalize(out32);
-                            } else {
-                                blake3_hasher h = b3_mid;
-                                blake3_hasher_update(&h, data, len);
-                                blake3_hasher_finalize(&h, out32, p.n);
-                            }
-                        };
-                        auto hash_plain = [&](const uint8_t *data, size_t len,
-                                              uint8_t *out32) {
-                            if (p.hash_alg == 0) {
-                                CSHA256 h;
-                                h.Write(data, len);
-                                h.Finalize(out32);
-                            } else {
-                                blake3_hasher h;
-                                blake3_hasher_init(&h);
-                                blake3_hasher_update(&h, data, len);
-                                blake3_hasher_finalize(&h, out32, 32);
-                            }
-                        };
-
-                        std::vector<uint16_t> indexes;
-                        if (p.mode == 1) {
-                            std::array<uint8_t, 52> grind{};
-                            std::memcpy(grind.data(), adrs_base.data(), 9);
-                            grind[9] = uint8_t(adrs_base[9] + 6);
-                            std::memcpy(grind.data() + 10, msg.data(), 32);
-                            // bytes 42..49 are zero
-                            grind[50] = sig[0];
-                            grind[51] = sig[1];
-                            uint8_t hashed[32];
-                            hash_mid(grind.data(), grind.size(), hashed);
-                            indexes = Base2b(
-                                std::span<const uint8_t>(hashed, p.n), p.b, p.L);
-                            size_t idx_sum = 0;
-                            for (uint16_t d : indexes) idx_sum += d;
-                            if (idx_sum != p.target_sum)
-                                throw VmFailure("WOTS_PK constant-sum mismatch");
-                        } else {
-                            indexes = Base2b(msg, p.b, p.len1);
-                            size_t msg_sum = 0;
-                            for (uint16_t d : indexes) msg_sum += d;
-                            const size_t cs =
-                                p.len1 * size_t(p.w - 1) - msg_sum;
-                            indexes.resize(p.L);
-                            const uint16_t mask = uint16_t(p.w - 1);
-                            for (size_t i = 0; i < p.len2; ++i)
-                                indexes[p.len1 + p.len2 - 1 - i] =
-                                    uint16_t((cs >> (p.b * i)) & mask);
-                        }
-
-                        const size_t sig_offset = p.mode == 1 ? 2 : 0;
-                        VmBytes tips(p.L * p.n);
-                        size_t actual_steps = 0;
-                        if (p.mode == 2) {
-                            for (size_t i = 0; i < p.L; ++i) {
-                                uint8_t node[32];
-                                std::memcpy(node,
-                                            sig.data() + sig_offset + i * 32,
-                                            32);
-                                for (uint32_t j = indexes[i];
-                                     j < uint32_t(p.w - 1); ++j) {
-                                    uint8_t next[32];
-                                    hash_plain(node, 32, next);
-                                    std::memcpy(node, next, 32);
-                                    ++actual_steps;
-                                }
-                                std::memcpy(tips.data() + i * 32, node, 32);
-                            }
-                        } else {
-                            std::array<uint8_t, 22 + 32> step_buf{};
-                            std::memcpy(step_buf.data(), adrs_base.data(), 22);
-                            const size_t step_len = 22 + p.n;
-                            for (size_t i = 0; i < p.L; ++i) {
-                                std::memcpy(step_buf.data() + 22,
-                                            sig.data() + sig_offset + i * p.n,
-                                            p.n);
-                                step_buf[14] = uint8_t(i >> 24);
-                                step_buf[15] = uint8_t(i >> 16);
-                                step_buf[16] = uint8_t(i >> 8);
-                                step_buf[17] = uint8_t(i);
-                                for (uint32_t j = indexes[i];
-                                     j < uint32_t(p.w - 1); ++j) {
-                                    step_buf[18] = uint8_t(j >> 24);
-                                    step_buf[19] = uint8_t(j >> 16);
-                                    step_buf[20] = uint8_t(j >> 8);
-                                    step_buf[21] = uint8_t(j);
-                                    uint8_t next[32];
-                                    hash_mid(step_buf.data(), step_len, next);
-                                    std::memcpy(step_buf.data() + 22, next, p.n);
-                                    ++actual_steps;
-                                }
-                                std::memcpy(tips.data() + i * p.n,
-                                            step_buf.data() + 22, p.n);
-                            }
-                        }
-
-                        VmBytes pk_out(p.n);
-                        uint8_t digest[32];
-                        if (p.mode == 2) {
-                            hash_plain(tips.data(), tips.size(), digest);
-                        } else {
-                            std::array<uint8_t, 22> pk_adrs{};
-                            std::memcpy(pk_adrs.data(), adrs_base.data(), 22);
-                            pk_adrs[9] = uint8_t(adrs_base[9] + 1);
-                            std::memset(pk_adrs.data() + 14, 0, 8);
-                            if (p.hash_alg == 0) {
-                                CSHA256 h = sha_mid;
-                                h.Write(pk_adrs.data(), pk_adrs.size());
-                                h.Write(tips.data(), tips.size());
-                                h.Finalize(digest);
-                            } else {
-                                blake3_hasher h = b3_mid;
-                                blake3_hasher_update(&h, pk_adrs.data(),
-                                                     pk_adrs.size());
-                                blake3_hasher_update(&h, tips.data(),
-                                                     tips.size());
-                                blake3_hasher_finalize(&h, digest, p.n);
-                            }
-                        }
-                        std::memcpy(pk_out.data(), digest, p.n);
-                        Push(std::move(pk_out));
-                        const size_t exec_steps =
-                            actual_steps + p.c_T + (p.mode == 1 ? 1 : 0);
-                        Charge(RawMul(WotsPkStepCost(p, cost_profile, false),
-                                      exec_steps));
-                        break;
-                    }
-                    case 0xb6: { // TWEAK_MERKLE: leaf auth_path pk_seed adrs_base N(params) -> root
-                        const Int raw_params = Numeric(Pop());
-                        const VmBytes adrs_base = Pop();
-                        const VmBytes pk_seed = Pop();
-                        const VmBytes auth_path = Pop();
-                        const VmBytes leaf = Pop();
-                        const auto decoded = DecodeTweakMerkleParams(raw_params);
-                        if (!decoded) throw VmFailure("TWEAK_MERKLE parameters");
-                        const TweakMerkleParams &p = *decoded;
-                        if (leaf.size() != p.n || pk_seed.size() != p.n ||
-                            adrs_base.size() != 22 ||
-                            auth_path.size() % p.n != 0)
-                            throw VmFailure("TWEAK_MERKLE input framing");
-                        const size_t k = auth_path.size() / p.n;
-                        if (k > 255) throw VmFailure("TWEAK_MERKLE depth");
-                        uint64_t start_height = 0;
-                        uint64_t start_index = 0;
-                        if (p.adrs_mode == 0) {
-                            start_height = adrs_base[0];
-                            for (size_t i = 0; i < 8; ++i)
-                                start_index =
-                                    (start_index << 8) | adrs_base[1 + i];
-                            if (start_height + k > 255)
-                                throw VmFailure("TWEAK_MERKLE height overflow");
-                        } else {
-                            for (size_t i = 0; i < 4; ++i) {
-                                start_height =
-                                    (start_height << 8) | adrs_base[14 + i];
-                                start_index =
-                                    (start_index << 8) | adrs_base[18 + i];
-                            }
-                            if (start_height + k > UINT32_MAX)
-                                throw VmFailure("TWEAK_MERKLE height overflow");
-                        }
-
-                        std::array<uint8_t, 64> seed_pad{};
-                        std::memcpy(seed_pad.data(), pk_seed.data(), p.n);
-                        CSHA256 sha_mid;
-                        blake3_hasher b3_mid{};
-                        if (p.hash_alg == 0) {
-                            sha_mid.Write(seed_pad.data(), seed_pad.size());
-                        } else {
-                            b3_mid = InitBlake3SeedMidstate(seed_pad);
-                        }
-                        auto hash_mid = [&](const uint8_t *data, size_t len,
-                                            uint8_t *out32) {
-                            if (p.hash_alg == 0) {
-                                CSHA256 h = sha_mid;
-                                h.Write(data, len);
-                                h.Finalize(out32);
-                            } else {
-                                blake3_hasher h = b3_mid;
-                                blake3_hasher_update(&h, data, len);
-                                blake3_hasher_finalize(&h, out32, p.n);
-                            }
-                        };
-
-                        std::array<uint8_t, 32> node{};
-                        std::memcpy(node.data(), leaf.data(), p.n);
-                        std::array<uint8_t, 22 + 64> buf{};
-                        std::memcpy(buf.data(), adrs_base.data(), 22);
-                        if (p.hash_leaf) {
-                            std::memcpy(buf.data() + 22, node.data(), p.n);
-                            uint8_t next[32];
-                            hash_mid(buf.data(), 22 + p.n, next);
-                            std::memcpy(node.data(), next, p.n);
-                        }
-                        for (size_t j = 0; j < k; ++j) {
-                            const uint8_t *sibling = auth_path.data() + j * p.n;
-                            const bool right =
-                                (j < 64) && (((start_index >> j) & 1u) != 0);
-                            const uint64_t h_next = start_height + j + 1;
-                            const uint64_t idx_next =
-                                (j + 1 < 64) ? (start_index >> (j + 1)) : 0;
-                            if (p.adrs_mode == 0) {
-                                buf[0] = uint8_t(h_next);
-                                for (size_t b = 0; b < 8; ++b)
-                                    buf[1 + b] =
-                                        uint8_t(idx_next >> (56 - 8 * b));
-                            } else {
-                                for (size_t b = 0; b < 4; ++b) {
-                                    buf[14 + b] =
-                                        uint8_t(h_next >> (24 - 8 * b));
-                                    buf[18 + b] =
-                                        uint8_t(idx_next >> (24 - 8 * b));
-                                }
-                            }
-                            if (right) {
-                                std::memcpy(buf.data() + 22, sibling, p.n);
-                                std::memcpy(buf.data() + 22 + p.n, node.data(),
-                                            p.n);
-                            } else {
-                                std::memcpy(buf.data() + 22, node.data(), p.n);
-                                std::memcpy(buf.data() + 22 + p.n, sibling,
-                                            p.n);
-                            }
-                            uint8_t next[32];
-                            hash_mid(buf.data(), 22 + 2 * p.n, next);
-                            std::memcpy(node.data(), next, p.n);
-                        }
-                        Push(VmBytes(node.begin(), node.begin() + p.n));
-                        Charge(RawMul(
-                            TweakMerkleStepCost(p, cost_profile, false),
-                            k + (p.hash_leaf ? 1 : 0)));
-                        break;
-                    }
-                    case 0xb8:
-                    case 0xb9: {
-                        VmBytes digest = Sha256(Pop());
-                        if (op == 0xb9) digest = Sha256(digest);
-                        Push(std::move(digest));
-                        break;
-                    }
-                    case 0x84: // SHA3_256
-                        Push(Sha3_256Digest(Pop()));
-                        break;
-                    case 0xb7: // KECCAK256
-                        Push(Keccak256Digest(Pop()));
-                        break;
-                    case 0xba:
-                        Push(Blake3(Pop()));
-                        break;
-                    case 0xbe: {
-                        VmBytes script = Pop();
-                        Hash leaf = BranchLeaf(script);
-                        Push(VmBytes(leaf.begin(), leaf.end()));
-                        break;
-                    }
-                    case 0xbf: {
-                        auto b = Pop(), a = Pop();
-                        if (a.size() != 32 || b.size() != 32)
-                            throw VmFailure("NODEHASH width");
-                        Hash ah{}, bh{};
-                        std::copy(a.begin(), a.end(), ah.begin());
-                        std::copy(b.begin(), b.end(), bh.begin());
-                        Hash node = BranchNode(ah, bh);
-                        Push(VmBytes(node.begin(), node.end()));
-                        break;
-                    }
-                    case 0xc0:
-                    case 0xc1: {
-                        const Int selected = Numeric(Pop());
-                        if (selected < 0 || selected > 3)
-                            throw VmFailure("Merkle hash selector");
-                        const auto proof = Pop();
-                        const bool indexed = op == 0xc1;
-                        VmBytes key;
-                        if (indexed) key = Pop();
-                        const auto leaf = Pop();
-                        if (leaf.size() != 32 || proof.size() % 32 ||
-                            (!indexed && proof.size() / 32 > 64) ||
-                            (indexed && (key.empty() || key.size() > 32 ||
-                                         proof.size() / 32 > 8 * key.size())))
-                            throw VmFailure("Merkle proof framing");
-                        Hash acc{};
-                        std::copy(leaf.begin(), leaf.end(), acc.begin());
-                        for (size_t layer = 0; layer < proof.size() / 32;
-                             ++layer) {
-                            Hash sibling{};
-                            std::copy_n(proof.begin() + 32 * layer, 32,
-                                        sibling.begin());
-                            const bool right = indexed
-                                ? ((key[layer / 8] >> (layer % 8)) & 1)
-                                : LessHashLittleEndian(sibling, acc);
-                            const Hash &left = right ? sibling : acc;
-                            const Hash &other = right ? acc : sibling;
-                            acc = MerkleStep(uint8_t(selected), indexed,
-                                             uint16_t(layer), left, other);
-                        }
-                        Push(VmBytes(acc.begin(), acc.end()));
-                        Charge(RawMul(MerkleStepCost(selected),
-                                      proof.size() / 32));
-                        break;
-                    }
-                    case 0xc2: {
-                        const Int selected = Numeric(Pop());
-                        if (selected < 0 || selected > 2)
-                            throw VmFailure("SIGHASH mode");
-                        const auto &ctx = Context();
-                        if ((selected &&
-                             ctx.tx.inputs[ctx.input_index].flags == 3) ||
-                            (selected == 2 &&
-                             ctx.input_index >= ctx.tx.outputs.size()))
-                            throw VmFailure("SIGHASH invocation mode");
-                        Hash message;
-                        std::string error;
-                        if (!SigningMessage(*prepared_signing, ctx.input_index,
-                                            ctx.witness_index, uint8_t(selected),
-                                            ctx.positive_delta, message, error))
-                            throw VmFailure("SIGHASH message unavailable",
-                                            VmStatus::OperationalError);
-                        Push(VmBytes(message.begin(), message.end()));
-                        break;
-                    }
-                    case 0xbb:   // CHECKSIG
-                    case 0xbc: { // CHECKSIGVERIFY
-                        auto key = Pop(), signature = Pop();
-                        // CHECKSIGVERIFY's check may go to the batch. So may
-                        // a CHECKSIG that is the script's last instruction:
-                        // its result is the final stack, and false fails
-                        // the script there as surely as the batch does. The
-                        // result, the error class and the charge are those
-                        // of any CHECKSIG.
-                        const SigCheck checked = CheckTransactionSignature(
-                            key, signature,
-                            op == 0xbc || i + 1 == code.size());
-                        if (op == 0xbc) {
-                            if (checked == SigCheck::False)
-                                throw VmFailure("CHECKSIGVERIFY false");
-                        } else {
-                            Push(Number(checked == SigCheck::False ? 0 : 1));
-                        }
-                        break;
-                    }
-                    case 0xc4:   // CHECKMULTISIG
-                    case 0xc5: { // CHECKMULTISIGVERIFY
-                        // bitfield sig_1..sig_m key_1..key_n N(m) N(n).
-                        // Bit i of the bitfield (byte i/8, bit i%8) selects
-                        // key_(i+1); the signatures answer the selected keys
-                        // in ascending key order. Each pair goes through
-                        // CHECKSIG's own check. CHECKMULTISIG pushes true
-                        // when all m verify and false otherwise;
-                        // CHECKMULTISIGVERIFY pushes nothing and fails the
-                        // script unless all m verify, so its checks may go
-                        // to the batch.
-                        const Int n = Numeric(Pop());
-                        const Int m = Numeric(Pop());
-                        if (n < 1 || n > Int(VM_CHECKMULTISIG_MAX_KEYS) ||
-                            m < 1 || m > n)
-                            throw VmFailure("CHECKMULTISIG counts");
-                        step_selector = m;
-                        Require(size_t(n) + size_t(m) + 1);
-                        std::vector<VmBytes> keys(static_cast<size_t>(n));
-                        for (size_t k = keys.size(); k-- > 0;) keys[k] = Pop();
-                        std::vector<VmBytes> signatures(static_cast<size_t>(m));
-                        for (size_t k = signatures.size(); k-- > 0;)
-                            signatures[k] = Pop();
-                        const VmBytes bitfield = Pop();
-                        for (const auto &key : keys)
-                            if (key.size() != 32)
-                                throw VmFailure("CHECKMULTISIG key width");
-                        if (bitfield.size() != (keys.size() + 7) / 8)
-                            throw VmFailure("CHECKMULTISIG bitfield width");
-                        size_t selected = 0;
-                        for (size_t bit = 0; bit < 8 * bitfield.size(); ++bit) {
-                            if (!((bitfield[bit / 8] >> (bit % 8)) & 1))
-                                continue;
-                            if (bit >= keys.size())
-                                throw VmFailure("CHECKMULTISIG bitfield range");
-                            ++selected;
-                        }
-                        if (selected != signatures.size())
-                            throw VmFailure("CHECKMULTISIG bitfield count");
-                        // Every selected pair is checked, so a malformed
-                        // selected key is a script error even after a
-                        // signature that does not verify. As for CHECKSIG,
-                        // a CHECKMULTISIG that is the script's last
-                        // instruction may leave its checks to the batch:
-                        // its result is the final stack.
-                        const bool deferrable =
-                            op == 0xc5 || i + 1 == code.size();
-                        bool result = true;
-                        size_t next = 0;
-                        for (size_t k = 0; k < keys.size(); ++k) {
-                            if (!((bitfield[k / 8] >> (k % 8)) & 1)) continue;
-                            if (CheckTransactionSignature(
-                                    keys[k], signatures[next++], deferrable) ==
-                                SigCheck::False)
-                                result = false;
-                        }
-                        if (op == 0xc4)
-                            Push(Number(result ? 1 : 0));
-                        else if (!result)
-                            throw VmFailure("CHECKMULTISIGVERIFY false");
-                        break;
-                    }
-                    case 0xfd:   // CHECKDATAMULTISIG
-                    case 0xfe: { // CHECKDATAMULTISIGVERIFY
-                        // bitfield sig_1..sig_m message key_1..key_n N(m)
-                        // N(n) N(algorithm): CHECKMULTISIG's operands with
-                        // the message between signatures and keys, as
-                        // CHECKDATASIG places it, and its algorithm on top.
-                        // The bitfield selects keys as for CHECKMULTISIG; a
-                        // key it does not select is only checked for the
-                        // profile's key size. Each selected pair goes
-                        // through CHECKDATASIG's own checks: a malformed
-                        // selected key is a script error, a signature that
-                        // does not verify (of any size) is false.
-                        const Int algorithm = Numeric(Pop());
-                        const Int n = Numeric(Pop());
-                        const Int m = Numeric(Pop());
-                        if (algorithm < 0 || algorithm > 9)
-                            throw VmFailure("CHECKDATAMULTISIG algorithm");
-                        if (n < 1 || n > Int(VM_CHECKMULTISIG_MAX_KEYS) ||
-                            m < 1 || m > n)
-                            throw VmFailure("CHECKDATAMULTISIG counts");
-                        step_selector = DataMultisigSelector(algorithm, m);
-                        Require(size_t(n) + size_t(m) + 2);
-                        std::vector<VmBytes> keys(static_cast<size_t>(n));
-                        for (size_t k = keys.size(); k-- > 0;) keys[k] = Pop();
-                        const VmBytes message = Pop();
-                        std::vector<VmBytes> signatures(static_cast<size_t>(m));
-                        for (size_t k = signatures.size(); k-- > 0;)
-                            signatures[k] = Pop();
-                        const VmBytes bitfield = Pop();
-                        if (algorithm <= 6 && message.size() != 32)
-                            throw VmFailure("CHECKDATAMULTISIG message width");
-                        const size_t key_bytes =
-                            DataKeyBytes(uint8_t(algorithm));
-                        for (const auto &key : keys)
-                            if (key.size() != key_bytes)
-                                throw VmFailure("CHECKDATAMULTISIG key width");
-                        if (bitfield.size() != (keys.size() + 7) / 8)
-                            throw VmFailure(
-                                "CHECKDATAMULTISIG bitfield width");
-                        size_t selected = 0;
-                        for (size_t bit = 0; bit < 8 * bitfield.size(); ++bit) {
-                            if (!((bitfield[bit / 8] >> (bit % 8)) & 1))
-                                continue;
-                            if (bit >= keys.size())
-                                throw VmFailure(
-                                    "CHECKDATAMULTISIG bitfield range");
-                            ++selected;
-                        }
-                        if (selected != signatures.size())
-                            throw VmFailure("CHECKDATAMULTISIG bitfield count");
-                        // Every selected pair is checked, so a malformed
-                        // selected key is a script error even after a
-                        // signature that does not verify. Only the VERIFY
-                        // form defers, as CHECKDATASIGVERIFY does: BIP340
-                        // and Ed25519 to the batch, the ECDSA profiles to
-                        // the deferred checks, ML-DSA never.
-                        const bool deferrable =
-                            op == VM_CHECKDATAMULTISIGVERIFY;
-                        bool result = true;
-                        size_t next = 0;
-                        for (size_t k = 0; k < keys.size(); ++k) {
-                            if (!((bitfield[k / 8] >> (k % 8)) & 1)) continue;
-                            if (!CheckDataSignature(uint8_t(algorithm), keys[k],
-                                                    message, signatures[next++],
-                                                    deferrable))
-                                result = false;
-                        }
-                        if (op == VM_CHECKDATAMULTISIG)
-                            Push(Number(result ? 1 : 0));
-                        else if (!result)
-                            throw VmFailure("CHECKDATAMULTISIGVERIFY false");
-                        break;
-                    }
-                    case 0xc3: { // STATEHASH: item_1..item_k N(k) -> Hash32
-                        const Int k = Numeric(Pop());
-                        if (k < 0 || k > Int(VM_STATEHASH_MAX_ITEMS))
-                            throw VmFailure("STATEHASH item count");
-                        Require(size_t(k));
-                        std::vector<VmBytes> items(static_cast<size_t>(k));
-                        for (size_t i = size_t(k); i-- > 0;) items[i] = Pop();
-                        // Charge the CompactSize framing on top of the items.
-                        if (tracking_step)
-                            step_operands.push_back(
-                                StateHashFramingBytes(items));
-                        const Hash digest = ContractStateHash(items);
-                        Push(VmBytes(digest.begin(), digest.end()));
-                        break;
-                    }
-                    case 0xc7: { // SMT_ROOT: leaf32 key32 mask32 siblings -> root32
-                        const auto siblings = Pop();
-                        const auto mask = Pop();
-                        const auto key = Pop();
-                        const auto leaf = Pop();
-                        if (leaf.size() != 32 || key.size() != 32 ||
-                            mask.size() != 32)
-                            throw VmFailure("SMT_ROOT operand width");
-                        size_t popcount = 0;
-                        for (uint8_t byte : mask)
-                            popcount += std::popcount(byte);
-                        if (siblings.size() != 32 * popcount)
-                            throw VmFailure("SMT_ROOT sibling length");
-                        const auto &empty = EmptySmtNodes();
-                        Hash acc{};
-                        std::copy(leaf.begin(), leaf.end(), acc.begin());
-                        size_t sib_offset = 0;
-                        for (size_t s = 0; s < 256; ++s) {
-                            const bool key_bit =
-                                ((key[s / 8] >> (s % 8)) & 1) != 0;
-                            const bool mask_bit =
-                                ((mask[s / 8] >> (s % 8)) & 1) != 0;
-                            Hash sibling;
-                            if (mask_bit) {
-                                std::memcpy(sibling.data(),
-                                            siblings.data() + sib_offset, 32);
-                                sib_offset += 32;
-                                if (sibling == empty[s])
-                                    throw VmFailure(
-                                        "SMT_ROOT non-canonical empty sibling");
-                            } else {
-                                sibling = empty[s];
-                            }
-                            const Hash &left = key_bit ? sibling : acc;
-                            const Hash &right = key_bit ? acc : sibling;
-                            acc = SmtNodeHash(uint8_t(s), left, right);
-                        }
-                        Push(VmBytes(acc.begin(), acc.end()));
-                        break;
-                    }
-                    case 0xc8:
-                        Context();
-                        Push(Number(7));
-                        break;
-                    case 0xc9:
-                        Push(Number(input_count));
-                        break;
-                    case 0xca:
-                        Push(Number(output_count));
-                        break;
-                    case 0xcb: {
-                        Context();
-                        Push(Number(mint_count));
-                        break;
-                    }
-                    case 0xcc:
-                        Push(Number(Context().tx.lock >> 8));
-                        break;
-                    case 0xcd:
-                        Push(Number(Context().tx.lock & 255));
-                        break;
-                    case 0xce: {
-                        const auto &ctx = Context();
-                        (void)ctx;
-                        if (!cached_txid)
-                            cached_txid = prepared_signing->Identities().txid;
-                        Push(VmBytes(cached_txid->begin(), cached_txid->end()));
-                        break;
-                    }
-                    case 0xcf: {
-                        const auto &chain = Context().chain_id;
-                        Push(VmBytes(chain.begin(), chain.end()));
-                        break;
-                    }
-                    case 0xd0:
-                        Push(Number(Context().input_index));
-                        break;
-                    case 0x85: // TXREADCOUNT
-                        Push(Number(Context().tx.reads.size()));
-                        break;
-                    case 0x86: { // READCOIN: j field -> item
-                        const Int field = Numeric(Pop());
-                        const Int index = Numeric(Pop());
-                        Push(ReadCoinField(index, field));
-                        break;
-                    }
-                    case 0xd1: {
-                        const auto &tx = Context().tx;
-                        const size_t i =
-                            Index(Numeric(Pop()), tx.inputs.size());
-                        Push(Number(tx.inputs[i].flags));
-                        break;
-                    }
-                    case 0xd2: {
-                        const auto &input = InputAt(Numeric(Pop()));
-                        Push(VmBytes(input.prev_txid.begin(),
-                                     input.prev_txid.end()));
-                        break;
-                    }
-                    case 0xd3:
-                        Push(Number(InputAt(Numeric(Pop())).prev_index));
-                        break;
-                    case 0xd4:
-                        Push(Number(InputAt(Numeric(Pop())).sequence));
-                        break;
-                    case 0xd5: {
-                        const auto &input = InputAt(Numeric(Pop()));
-                        if (input.flags != 1)
-                            throw VmFailure("path index at nonspend input");
-                        Push(Number(input.path_index));
-                        break;
-                    }
-                    case 0xd6:
-                        Push(Number(CoinAt(Numeric(Pop())).value));
-                        break;
-                    case 0xd7: {
-                        const auto &coin = CoinAt(Numeric(Pop()));
-                        Push(coin.HasToken() ? VmBytes(coin.token_id.begin(),
-                                                       coin.token_id.end())
-                                             : VmBytes(32));
-                        break;
-                    }
-                    case 0xd8:
-                        Push(Number(CoinAt(Numeric(Pop())).branches.size()));
-                        break;
-                    case 0xd9: {
-                        const Int branch = Numeric(Pop());
-                        const auto &coin = CoinAt(Numeric(Pop()));
-                        const auto &root =
-                            coin.branches[Index(branch, coin.branches.size())];
-                        Push(VmBytes(root.begin(), root.end()));
-                        break;
-                    }
-                    case 0xda:
-                        Push(Number(CoinAt(Numeric(Pop())).paths.size()));
-                        break;
-                    case 0xdb: {
-                        const Int path = Numeric(Pop());
-                        const auto &coin = CoinAt(Numeric(Pop()));
-                        Push(PathBytes(
-                            coin.paths[Index(path, coin.paths.size())]));
-                        break;
-                    }
-                    case 0xdc: {
-                        // The coin's wire: a legacy coin has its
-                        // LegacyCoinWire (EncodeCoinOutput).
-                        VmBytes encoded;
-                        std::string error;
-                        if (!EncodeCoinOutput(CoinAt(Numeric(Pop())), encoded,
-                                              error))
-                            throw VmFailure("coin encoding unavailable",
-                                            VmStatus::OperationalError);
-                        Push(std::move(encoded));
-                        break;
-                    }
-                    case 0xdd: {
-                        auto root = Pop();
-                        const auto &coin = CoinAt(Numeric(Pop()));
-                        Push(Number(RequiresBranch(coin, root)));
-                        break;
-                    }
-                    case 0xdf: { // INPUTWITNESSARG: i w a -> bytes
-                        const Int a = Numeric(Pop());
-                        const Int w = Numeric(Pop());
-                        const auto &input = InputAt(Numeric(Pop()));
-                        // Any input's arguments are readable (plan I-12).
-                        // A spend has one witness per path slot; a mint has
-                        // exactly witness 0; a coinbase has none.
-                        if (input.flags == 2)
-                            throw VmFailure("witness argument at coinbase input");
-                        if (input.flags == 3 && w != 0)
-                            throw VmFailure("introspection index out of range");
-                        const auto &witness =
-                            input.witnesses[Index(w, input.witnesses.size())];
-                        Push(witness.arguments[Index(
-                            a, witness.arguments.size())]);
-                        break;
-                    }
-                    case 0xde: // UTXOFLAGS
-                        Push(Number(CoinAt(Numeric(Pop())).flags));
-                        break;
-                    case 0xe0:
-                        Push(Number(OutputAt(Numeric(Pop())).flags));
-                        break;
-                    case 0xe1:
-                        Push(Number(OutputAt(Numeric(Pop())).value));
-                        break;
-                    case 0xe2: {
-                        const auto &output = OutputAt(Numeric(Pop()));
-                        Push(output.HasToken()
-                                 ? VmBytes(output.token_id.begin(),
-                                           output.token_id.end())
-                                 : VmBytes(32));
-                        break;
-                    }
-                    case 0xe3:
-                        Push(Number(OutputAt(Numeric(Pop())).branches.size()));
-                        break;
-                    case 0xe4: {
-                        const Int branch = Numeric(Pop());
-                        const auto &output = OutputAt(Numeric(Pop()));
-                        const auto &root = output.branches[
-                            Index(branch, output.branches.size())];
-                        Push(VmBytes(root.begin(), root.end()));
-                        break;
-                    }
-                    case 0xe5:
-                        Push(Number(OutputAt(Numeric(Pop())).paths.size()));
-                        break;
-                    case 0xe6: {
-                        const Int path = Numeric(Pop());
-                        const auto &output = OutputAt(Numeric(Pop()));
-                        Push(PathBytes(output.paths[
-                            Index(path, output.paths.size())]));
-                        break;
-                    }
-                    case 0xe7:
-                        Push(OutputBytes(OutputAt(Numeric(Pop()))));
-                        break;
-                    case 0xe8: {
-                        auto root = Pop();
-                        const auto &output = OutputAt(Numeric(Pop()));
-                        Push(Number(RequiresBranch(output, root)));
-                        break;
-                    }
-                    case 0xe9: {
-                        auto root = Pop();
-                        const auto &output = OutputAt(Numeric(Pop()));
-                        if (root.size() != 32)
-                            throw VmFailure("exclusive root width");
-                        Push(Number(ExclusiveBranch(output, root)));
-                        break;
-                    }
-                    case 0xea: {
-                        auto root = Pop();
-                        const auto &output = OutputAt(Numeric(Pop()));
-                        Push(Number(ContinuesBranch(output, root)));
-                        break;
-                    }
-                    case 0x6c: { // EMITLOG (simulation only)
-                        if (!simulation)
-                            throw VmFailure("EMITLOG is invalid on-chain");
-                        const Int k = Numeric(Pop());
-                        if (k < 0 || k > Int(VM_EMITLOG_MAX_ITEMS))
-                            throw VmFailure("EMITLOG item count");
-                        Require(size_t(k));
-                        std::vector<VmBytes> items(static_cast<size_t>(k));
-                        for (size_t n = items.size(); n-- > 0;)
-                            items[n] = Pop();
-                        simulation->EmitLog(uint32_t(i), std::move(items));
-                        break;
-                    }
-                    case 0xeb: { // ENFORCEOUTPUT
-                        const Int claim = Numeric(Pop());
-                        const VmBytes template_bytes = Pop();
-                        const auto &ctx = Context();
-                        if (!ctx.effects)
-                            throw VmFailure(
-                                "ENFORCEOUTPUT without transaction effects",
-                                true);
-                        if (claim < 0 || claim > Int(UINT64_MAX))
-                            throw VmFailure("ENFORCEOUTPUT claim range");
-                        OutputTemplate t;
-                        std::string error;
-                        if (!ParseOutputTemplate(template_bytes, t, error))
-                            throw VmFailure(error.c_str());
-                        const auto &input = ctx.tx.inputs[ctx.input_index];
-                        const bool mint = input.flags == 3;
-                        if (mint &&
-                            t.paths_mode == OutputTemplate::PATHS_INHERIT)
-                            throw VmFailure("template inherit in mint");
-                        uint64_t expected_value = t.value;
-                        std::vector<VmBytes> popped; // reported by simulation
-                        if (t.value_mode == OutputTemplate::VALUE_FROM_STACK) {
-                            VmBytes raw = Pop();
-                            const Int value = Numeric(raw);
-                            popped.push_back(std::move(raw));
-                            if (value < 0 || value > Int(UINT64_MAX))
-                                throw VmFailure("ENFORCEOUTPUT value range");
-                            expected_value = uint64_t(value);
-                        }
-                        // (slot, root) pins; stack roots pop highest slot
-                        // first, so scripts push them in ascending order.
-                        std::vector<std::pair<size_t, Hash32>> pins;
-                        for (size_t slot = 0, k = 0; slot < 16; ++slot)
-                            if ((t.branch_mask >> slot) & 1)
-                                pins.emplace_back(slot, t.branches[k++]);
-                        for (size_t slot = 16; slot-- > 0;) {
-                            if (!((t.branch_stack_mask >> slot) & 1)) continue;
-                            const VmBytes root = Pop();
-                            if (root.size() != 32)
-                                throw VmFailure("ENFORCEOUTPUT root width");
-                            Hash32 pinned;
-                            std::copy(root.begin(), root.end(), pinned.begin());
-                            pins.emplace_back(slot, pinned);
-                            popped.push_back(root);
-                        }
-                        Hash32 expected_state = t.state_root;
-                        if (t.state_mode == OutputTemplate::STATE_STACK) {
-                            const VmBytes root = Pop();
-                            if (root.size() != 32)
-                                throw VmFailure("ENFORCEOUTPUT state width");
-                            std::copy(root.begin(), root.end(),
-                                      expected_state.begin());
-                            if (expected_state == Hash32{})
-                                throw VmFailure("ENFORCEOUTPUT zero state");
-                            popped.push_back(root);
-                        }
-                        const auto &outputs = ctx.tx.outputs;
-                        size_t first = 0, last = outputs.size();
-                        if (t.output_mode == OutputTemplate::OUTPUT_TEMPLATE) {
-                            if (t.output_index >= outputs.size())
-                                throw VmFailure(
-                                    "introspection index out of range");
-                            first = t.output_index;
-                            last = first + 1;
-                        } else if (t.output_mode ==
-                                   OutputTemplate::OUTPUT_STACK) {
-                            VmBytes raw = Pop();
-                            first = Index(Numeric(raw), outputs.size());
-                            popped.push_back(std::move(raw));
-                            last = first + 1;
-                        }
-                        const Output *coin =
-                            mint ? nullptr : &CoinAt(Int(ctx.input_index));
-                        const Hash32 self_root =
-                            mint ? input.prev_txid
-                                 : coin->branches[coin->paths[input.path_index]
-                                                             [ctx.witness_index]];
-                        auto matches = [&](const Output &out) {
-                            if (out.IsBurn() != t.burn) return false;
-                            switch (t.value_mode) {
-                            case OutputTemplate::VALUE_EXACT:
-                            case OutputTemplate::VALUE_FROM_STACK:
-                                if (out.value != expected_value) return false;
-                                break;
-                            case OutputTemplate::VALUE_MIN:
-                                if (out.value < expected_value) return false;
-                                break;
-                            }
-                            switch (t.token_mode) {
-                            case OutputTemplate::TOKEN_NATIVE:
-                                if (out.HasToken()) return false;
-                                break;
-                            case OutputTemplate::TOKEN_EXACT:
-                                if (t.token_id == Hash32{}
-                                        ? out.HasToken()
-                                        : (!out.HasToken() ||
-                                           out.token_id != t.token_id))
-                                    return false;
-                                break;
-                            case OutputTemplate::TOKEN_SELF:
-                                if (!out.HasToken() ||
-                                    out.token_id != self_root)
-                                    return false;
-                                break;
-                            }
-                            if (t.branch_count &&
-                                out.branches.size() != t.branch_count)
-                                return false;
-                            for (const auto &[slot, root] : pins)
-                                if (slot >= out.branches.size() ||
-                                    out.branches[slot] != root)
-                                    return false;
-                            switch (t.paths_mode) {
-                            case OutputTemplate::OMIT:
-                                // A burn has no paths, so pinned roots are
-                                // compared by slot only.
-                                if (!t.burn)
-                                    for (const auto &pin : pins)
-                                        if (!RequiresBranch(
-                                                out, VmBytes(pin.second.begin(),
-                                                             pin.second.end())))
-                                            return false;
-                                break;
-                            case OutputTemplate::PATHS_EXPLICIT:
-                                if (out.paths != t.paths) return false;
-                                break;
-                            case OutputTemplate::PATHS_INHERIT: {
-                                if (out.paths != coin->paths ||
-                                    out.branches.size() != coin->branches.size())
-                                    return false;
-                                if (!t.wildcard) {
-                                    for (size_t i = 0; i < out.branches.size();
-                                         ++i) {
-                                        const bool pinned = std::any_of(
-                                            pins.begin(), pins.end(),
-                                            [&](const auto &pin) {
-                                                return pin.first == i;
-                                            });
-                                        if (!pinned &&
-                                            out.branches[i] != coin->branches[i])
-                                            return false;
-                                    }
-                                }
-                                break;
-                            }
-                            }
-                            if (t.state_mode == OutputTemplate::STATE_NONE)
-                                return !out.HasState();
-                            return out.HasState() &&
-                                   out.state_root == expected_state;
-                        };
-                        // A flat charge per transaction output, the same
-                        // as the static charge: it covers the scan and the
-                        // claim's phase-2 edges (one per matching output).
-                        Charge(RawMul(cost_profile.opcode[0xeb].per_tx_output,
-                                      output_count));
-                        // The match mask: every output in range the
-                        // template matches. Phase 2 assigns the claim.
-                        std::vector<uint16_t> matched;
-                        for (size_t j = first; j < last; ++j)
-                            if (matches(outputs[j]))
-                                matched.push_back(uint16_t(j));
-                        if (matched.empty() && simulation &&
-                            t.output_mode == OutputTemplate::OUTPUT_ANY) {
-                            // Constructive matching: a draft built from the
-                            // template, with placeholders for free slots.
-                            Output draft;
-                            std::vector<uint8_t> placeholders;
-                            draft.value =
-                                t.value_mode == OutputTemplate::OMIT
-                                    ? uint64_t(claim)
-                                    : expected_value;
-                            if (t.token_mode == OutputTemplate::TOKEN_SELF ||
-                                (t.token_mode == OutputTemplate::TOKEN_EXACT &&
-                                 t.token_id != Hash32{})) {
-                                draft.flags |= OUTPUT_FLAG_HAS_TOKEN;
-                                draft.token_id =
-                                    t.token_mode == OutputTemplate::TOKEN_SELF
-                                        ? self_root
-                                        : t.token_id;
-                            }
-                            const bool inherit =
-                                t.paths_mode == OutputTemplate::PATHS_INHERIT;
-                            size_t count = t.branch_count;
-                            if (inherit) count = coin->branches.size();
-                            if (!count) {
-                                count = 1;
-                                for (const auto &pin : pins)
-                                    count = std::max(count, pin.first + 1);
-                            }
-                            draft.branches.resize(count);
-                            for (size_t slot = 0; slot < count; ++slot) {
-                                const auto pin = std::find_if(
-                                    pins.begin(), pins.end(),
-                                    [&](const auto &p) {
-                                        return p.first == slot;
-                                    });
-                                if (pin != pins.end()) {
-                                    draft.branches[slot] = pin->second;
-                                } else if (inherit && !t.wildcard) {
-                                    draft.branches[slot] = coin->branches[slot];
-                                } else {
-                                    const std::array<uint8_t, 3> id{
-                                        uint8_t(outputs.size()),
-                                        uint8_t(outputs.size() >> 8),
-                                        uint8_t(slot)};
-                                    draft.branches[slot] = TaggedHash(
-                                        HashDomain::SimPlaceholder, id);
-                                    placeholders.push_back(uint8_t(slot));
-                                }
-                            }
-                            if (t.burn) {
-                                draft.flags |= OUTPUT_FLAG_IS_BURN;
-                            } else if (t.paths_mode ==
-                                       OutputTemplate::PATHS_EXPLICIT) {
-                                draft.paths = t.paths;
-                            } else if (inherit) {
-                                draft.paths = coin->paths;
-                            } else {
-                                draft.paths.emplace_back();
-                                for (size_t slot = 0; slot < count; ++slot)
-                                    draft.paths.back().push_back(
-                                        uint8_t(slot));
-                            }
-                            if (t.state_mode != OutputTemplate::STATE_NONE) {
-                                draft.flags |= OUTPUT_FLAG_HAS_STATE;
-                                draft.state_root = expected_state;
-                            }
-                            if (!matches(draft))
-                                throw VmFailure(
-                                    "ENFORCEOUTPUT draft cannot match template");
-                            const size_t found = simulation->AppendDraft(
-                                std::move(draft), template_bytes,
-                                std::move(popped), uint64_t(claim),
-                                std::move(placeholders));
-                            output_count = uint16_t(outputs.size());
-                            matched = {uint16_t(found)}; // the draft
-                        }
-                        if (matched.empty())
-                            throw VmFailure("ENFORCEOUTPUT no matching output");
-                        // Order-free records (I-11): the claim and its match
-                        // mask; nothing is consumed or pushed. A
-                        // state-constraining template authorizes every
-                        // output it matches (each carries exactly the
-                        // expected root).
-                        const uint16_t witness = uint16_t(ctx.witness_index);
-                        if (t.state_mode != OutputTemplate::STATE_NONE)
-                            staged_effects.Add(kStateAuthorizationKind, witness,
-                                               StateAuthorization{matched});
-                        staged_effects.Add(
-                            kOutputClaimsKind, witness,
-                            OutputClaim{uint64_t(claim), std::move(matched)});
-                        break;
-                    }
-                    case 0xec: { // TXTOKENBALANCE: asset -> N(in) N(out)
-                        const VmBytes asset = Pop();
-                        const auto &ctx = Context();
-                        if (asset.size() != 32)
-                            throw VmFailure("token balance asset width");
-                        const VmAssetTotalsMap *totals = nullptr;
-                        if (ctx.prepared) {
-                            totals = &ctx.prepared->AssetTotals();
-                        } else {
-                            if (!local_asset_totals) {
-                                std::string error;
-                                local_asset_totals.emplace();
-                                if (!ComputeVmAssetTotals(ctx.tx, ctx.resolved,
-                                                          *local_asset_totals,
-                                                          error))
-                                    throw VmFailure("asset sum overflow");
-                            }
-                            totals = &*local_asset_totals;
-                        }
-                        Hash32 key;
-                        std::copy(asset.begin(), asset.end(), key.begin());
-                        const auto found = totals->find(key);
-                        const VmAssetTotals value =
-                            found == totals->end() ? VmAssetTotals{}
-                                                   : found->second;
-                        Push(Number(Int(value.inputs)));
-                        Push(Number(Int(value.outputs)));
-                        break;
-                    }
-                    case 0xed: { // STATEVERIFY: Hash32 ->
-                        const VmBytes root = Pop();
-                        const auto &ctx = Context();
-                        if (ctx.tx.inputs[ctx.input_index].flags != 1)
-                            throw VmFailure("STATEVERIFY requires spend");
-                        if (root.size() != 32)
-                            throw VmFailure("STATEVERIFY root width");
-                        const auto &coin = CoinAt(Int(ctx.input_index));
-                        if (!coin.HasState())
-                            throw VmFailure("STATEVERIFY coin lacks state");
-                        if (!std::equal(root.begin(), root.end(),
-                                        coin.state_root.begin()))
-                            throw VmFailure("STATEVERIFY mismatch");
-                        break;
-                    }
-                    case 0xee: { // UTXOSTATEROOT: zeros without HAS_STATE
-                        const auto &coin = CoinAt(Numeric(Pop()));
-                        Push(coin.HasState() ? VmBytes(coin.state_root.begin(),
-                                                       coin.state_root.end())
-                                             : VmBytes(32));
-                        break;
-                    }
-                    case 0xef: { // OUTPUTSTATEROOT: zeros without HAS_STATE
-                        const auto &output = OutputAt(Numeric(Pop()));
-                        Push(output.HasState()
-                                 ? VmBytes(output.state_root.begin(),
-                                           output.state_root.end())
-                                 : VmBytes(32));
-                        break;
-                    }
-                    case 0xf0:
-                        Context();
-                        Push(VmBytes(active_script.begin(), active_script.end()));
-                        break;
-                    case 0xf1:
-                        Push(Number(
-                            Context().tx.inputs[Context().input_index].flags));
-                        break;
-                    case 0xf2: {
-                        const auto &ctx = Context();
-                        const auto &input = ctx.tx.inputs[ctx.input_index];
-                        const Hash &root =
-                            input.flags == 3
-                                ? input.prev_txid
-                                : ctx.resolved[ctx.input_index]->branches
-                                      [ctx.resolved[ctx.input_index]
-                                           ->paths[input.path_index]
-                                                  [ctx.witness_index]];
-                        Push(VmBytes(root.begin(), root.end()));
-                        break;
-                    }
-                    case 0xf3: {
-                        const Int bound = Numeric(Pop());
-                        const Int kind = Numeric(Pop());
-                        const uint64_t lock = Context().tx.lock;
-                        if ((kind != 1 && kind != 2) || bound < 0 ||
-                            bound > Int((uint64_t(1) << 56) - 1) ||
-                            uint8_t(lock) != uint8_t(kind) ||
-                            (lock >> 8) < uint64_t(bound))
-                            throw VmFailure("absolute lock unsatisfied");
-                        break;
-                    }
-                    case 0xf4: {
-                        const Int bound = Numeric(Pop());
-                        const Int kind = Numeric(Pop());
-                        const auto &ctx = Context();
-                        const auto &input = ctx.tx.inputs[ctx.input_index];
-                        const uint32_t sequence = input.sequence;
-                        const bool time_kind = (sequence & (uint32_t(1) << 22)) != 0;
-                        if (input.flags != 1 || (kind != 1 && kind != 2) ||
-                            bound < 0 || bound > 65535 ||
-                            sequence == UINT32_MAX ||
-                            time_kind != (kind == 2) ||
-                            (sequence & 65535) < uint32_t(bound))
-                            throw VmFailure("relative lock unsatisfied");
-                        break;
-                    }
-                    case 0xf5: { // ACTIVEBRANCHINDEX: -1 for a mint
-                        const auto &ctx = Context();
-                        const auto &input = ctx.tx.inputs[ctx.input_index];
-                        if (input.flags == 3) {
-                            Push(Number(-1));
-                            break;
-                        }
-                        const auto &coin = CoinAt(Int(ctx.input_index));
-                        Push(Number(
-                            coin.paths[input.path_index][ctx.witness_index]));
-                        break;
-                    }
-                    case 0xf7: { // BLS_G1_MSM: p_1 s_1 .. p_k s_k N(k) -> G1
-                        const Int k = Numeric(Pop());
-                        if (k < 1 || k > Int(VM_BLS_MSM_MAX_TERMS))
-                            throw VmFailure("BLS_G1_MSM count");
-                        step_selector = k;
-                        Require(2 * size_t(k));
-                        std::vector<VmBytes> items(2 * size_t(k));
-                        for (size_t j = items.size(); j-- > 0;) items[j] = Pop();
-                        std::vector<bls12_381::MsmTerm> terms;
-                        terms.reserve(size_t(k));
-                        for (size_t j = 0; j < items.size(); j += 2)
-                            terms.push_back({items[j], items[j + 1]});
-                        bls12_381::G1Bytes sum;
-                        std::string error;
-                        if (!bls12_381::G1MultiScalarMul(terms, sum, error))
-                            throw VmFailure(error.c_str());
-                        Push(VmBytes(sum.begin(), sum.end()));
-                        break;
-                    }
-                    case 0xf8: { // BLS_PAIRING_CHECK: g1_1 g2_1 .. N(k) -> Boolean
-                        const Int k = Numeric(Pop());
-                        if (k < 1 || k > Int(VM_BLS_PAIRING_MAX_PAIRS))
-                            throw VmFailure("BLS_PAIRING_CHECK count");
-                        step_selector = k;
-                        Require(2 * size_t(k));
-                        std::vector<VmBytes> items(2 * size_t(k));
-                        for (size_t j = items.size(); j-- > 0;) items[j] = Pop();
-                        std::vector<bls12_381::PairingTerm> pairs;
-                        pairs.reserve(size_t(k));
-                        for (size_t j = 0; j < items.size(); j += 2)
-                            pairs.push_back({items[j], items[j + 1]});
-                        bool is_one = false;
-                        std::string error;
-                        if (!bls12_381::PairingProductIsOne(pairs, is_one, error))
-                            throw VmFailure(error.c_str());
-                        Push(Number(is_one ? 1 : 0));
-                        break;
-                    }
-                    case 0xf6: { // ACTIVEWITNESSINDEX: 0 for a mint
-                        const auto &ctx = Context();
-                        Push(Number(ctx.tx.inputs[ctx.input_index].flags == 3
-                                        ? 0
-                                        : ctx.witness_index));
-                        break;
-                    }
-                    default:
-                        throw VmFailure("assigned opcode not implemented",
-                                        true);
-                }
-                tracking_step = false;
-                Charge(OpCost(op, step_operands, step_results, cost_profile,
-                              false, step_selector));
+                if (const unsigned signal = Step(begin, i, active_loops))
+                    return signal;
             }
             return 0;
         }

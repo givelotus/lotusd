@@ -1720,6 +1720,202 @@ class SizePass {
             bounds[i] = VmSizeProbe::Bounds{};
     }
 #endif
+    // Analyze calls itself for each nested branch and loop, and 64 branches must
+    // fit the 512 KiB stack of a macOS thread. So the arms' results are on the
+    // heap, and what a loop (at most two nest) or a plain opcode needs is in a
+    // function of its own.
+
+    // Pops one item from `state` and returns its size bound.
+    [[gnu::noinline]] size_t PopSize(SizeState &state) const {
+        if (!state.known || state.main.empty()) {
+            state = UnknownSizes();
+            return limit;
+        }
+        const size_t bound = state.main.Back();
+        state.main.Pop(arena);
+        return bound;
+    }
+    // Joins the states after the two arms of a branch into `out`.
+    [[gnu::noinline]] void MergeArms(SizeCharge &out, SizeCharge &left,
+                                     const SizeCharge &right) const {
+        if (out.state)
+            out.state = MergeSizes(std::move(left.state), right.state, arena);
+        for (size_t d = 1; d <= 2; ++d)
+            out.exits[d] = MergeSizes(
+                std::move(out.exits[d]),
+                MergeSizes(std::move(left.exits[d]), right.exits[d], arena),
+                arena);
+    }
+    // Prices the loop at `i`, entered in the state `starting`: its share goes to
+    // `part` and `worst`, and `out` gets the states after it.
+    [[gnu::noinline]] void AnalyzeLoop(size_t i, SizeState &starting,
+                                       const Instruction *previous,
+                                       const std::vector<SizeHeight> &entries,
+                                       SizeCharge &out, VmCostUnits &part,
+                                       VmCostUnits &worst) const {
+        const auto &ins = code[i];
+        const VmOpcode op = ins.op;
+        // Keep the numeric minimum even for an empty item in
+        // an untaken arm. The approved price includes one KiB
+        // unit for the count, as it did with a fixed 16 bytes.
+        const size_t count_size =
+            starting.known && !starting.main.empty()
+                ? std::clamp<size_t>(starting.main.Back(),
+                                     VM_MIN_NUMERIC_BYTES,
+                                     VM_MAX_NUMERIC_BYTES)
+                : VM_MAX_NUMERIC_BYTES;
+        SizeState entry = std::move(starting);
+        if (entry.known && !entry.main.empty())
+            entry.main.Pop(arena);
+        else
+            entry = UnknownSizes();
+        SizeState body_start = entry;
+        if (body_start.known) body_start.main.Push(16, arena);
+        auto inner_entries = entries;
+        inner_entries.push_back(HeightOf(entry));
+        auto body = Analyze(i + 1, ins.peer, body_start, inner_entries);
+        auto joined = MergeSizes(body.state, body.exits[1], arena);
+        SizeState post = UnknownSizes();
+        if (joined && SameHeight(*joined, entry)) {
+            SizeState widened;
+            widened.known = true;
+            widened.main = SizeStack::Widen(entry.main, joined->main,
+                                            uint32_t(limit), arena);
+            widened.alt = SizeStack::Widen(entry.alt, joined->alt,
+                                           uint32_t(limit), arena);
+            // The walk is a function of its starting state alone, so
+            // when no bound grew the second walk is the first.
+            SizeCharge second;
+            if (SameSizes(widened, entry, arena)) {
+                second = std::move(body);
+            } else {
+                SizeState second_start = widened;
+                second_start.main.Push(16, arena);
+                second = Analyze(i + 1, ins.peer,
+                                 std::move(second_start), inner_entries);
+            }
+            auto second_joined =
+                MergeSizes(second.state, second.exits[1], arena);
+            bool stable =
+                second_joined && SameHeight(*second_joined, widened);
+            if (stable) {
+                stable =
+                    SizeStack::Leq(second_joined->main, widened.main,
+                                   arena) &&
+                    SizeStack::Leq(second_joined->alt, widened.alt,
+                                   arena);
+            }
+            if (stable) {
+                body = std::move(second);
+                post = *MergeSizes(entry, second_joined, arena);
+            } else {
+                body = std::move(second);
+                body.cost = body.worst;
+                for (auto &exit_state : body.exits)
+                    if (exit_state) exit_state = UnknownSizes();
+#ifdef LOTUS_V2_VM_TEST_INSTRUMENTATION
+                ProbeForget(i + 1, ins.peer);
+#endif
+            }
+        } else if (!joined) {
+            auto merged = MergeSizes(entry, body.exits[1], arena);
+            post = merged ? *merged : UnknownSizes();
+        } else {
+            body.cost = body.worst;
+            for (auto &exit_state : body.exits)
+                if (exit_state) exit_state = UnknownSizes();
+#ifdef LOTUS_V2_VM_TEST_INSTRUMENTATION
+            ProbeForget(i + 1, ins.peer);
+#endif
+        }
+        const size_t bound = LoopBound(previous);
+        const std::array<size_t, 1> loop_operand{count_size};
+        part = OpCost(op, loop_operand, {}, schedule);
+        VmCostUnits iter = CostAdd(OpCost(0x6a, {}, {}, schedule),
+                                   body.cost, schedule);
+        part = CostAdd(part, CostMul(bound, iter, schedule), schedule);
+        worst = RawAdd(
+            Worst(op),
+            RawMul(bound, RawAdd(OpCost(0x6a, {}, {}, schedule, false),
+                                 body.worst)));
+        if (out.state) out.state = std::move(post);
+        for (size_t d = 2; d <= 2; ++d)
+            out.exits[d - 1] = MergeSizes(std::move(out.exits[d - 1]),
+                                          body.exits[d], arena);
+    }
+    // The same for an opcode that is not a branch or a loop.
+    [[gnu::noinline]] void AnalyzeStep(size_t i, SizeState &starting,
+                                       const Instruction *previous,
+                                       const std::vector<SizeHeight> &entries,
+                                       SizeCharge &out, VmCostUnits &part,
+                                       VmCostUnits &worst) const {
+        const auto &ins = code[i];
+        const VmOpcode op = ins.op;
+        if (op == 0x6b || op == 0x6d) {
+            // BREAK pops N(depth) and always exits, so nothing
+            // after it in this sequence is reachable. COND_BREAK
+            // also pops Boolean(cond) beneath the depth and falls
+            // through when it is false. Either way the exit state
+            // is recorded for every depth the instruction can name.
+            const size_t popped = op == 0x6b ? 1 : 2;
+            // The depth is charged at the bound of the stack entry
+            // it is popped from, and the condition likewise.
+            const size_t depth_bound =
+                starting.known && !starting.main.empty()
+                    ? size_t(starting.main.Back())
+                    : limit;
+            const size_t cond_bound =
+                starting.known && starting.main.size() >= 2
+                    ? size_t(starting.main.Get(starting.main.size() - 2))
+                    : limit;
+            // Pop in place: `starting` becomes the state after.
+            if (starting.known && starting.main.size() >= popped) {
+                for (size_t k = 0; k < popped; ++k)
+                    starting.main.Pop(arena);
+            } else {
+                starting = UnknownSizes();
+            }
+            const SizeState &after = starting;
+            const auto literal = LiteralValue(previous);
+            const bool only_one =
+                literal && *literal == 1 && !entries.empty();
+            for (size_t depth = 1; depth <= entries.size(); ++depth) {
+                if (only_one && depth != 1) continue;
+                if (SameHeight(after, entries[entries.size() - depth]))
+                    out.exits[depth] = MergeSizes(
+                        std::move(out.exits[depth]), after, arena);
+                else
+                    out.exits[depth] = MergeSizes(
+                        std::move(out.exits[depth]), UnknownSizes(),
+                        arena);
+            }
+            if (op == 0x6b) {
+                const std::array<size_t, 1> operand{depth_bound};
+                part = OpCost(op, operand, {}, schedule);
+                out.state = std::nullopt;
+            } else {
+                const std::array<size_t, 2> operands{depth_bound,
+                                                     cond_bound};
+                part = OpCost(op, operands, {}, schedule);
+            }
+        } else if (op == 0x65) {
+            const size_t bound =
+                starting.known && !starting.main.empty()
+                    ? size_t(starting.main.Back())
+                    : limit;
+            if (starting.known && !starting.main.empty())
+                starting.main.Pop(arena);
+            else
+                starting = UnknownSizes();
+            const std::array<size_t, 1> operand{bound};
+            part = OpCost(op, operand, {}, schedule);
+        } else {
+            auto changed = Transfer(ins, std::move(starting), previous);
+            part = changed.cost;
+            starting = std::move(changed.state);
+        }
+        worst = Worst(op, previous);
+    }
     // Pricing must take time linear in the script, as its charge is: the
     // state is worked on in place and moved, never copied per instruction,
     // and a loop body is walked a second time only when its first walk
@@ -1742,202 +1938,41 @@ class SizePass {
 #endif
             VmCostUnits part = 0, worst = 0;
             if (op == 0x61 || op == 0x62) {
-                SizeState arm_start = std::move(starting);
-                const size_t condition =
-                    arm_start.known && !arm_start.main.empty()
-                        ? size_t(arm_start.main.Back())
-                        : limit;
-                if (arm_start.known && !arm_start.main.empty())
-                    arm_start.main.Pop(arena);
-                else
-                    arm_start = UnknownSizes();
+                // Popped in place: `starting` becomes the state of both arms.
+                const size_t condition = PopSize(starting);
                 const bool has_else = ins.peer != ins.end;
-                auto left = Analyze(i + 1, ins.peer, arm_start, entries);
-                SizeCharge right;
-                if (has_else)
-                    right = Analyze(ins.peer + 1, ins.end, std::move(arm_start),
-                                    entries);
-                else
-                    right.state = std::move(arm_start);
+                const std::unique_ptr<SizeCharge> left(new SizeCharge(
+                    Analyze(i + 1, ins.peer, starting, entries)));
+                std::unique_ptr<SizeCharge> right;
+                if (has_else) {
+                    right.reset(new SizeCharge(Analyze(
+                        ins.peer + 1, ins.end, std::move(starting), entries)));
+                } else {
+                    right = std::make_unique<SizeCharge>();
+                    right->state = std::move(starting);
+                }
                 const std::array<size_t, 1> condition_bound{condition};
                 part = CostAdd(OpCost(op, condition_bound, {}, schedule),
                                OpCost(0x64, {}, {}, schedule), schedule);
                 if (has_else)
                     part =
                         CostAdd(part, OpCost(0x63, {}, {}, schedule), schedule);
-                part = CostAdd(part, std::max(left.cost, right.cost), schedule);
+                part = CostAdd(part, std::max(left->cost, right->cost), schedule);
                 worst =
                     RawAdd(Worst(op), OpCost(0x64, {}, {}, schedule, false));
                 if (has_else)
                     worst =
                         RawAdd(worst, OpCost(0x63, {}, {}, schedule, false));
-                worst = RawAdd(worst, std::max(left.worst, right.worst));
-                if (out.state)
-                    out.state = MergeSizes(std::move(left.state), right.state,
-                                           arena);
-                for (size_t d = 1; d <= 2; ++d)
-                    out.exits[d] = MergeSizes(
-                        std::move(out.exits[d]),
-                        MergeSizes(std::move(left.exits[d]), right.exits[d],
-                                   arena),
-                        arena);
+                worst = RawAdd(worst, std::max(left->worst, right->worst));
+                MergeArms(out, *left, *right);
                 i = ins.end;
                 previous = nullptr;
             } else if (op == 0x69) {
-                // Keep the numeric minimum even for an empty item in
-                // an untaken arm. The approved price includes one KiB
-                // unit for the count, as it did with a fixed 16 bytes.
-                const size_t count_size =
-                    starting.known && !starting.main.empty()
-                        ? std::clamp<size_t>(starting.main.Back(),
-                                             VM_MIN_NUMERIC_BYTES,
-                                             VM_MAX_NUMERIC_BYTES)
-                        : VM_MAX_NUMERIC_BYTES;
-                SizeState entry = std::move(starting);
-                if (entry.known && !entry.main.empty())
-                    entry.main.Pop(arena);
-                else
-                    entry = UnknownSizes();
-                SizeState body_start = entry;
-                if (body_start.known) body_start.main.Push(16, arena);
-                auto inner_entries = entries;
-                inner_entries.push_back(HeightOf(entry));
-                auto body = Analyze(i + 1, ins.peer, body_start, inner_entries);
-                auto joined = MergeSizes(body.state, body.exits[1], arena);
-                SizeState post = UnknownSizes();
-                if (joined && SameHeight(*joined, entry)) {
-                    SizeState widened;
-                    widened.known = true;
-                    widened.main = SizeStack::Widen(entry.main, joined->main,
-                                                    uint32_t(limit), arena);
-                    widened.alt = SizeStack::Widen(entry.alt, joined->alt,
-                                                   uint32_t(limit), arena);
-                    // The walk is a function of its starting state alone, so
-                    // when no bound grew the second walk is the first.
-                    SizeCharge second;
-                    if (SameSizes(widened, entry, arena)) {
-                        second = std::move(body);
-                    } else {
-                        SizeState second_start = widened;
-                        second_start.main.Push(16, arena);
-                        second = Analyze(i + 1, ins.peer,
-                                         std::move(second_start), inner_entries);
-                    }
-                    auto second_joined =
-                        MergeSizes(second.state, second.exits[1], arena);
-                    bool stable =
-                        second_joined && SameHeight(*second_joined, widened);
-                    if (stable) {
-                        stable =
-                            SizeStack::Leq(second_joined->main, widened.main,
-                                           arena) &&
-                            SizeStack::Leq(second_joined->alt, widened.alt,
-                                           arena);
-                    }
-                    if (stable) {
-                        body = std::move(second);
-                        post = *MergeSizes(entry, second_joined, arena);
-                    } else {
-                        body = std::move(second);
-                        body.cost = body.worst;
-                        for (auto &exit_state : body.exits)
-                            if (exit_state) exit_state = UnknownSizes();
-#ifdef LOTUS_V2_VM_TEST_INSTRUMENTATION
-                        ProbeForget(i + 1, ins.peer);
-#endif
-                    }
-                } else if (!joined) {
-                    auto merged = MergeSizes(entry, body.exits[1], arena);
-                    post = merged ? *merged : UnknownSizes();
-                } else {
-                    body.cost = body.worst;
-                    for (auto &exit_state : body.exits)
-                        if (exit_state) exit_state = UnknownSizes();
-#ifdef LOTUS_V2_VM_TEST_INSTRUMENTATION
-                    ProbeForget(i + 1, ins.peer);
-#endif
-                }
-                const size_t bound = LoopBound(previous);
-                const std::array<size_t, 1> loop_operand{count_size};
-                part = OpCost(op, loop_operand, {}, schedule);
-                VmCostUnits iter = CostAdd(OpCost(0x6a, {}, {}, schedule),
-                                           body.cost, schedule);
-                part = CostAdd(part, CostMul(bound, iter, schedule), schedule);
-                worst = RawAdd(
-                    Worst(op),
-                    RawMul(bound, RawAdd(OpCost(0x6a, {}, {}, schedule, false),
-                                         body.worst)));
-                if (out.state) out.state = std::move(post);
-                for (size_t d = 2; d <= 2; ++d)
-                    out.exits[d - 1] = MergeSizes(std::move(out.exits[d - 1]),
-                                                  body.exits[d], arena);
+                AnalyzeLoop(i, starting, previous, entries, out, part, worst);
                 i = ins.peer;
                 previous = nullptr;
             } else {
-                if (op == 0x6b || op == 0x6d) {
-                    // BREAK pops N(depth) and always exits, so nothing
-                    // after it in this sequence is reachable. COND_BREAK
-                    // also pops Boolean(cond) beneath the depth and falls
-                    // through when it is false. Either way the exit state
-                    // is recorded for every depth the instruction can name.
-                    const size_t popped = op == 0x6b ? 1 : 2;
-                    // The depth is charged at the bound of the stack entry
-                    // it is popped from, and the condition likewise.
-                    const size_t depth_bound =
-                        starting.known && !starting.main.empty()
-                            ? size_t(starting.main.Back())
-                            : limit;
-                    const size_t cond_bound =
-                        starting.known && starting.main.size() >= 2
-                            ? size_t(starting.main.Get(starting.main.size() - 2))
-                            : limit;
-                    // Pop in place: `starting` becomes the state after.
-                    if (starting.known && starting.main.size() >= popped) {
-                        for (size_t k = 0; k < popped; ++k)
-                            starting.main.Pop(arena);
-                    } else {
-                        starting = UnknownSizes();
-                    }
-                    const SizeState &after = starting;
-                    const auto literal = LiteralValue(previous);
-                    const bool only_one =
-                        literal && *literal == 1 && !entries.empty();
-                    for (size_t depth = 1; depth <= entries.size(); ++depth) {
-                        if (only_one && depth != 1) continue;
-                        if (SameHeight(after, entries[entries.size() - depth]))
-                            out.exits[depth] = MergeSizes(
-                                std::move(out.exits[depth]), after, arena);
-                        else
-                            out.exits[depth] = MergeSizes(
-                                std::move(out.exits[depth]), UnknownSizes(),
-                                arena);
-                    }
-                    if (op == 0x6b) {
-                        const std::array<size_t, 1> operand{depth_bound};
-                        part = OpCost(op, operand, {}, schedule);
-                        out.state = std::nullopt;
-                    } else {
-                        const std::array<size_t, 2> operands{depth_bound,
-                                                             cond_bound};
-                        part = OpCost(op, operands, {}, schedule);
-                    }
-                } else if (op == 0x65) {
-                    const size_t bound =
-                        starting.known && !starting.main.empty()
-                            ? size_t(starting.main.Back())
-                            : limit;
-                    if (starting.known && !starting.main.empty())
-                        starting.main.Pop(arena);
-                    else
-                        starting = UnknownSizes();
-                    const std::array<size_t, 1> operand{bound};
-                    part = OpCost(op, operand, {}, schedule);
-                } else {
-                    auto changed = Transfer(ins, std::move(starting), previous);
-                    part = changed.cost;
-                    starting = std::move(changed.state);
-                }
-                worst = Worst(op, previous);
+                AnalyzeStep(i, starting, previous, entries, out, part, worst);
                 previous = &ins;
             }
             out.cost = CostAdd(out.cost, part, schedule);

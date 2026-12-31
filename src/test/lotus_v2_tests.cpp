@@ -55,6 +55,10 @@
 #include <thread>
 #include <vector>
 
+#ifndef WIN32
+#include <pthread.h>
+#endif
+
 namespace {
 
 enum class Blake3Mode {
@@ -2804,6 +2808,71 @@ BOOST_AUTO_TEST_CASE(block_transaction_frames_are_exact) {
               uint32_t(block.vtx.size() + 1));
     BOOST_CHECK(!decodes(miscounted, rejected));
 }
+
+#if !defined(WIN32) && !defined(__SANITIZE_ADDRESS__)
+#if !defined(__has_feature)
+#define __has_feature(x) 0
+#endif
+#if !__has_feature(address_sanitizer) && !__has_feature(memory_sanitizer)
+// A macOS thread has 512 KiB of stack, and the threads that check scripts are
+// such threads. The deepest script the VM allows must price and run in half of
+// that, because the node's own calls are on the same stack.
+BOOST_AUTO_TEST_CASE(the_deepest_nesting_fits_a_small_thread_stack) {
+    static constexpr size_t DEPTH = 64;
+    struct Job {
+        std::vector<uint8_t> script;
+        lotus::v2::VmChargedResult result;
+    };
+    const auto run = [](std::vector<uint8_t> script) {
+        Job job{std::move(script), {}};
+        pthread_attr_t attributes;
+        BOOST_REQUIRE_EQUAL(pthread_attr_init(&attributes), 0);
+        BOOST_REQUIRE_EQUAL(pthread_attr_setstacksize(&attributes, 256 * 1024),
+                            0);
+        pthread_t thread;
+        BOOST_REQUIRE_EQUAL(
+            pthread_create(
+                &thread, &attributes,
+                [](void *opaque) -> void * {
+                    Job &j = *static_cast<Job *>(opaque);
+                    j.result = lotus::v2::EvaluateVmCharged(
+                        j.script, {}, NodeV2VmProfile(),
+                        lotus::v2::ApprovedVmCostProfile(1'000'000));
+                    return nullptr;
+                },
+                &job),
+            0);
+        BOOST_REQUIRE_EQUAL(pthread_join(thread, nullptr), 0);
+        pthread_attr_destroy(&attributes);
+        return job.result.invocation.status;
+    };
+    // `loops` loops of one iteration around IF ... ELSE ... ENDIF branches,
+    // `depth` levels in all, the last level leaving ONE.
+    const auto nested = [](size_t loops, size_t depth) {
+        std::vector<uint8_t> script;
+        for (size_t i = 0; i < loops; ++i) {
+            script.insert(script.end(), {0x4e, 0x69, 0x79}); // 1 ENUMERATE DROP
+        }
+        for (size_t i = loops; i < depth; ++i) {
+            script.insert(script.end(), {0x4e, 0x61}); // ONE IF
+        }
+        script.push_back(0x60);
+        for (size_t i = loops; i < depth; ++i) {
+            script.insert(script.end(), {0x63, 0x60, 0x64}); // ELSE NOP ENDIF
+        }
+        script.insert(script.end(), loops, 0x6a);
+        script.push_back(0x4e);
+        return script;
+    };
+    for (const size_t loops : {0, 1, 2}) {
+        BOOST_CHECK(run(nested(loops, DEPTH)) == lotus::v2::VmStatus::Success);
+        // One level more is over the VM's limit, not a crash.
+        BOOST_CHECK(run(nested(loops, DEPTH + 1)) ==
+                    lotus::v2::VmStatus::Invalid);
+    }
+}
+#endif
+#endif
 
 BOOST_AUTO_TEST_SUITE_END()
 
