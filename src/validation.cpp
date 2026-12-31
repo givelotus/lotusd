@@ -6622,7 +6622,11 @@ CScriptCheck::CheckInput(lotus::v2::DeferredRecords &records) {
         const lotus::v2::Hash32 &token_id = v2tx.inputs[nIn].prev_txid;
         __uint128_t in_tokens = 0;
         __uint128_t out_tokens = 0;
-        for (const auto &rc : resolved) {
+        // The read coins after the inputs' coins are not spent: they take no
+        // part in the mint.
+        for (const auto &rc :
+             std::span(resolved).first(
+                 std::min(resolved.size(), v2tx.inputs.size()))) {
             if (rc.has_value() && rc->HasToken() && rc->token_id == token_id) {
                 in_tokens += rc->value;
             }
