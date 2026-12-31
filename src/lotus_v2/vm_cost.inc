@@ -1616,7 +1616,10 @@ class SizePass {
                                 *std::max_element(found->second.begin(), found->second.end());
                     } else if (prepared && prepared->MaxFieldBound(op) > 0) {
                         size_t exact = 0;
+                        // Compared before it is narrowed: an index of 2^64
+                        // names no output, and is not index 0.
                         if (literal && *literal >= 0 &&
+                            *literal <= Int(UINT16_MAX) &&
                             prepared->TryGetFieldSizeAt(op, size_t(*literal),
                                                         exact)) {
                             size = exact;
