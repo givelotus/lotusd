@@ -1,3 +1,30 @@
+# Lotus 20.1.4: security release, upgrade now
+
+**Everyone should upgrade, miners and pool operators first.** Four faults in
+how a node checks scripts are fixed. Two of the fixes change consensus: a node
+of an older version can accept a block that 20.1.4 refuses, and refuse one
+that it accepts. Mainnet had no tokens when these were found (block 290), so
+no token was minted through the first one.
+
+- **A mint could create more than its script allowed (consensus).** Coins of a
+  token that a transaction only read were subtracted from the amount its mint
+  script was told. A script that caps, prices or signs the amount could be
+  passed with a larger mint. Reading a coin now has no effect on a mint.
+- **Some scripts were charged too little (consensus).** An output or path
+  number of 2^64 or more was priced as a small one when the script ran, but
+  not when its fee and the block's limit were worked out. Both now agree.
+- **A script could stop a node on macOS.** About 40 nested conditions, which
+  the rules allow, used up the memory macOS gives a thread. All 64 levels the
+  rules allow now fit. Linux was not affected with its usual settings.
+- **Some cheap scripts took very long to price.** Blocks full of them could
+  have held up every node. They are now priced 5 to 8 times faster. No charge
+  changes.
+
+Coming from 20.0.3 or older, read the notes of 20.1.3 below as well.
+
+**Going back to 20.1.3 needs one start with `-reindex`**, as below for 20.0.3:
+a node does not open the block index of a newer version.
+
 # Lotus 20.1.3: before you upgrade
 
 No consensus change: which blocks and transactions are valid is the same as
