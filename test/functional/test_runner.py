@@ -15,7 +15,9 @@ For a description of arguments recognized by test scripts, see
 
 import argparse
 import configparser
+import contextlib
 import datetime
+import io
 import json
 import logging
 import os
@@ -27,11 +29,13 @@ import sys
 import tempfile
 import threading
 import time
+import traceback
 import unittest
 import xml.etree.ElementTree as ET
 from collections import deque
 from queue import Empty, Queue
 from typing import Any, Dict, NamedTuple, Set, Tuple
+from unittest import mock
 
 from test_framework import reporting, worker
 from test_framework.functional_prereqs import check_chronik_proto
@@ -668,6 +672,9 @@ def run_tests(
         test_framework_tests.addTest(
             unittest.TestLoader().loadTestsFromName(f"test_framework.{module}")
         )
+    test_framework_tests.addTest(
+        unittest.TestLoader().loadTestsFromTestCase(EveryTestHasAResultTest)
+    )
     result = unittest.TextTestRunner(verbosity=1, failfast=True).run(
         test_framework_tests
     )
@@ -903,11 +910,24 @@ def execute_test_processes(
             test.on_progress = lambda event, test=test: update_queue.put(
                 Progress(test.test_num, test.test_case, event)
             )
+            start_time = time.time()
             try:
                 result = test.run(slot)
-                update_queue.put(result)
+            except Exception:
+                # The test could not be run (no process could be started, for
+                # example): that is its result, and the next test goes on.
+                result = TestResult(
+                    test.test_num,
+                    test.test_case,
+                    "",
+                    "Failed",
+                    time.time() - start_time,
+                    "",
+                    traceback.format_exc(),
+                )
             finally:
                 scheduler.release(job_slots)
+            update_queue.put(result)
 
     ##
     # Setup our threads, and start sending tasks
@@ -956,6 +976,16 @@ def execute_test_processes(
 
     # Wait for all the results to be compiled
     update_queue.join()
+
+    # Every test asked for has a result. One that was lost, however that
+    # happened, did not pass.
+    reported = {result.num for result in test_results}
+    for i, t in enumerate(test_list):
+        if i not in reported:
+            error = "The test runner has no result of this test"
+            update_queue.put(TestResult(i, t, "", "Failed", 0, "", error))
+    update_queue.join()
+    assert len(test_results) == len(test_list)
 
     # Flush our queue so the collector exits
     update_queue.put(None)
@@ -1190,6 +1220,46 @@ class TestResult:
     @property
     def was_successful(self):
         return self.status != "Failed"
+
+
+class EveryTestHasAResultTest(unittest.TestCase):
+    """The runner fails a test it could not run or has no result of."""
+
+    def run_with(self, num_jobs, error):
+        """30 tests of which the third raises `error`. Returns the failed
+        ones, {name: stderr}."""
+
+        def run(test, slot):
+            if test.test_num == 2:
+                raise error
+            return TestResult(test.test_num, test.test_case, "", "Passed", 0, "", "")
+
+        test_list = [f"test{i}.py" for i in range(30)]
+        with (
+            tempfile.TemporaryDirectory() as tmpdir,
+            mock.patch.object(TestCase, "run", run),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            results = execute_test_processes(
+                num_jobs, test_list, tmpdir, tmpdir, tmpdir, []
+            )
+        self.assertEqual(sorted(r.name for r in results), sorted(test_list))
+        return {r.name: r.stderr for r in results if not r.was_successful}
+
+    def test_a_test_that_cannot_be_run_fails(self):
+        for num_jobs in (1, 4):
+            failed = self.run_with(num_jobs, OSError("cannot fork"))
+            self.assertEqual(list(failed), ["test2.py"])
+            self.assertIn("OSError: cannot fork", failed["test2.py"])
+
+    def test_a_lost_result_fails(self):
+        # SystemExit ends the worker thread without a word: with one job the
+        # tests behind it are never run either.
+        failed = self.run_with(4, SystemExit())
+        self.assertEqual(list(failed), ["test2.py"])
+        self.assertIn("no result", failed["test2.py"])
+        failed = self.run_with(1, SystemExit())
+        self.assertEqual(len(failed), 28)
 
 
 def discover_tests(tests_dir, src_dir, test_list):
