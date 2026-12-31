@@ -3365,6 +3365,22 @@ PackageMempoolAcceptResult MemPoolAccept::AcceptRawTxBatch(
 
     SubmitPackage(args, workspaces, package_state, results,
                   /*scripts_already_verified=*/true);
+    // The capacity check above is an estimate: SubmitPackage trims the pool,
+    // which may evict transactions of the batch.
+    for (Workspace &ws : workspaces) {
+        const TxId &txid = ws.m_ptx->GetId();
+        const auto it = results.find(txid);
+        if (it->second.m_result_type ==
+                MempoolAcceptResult::ResultType::VALID &&
+            !m_pool.exists(txid)) {
+            package_state.Invalid(PackageValidationResult::PCKG_TX,
+                                  "transaction failed");
+            ws.m_state.Invalid(TxValidationResult::TX_MEMPOOL_POLICY,
+                               "mempool full");
+            results.erase(it);
+            results.emplace(txid, MempoolAcceptResult::Failure(ws.m_state));
+        }
+    }
     cleanup_views();
     return PackageMempoolAcceptResult(package_state, std::move(results));
 }
