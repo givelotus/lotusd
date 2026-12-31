@@ -24,13 +24,17 @@ configured, it reaches that node again from the addresses it saved.
 
 A's address fetch ends five minutes after it connects (ten address broadcast
 intervals), and nothing reseeds A after that. The relay must reach A inside
-that window: S sends queued addresses to a peer at exponentially distributed
-intervals of 30 seconds on average, so everything before the relay is kept
-out of the window. C is started before A connects, and only connects to S
-once A holds its address fetch.
+that window: a node sends queued addresses to a peer at exponentially
+distributed intervals of 30 seconds on average, so everything before the relay
+is kept out of the window. C is started before A connects, and only connects
+to S once A holds its address fetch. Such an interval has no upper limit, and
+the address waits for two of them, one in C and one in S, so any fixed wait
+fails now and then. The clocks of C and S therefore run 20 times as fast
+meanwhile, and A's does not.
 """
 
 import os
+import time
 
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal, p2p_port
@@ -83,6 +87,11 @@ class P2PSeedFirstPeerTest(BitcoinTestFramework):
             for a in node.getnodeaddresses(0)
         )
 
+    def run_clocks_fast(self, nodes):
+        now = time.time()
+        for node in nodes:
+            node.setmocktime(int(now + 19 * (now - self.fast_since)))
+
     def run_test(self):
         seed, other, fresh = self.nodes[SEED], self.nodes[OTHER], self.nodes[FRESH]
 
@@ -113,11 +122,18 @@ class P2PSeedFirstPeerTest(BitcoinTestFramework):
         # not relay what may be a getaddr answer.)
         self.connect_nodes(OTHER, SEED)
         self.sync_blocks([seed, other])
-        self.wait_until(lambda: self.knows_other(seed), timeout=120)
+        self.fast_since = time.time()
+
+        def announced():
+            self.run_clocks_fast([seed, other])
+            return self.knows_other(seed)
+
+        self.wait_until(announced, timeout=120)
 
         self.log.info("The seed relays the address to the fresh node")
 
         def relayed():
+            self.run_clocks_fast([seed, other])
             if self.knows_other(fresh):
                 return True
             # Once the fetch has ended the address cannot arrive: fail now
@@ -128,6 +144,7 @@ class P2PSeedFirstPeerTest(BitcoinTestFramework):
             return False
 
         self.wait_until(relayed, timeout=300)
+        other.setmocktime(0)
 
         self.log.info("...which connects to the other node on its own")
         self.wait_until(lambda: len(self.other_peers(fresh)) == 1, timeout=120)
