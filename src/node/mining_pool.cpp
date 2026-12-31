@@ -1923,6 +1923,9 @@ UniValue MiningPoolManager::GetWorkerStatsJSON(const std::string &worker_id) {
     obj.pushKV("share_target", TargetHex(w.share_target));
     obj.pushKV("accepted_shares", w.accepted_shares);
     obj.pushKV("rejected_shares", w.rejected_shares);
+    if (w.last_share_time_ms > 0) {
+        obj.pushKV("last_share_time", w.last_share_time_ms / 1000);
+    }
     obj.pushKV("worker_blocks_found", w.blocks_found);
     obj.pushKV("cumulative_work", w.cumulative_work);
     obj.pushKV("estimated_hashrate", est_hashrate);

@@ -141,6 +141,12 @@ workers', added up at most once a second. Finding shares is chance: with about a
 steady miner reads within about a third of its real rate either way, and
 its figure settles over its first ten minutes.
 
+`last_share_time`, in the same two answers, is when the worker's last
+accepted share arrived, in seconds since the epoch. It is left out for a
+worker without an accepted share, and for one the pool has forgotten, two
+minutes after it last asked for a job; so its absence can mean a miner that
+has stopped.
+
 A worker that has not yet found a share cannot be told from a made-up id,
 so a flood of free job requests can delay a new worker's first job; it never
 touches a worker that has found shares. An operator who expects such floods
