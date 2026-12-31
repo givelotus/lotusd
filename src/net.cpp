@@ -2510,7 +2510,10 @@ CNode *CConnman::ConnectWebTransportNode(const std::string &url,
             .Field(BCLog::LogField::Addr, RedactWebTransportURL(url));
         return nullptr;
     }
-    std::optional<CService> target;
+    // Every address of the name is tried, as over wss:// (e.g. localhost may
+    // give ::1 first while the peer only listens on 127.0.0.1). One address
+    // whose network has a proxy rules out the name.
+    std::vector<CService> targets;
     const std::vector<CService> candidates{
         discovered && !discovered->IsWSS()
             ? std::vector<CService>{*discovered}
@@ -2534,40 +2537,58 @@ CNode *CConnman::ConnectWebTransportNode(const std::string &url,
         if (!IsReachable(network)) {
             continue;
         }
-        target = candidate;
-        break;
+        targets.push_back(candidate);
     }
-    if (!target) {
+    if (targets.empty()) {
         LogEvent(
             BCLog::NET, "webtransport_resolve_failed",
             "Cannot resolve {name} or its network is not reachable (-onlynet)")
             .Field(BCLog::LogField::Name, parsed->host);
         return nullptr;
     }
-    if (FindNode(discovered ? static_cast<const CService &>(*discovered)
-                            : *target)) {
-        LogInfoEvent(BCLog::ALL, "connection_already_present",
-                     "Failed to open new connection, already connected");
-        return nullptr;
-    }
     LogEvent(BCLog::NET, "webtransport_connection_attempt",
              "trying WebTransport connection {addr}")
         .Field(BCLog::LogField::Addr, RedactWebTransportURL(url));
-    WebTransportDialError error{WebTransportDialError::NONE};
-    std::optional<WebTransportDialResult> dialed{
-        dialer(*target, *parsed,
-               discovered ? m_wt_dial_timeout : WEBTRANSPORT_DIAL_TIMEOUT,
-               interruptNet, error)};
-    if (dial_error) *dial_error = error;
+    // All the addresses share the time one dial may take, so that a name with
+    // several does not hold up the wss:// fallback where UDP is blocked: each
+    // may take half of what is left, and the last one all of it.
+    const auto limit{discovered ? m_wt_dial_timeout
+                                : WEBTRANSPORT_DIAL_TIMEOUT};
+    const auto start{SteadyClock::now()};
+    auto left{limit};
+    std::optional<WebTransportDialResult> dialed;
+    CService target;
+    for (size_t i{0}; i < targets.size() && !dialed; ++i) {
+        target = targets[i];
+        if (FindNode(discovered ? static_cast<const CService &>(*discovered)
+                                : target)) {
+            LogInfoEvent(BCLog::ALL, "connection_already_present",
+                         "Failed to open new connection, already connected");
+            return nullptr;
+        }
+        const bool last{i + 1 == targets.size()};
+        WebTransportDialError error{WebTransportDialError::NONE};
+        dialed = dialer(target, *parsed, last ? left : left / 2, interruptNet,
+                        error);
+        if (dial_error) *dial_error = error;
+        if (!dialed) {
+            LogEvent(BCLog::NET, "webtransport_connection_failed",
+                     "WebTransport connection to {addr} failed: {error}")
+                .Field(BCLog::LogField::Addr, RedactWebTransportURL(url))
+                .Field(BCLog::LogField::Error,
+                       WebTransportDialErrorName(error));
+        }
+        left = limit - std::chrono::duration_cast<std::chrono::milliseconds>(
+                           SteadyClock::now() - start);
+        if (error == WebTransportDialError::INTERRUPTED || left <= 0ms) {
+            break;
+        }
+    }
     if (!dialed) {
-        LogEvent(BCLog::NET, "webtransport_connection_failed",
-                 "WebTransport connection to {addr} failed: {error}")
-            .Field(BCLog::LogField::Addr, RedactWebTransportURL(url))
-            .Field(BCLog::LogField::Error, WebTransportDialErrorName(error));
         return nullptr;
     }
     const CAddress addrConnect{discovered ? *discovered
-                                          : CAddress{*target, NODE_NONE}};
+                                          : CAddress{target, NODE_NONE}};
     NetPermissionFlags permission_flags = NetPermissionFlags::None;
     std::vector<NetWhitelistPermissions> whitelist_permissions =
         conn_type == ConnectionType::MANUAL

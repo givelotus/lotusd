@@ -335,6 +335,103 @@ BOOST_AUTO_TEST_CASE(webtransport_discovery_does_not_open_raw_tcp) {
     BOOST_CHECK_EQUAL(tcp_attempts, 0U);
 }
 
+// A name's addresses are tried in turn, within the time one dial may take, and
+// -onlynet holds for each of them. (A proxy applies to every address and to
+// names alike: p2p_webtransport_fallback.py checks that nothing is dialled.)
+BOOST_AUTO_TEST_CASE(webtransport_tries_every_address_of_a_name) {
+    const auto old_dns{g_dns_lookup};
+    const auto old_dialer{GetWebTransportDialer()};
+    const bool old_ipv4{IsReachable(NET_IPV4)};
+    const bool old_ipv6{IsReachable(NET_IPV6)};
+    struct Restore {
+        std::function<void()> fn;
+        ~Restore() { fn(); }
+    } restore{[&] {
+        g_dns_lookup = old_dns;
+        SetWebTransportDialer(old_dialer);
+        SetReachable(NET_IPV4, old_ipv4);
+        SetReachable(NET_IPV6, old_ipv6);
+    }};
+    SetReachable(NET_IPV4, true);
+    SetReachable(NET_IPV6, true);
+
+    const CNetAddr v6{LookupHost("2001:4860:4860::8844", false).value()};
+    const CNetAddr v4{LookupHost("8.8.4.4", false).value()};
+    std::vector<CNetAddr> addresses{v6, v4};
+    g_dns_lookup = [&](const std::string &, bool) { return addresses; };
+
+    // A dialer that no address answers takes the time it is given.
+    using Tried = std::vector<std::pair<CNetAddr, std::chrono::milliseconds>>;
+    Tried tried;
+    auto why{WebTransportDialError::TIMEOUT};
+    SetWebTransportDialer([&](const CService &target,
+                              const ParsedWebTransportURL &,
+                              std::chrono::milliseconds timeout,
+                              CThreadInterrupt &, WebTransportDialError &error)
+                              -> std::optional<WebTransportDialResult> {
+        tried.emplace_back(target, timeout);
+        if (why == WebTransportDialError::TIMEOUT) {
+            UninterruptibleSleep(timeout);
+        }
+        error = why;
+        return std::nullopt;
+    });
+
+    CConnmanTest connman(m_node.chainman->GetConfig(), 0x1337, 0x1337,
+                         *m_node.addrman);
+    CConnman::Options options{};
+    options.m_wt_dial_policy = WebTransportDialPolicy::ONLY;
+    options.m_wt_dial_timeout = 400ms;
+    options.m_wt_retry_after = 0s;
+    connman.Init(options);
+    CNetAddr domain;
+    BOOST_REQUIRE(domain.SetWSSDomain("peer.example"));
+    const CAddress peer{CService{domain, 443},
+                        ServiceFlags(NODE_NETWORK | NODE_WEBTRANSPORT)};
+    const auto dial = [&] {
+        tried.clear();
+        const auto start{SteadyClock::now()};
+        BOOST_CHECK(!connman.ConnectNode(peer, nullptr, false,
+                                         ConnectionType::OUTBOUND_FULL_RELAY));
+        return SteadyClock::now() - start;
+    };
+
+    // One address has all the time. Two share it: the wait is no longer.
+    addresses = {v6};
+    BOOST_CHECK(dial() >= 400ms);
+    BOOST_REQUIRE_EQUAL(tried.size(), 1U);
+    BOOST_CHECK(tried[0] == (Tried::value_type{v6, 400ms}));
+    addresses = {v6, v4};
+    dial();
+    BOOST_REQUIRE_EQUAL(tried.size(), 2U);
+    BOOST_CHECK(tried[0] == (Tried::value_type{v6, 200ms}));
+    BOOST_CHECK(tried[1].first == v4);
+    BOOST_CHECK(tried[1].second <= 200ms);
+
+    // An address refused at once leaves its time to the next.
+    why = WebTransportDialError::REFUSED;
+    dial();
+    BOOST_REQUIRE_EQUAL(tried.size(), 2U);
+    BOOST_CHECK(tried[1].second > 200ms);
+
+    // Shutdown ends the dial, not only the address.
+    why = WebTransportDialError::INTERRUPTED;
+    dial();
+    BOOST_CHECK_EQUAL(tried.size(), 1U);
+    why = WebTransportDialError::REFUSED;
+
+    // -onlynet: an address outside it is not tried, wherever it stands.
+    SetReachable(NET_IPV4, false);
+    dial();
+    BOOST_REQUIRE_EQUAL(tried.size(), 1U);
+    BOOST_CHECK(tried[0].first == v6);
+    addresses = {v4, v6};
+    dial();
+    BOOST_REQUIRE_EQUAL(tried.size(), 1U);
+    BOOST_CHECK(tried[0].first == v6);
+    SetReachable(NET_IPV4, true);
+}
+
 BOOST_AUTO_TEST_CASE(cnode_listen_port) {
     // test default
     uint16_t port{GetListenPort()};

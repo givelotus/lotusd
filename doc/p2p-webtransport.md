@@ -149,7 +149,15 @@ An IP address's service bit does not imply an HTTP listener on its TCP port.
 Explicit `wt://` URLs remain WT-only and keep their explicit pins and path.
 No service bit or policy enrolls the node in rendezvous or hole punching.
 
-Automatic attempts use `-p2pwebtransporttimeout=3000` milliseconds. A failed
+Automatic attempts use `-p2pwebtransporttimeout=3000` milliseconds, and an
+explicit `wt://` dial 10 seconds. Every address a name resolves to is tried in
+order within that time, not each for that long: an address may take half of
+what is left, and the last one all of it. So a name with several addresses
+reaches its `wss://` fallback as soon as a name with one. (Over `wss://` each
+address may take `-timeout`, 5 seconds by default.) An address outside
+`-onlynet` is skipped, and none is tried when a proxy applies to one of them.
+
+A failed
 QUIC/WT attempt enters an exact-address, maximum4096-entry LRU cache for
 `-p2pwebtransportretryafter=3600` seconds. Lookups do not extend its monotonic
 expiry; zero disables caching. Interruptions and proxy/cache skips do not
