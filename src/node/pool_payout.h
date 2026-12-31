@@ -7,6 +7,7 @@
 
 #include <consensus/amount.h>
 #include <lotus_v2/output.h>
+#include <primitives/block.h>
 #include <primitives/blockhash.h>
 #include <protocol.h>
 #include <serialize.h>
@@ -17,7 +18,9 @@
 #include <functional>
 #include <ios>
 #include <map>
+#include <memory>
 #include <optional>
+#include <string>
 #include <vector>
 
 /**
@@ -247,6 +250,40 @@ bool WritePoolUnpaid(const fs::path &path,
  */
 std::optional<PoolUnpaidState>
 ReadPoolUnpaid(const fs::path &path, const CMessageHeader::MessageMagic &magic);
+
+/** A block the pool has found and may not submit yet, as kept on disk. */
+struct PoolHeldBlock {
+    std::shared_ptr<CBlock> block{std::make_shared<CBlock>()};
+    //! The unpaid work it takes, as in PoolBlockRecord.
+    std::vector<PoolWork> work;
+    //! The worker that found it.
+    std::string worker_key;
+    //! The first second at which the real time target allows it. A node that
+    //! stopped without a clean shutdown no longer knows when it received the
+    //! last blocks, and could not work it out again.
+    int64_t release_time{0};
+
+    SERIALIZE_METHODS(PoolHeldBlock, obj) {
+        READWRITE(*obj.block, obj.work, obj.worker_key, obj.release_time);
+    }
+};
+
+/** The version of the held block's file this node reads and writes. */
+extern const uint32_t POOL_HELD_BLOCK_FILE_VERSION;
+
+/** Replace the file of the held block, as WritePoolUnpaid does its own. */
+bool WritePoolHeldBlock(const fs::path &path,
+                        const CMessageHeader::MessageMagic &magic,
+                        const PoolHeldBlock &held);
+
+/**
+ * Read the file of the held block.
+ * @return nothing when there is no file, or, having logged why, when it
+ *         cannot be used
+ */
+std::optional<PoolHeldBlock>
+ReadPoolHeldBlock(const fs::path &path,
+                  const CMessageHeader::MessageMagic &magic);
 
 } // namespace lotus::v2::node
 

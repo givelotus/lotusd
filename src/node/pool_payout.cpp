@@ -25,6 +25,7 @@ namespace lotus::v2::node {
 
 const int POOL_REORG_DEPTH = COINBASE_MATURITY;
 const uint32_t POOL_UNPAID_FILE_VERSION = 1;
+const uint32_t POOL_HELD_BLOCK_FILE_VERSION = 1;
 
 size_t PoolWorkerOutputCapacity(uint64_t base_size, size_t required_count,
                                 uint64_t output_size) {
@@ -315,16 +316,20 @@ bool ReconcilePoolUnpaid(PoolUnpaidState &state,
     return changed;
 }
 
-bool WritePoolUnpaid(const fs::path &path,
-                     const CMessageHeader::MessageMagic &magic,
-                     const PoolUnpaidState &state) {
+namespace {
+//! Replace the file: written beside it, flushed, renamed over it.
+template <typename T>
+bool WritePoolFile(const fs::path &path,
+                   const CMessageHeader::MessageMagic &magic, uint32_t version,
+                   const T &content) {
     const fs::path temp =
         path + fs::PathFromString(strprintf(
                    ".%04x", FastRandomContext().rand<uint16_t>()));
     const auto fail = [&](AutoFile &file, const std::string &why) {
         file.fclose();
-        fs::remove(temp);
-        LogError("Unpaid pool shares not saved to %s: %s\n",
+        std::error_code ignored;
+        fs::remove(temp, ignored);
+        LogError("The pool's file %s was not saved: %s\n",
                  fs::PathToString(path), why);
         return false;
     };
@@ -334,7 +339,7 @@ bool WritePoolUnpaid(const fs::path &path,
     }
     try {
         HashedSourceWriter hasher{file};
-        hasher << magic << POOL_UNPAID_FILE_VERSION << state;
+        hasher << magic << version << content;
         file << hasher.GetHash();
     } catch (const std::exception &e) {
         return fail(file, e.what());
@@ -346,41 +351,59 @@ bool WritePoolUnpaid(const fs::path &path,
     if (!RenameOver(temp, path)) {
         return fail(file, "cannot rename " + fs::PathToString(temp));
     }
+    DirectoryCommit(path.parent_path());
     return true;
+}
+
+//! Whether there is a file, now read into `content`. Throws, saying why, on
+//! one that cannot be used.
+template <typename T>
+bool ReadPoolFile(const fs::path &path,
+                  const CMessageHeader::MessageMagic &magic, uint32_t version,
+                  T &content) {
+    AutoFile file{fsbridge::fopen(path, "rb")};
+    if (file.IsNull()) {
+        if (fs::exists(path)) {
+            throw std::runtime_error("it cannot be opened");
+        }
+        return false;
+    }
+    HashVerifier verifier{file};
+    CMessageHeader::MessageMagic file_magic;
+    verifier >> file_magic;
+    if (file_magic != magic) {
+        throw std::runtime_error("it is for another network");
+    }
+    uint32_t file_version;
+    verifier >> file_version;
+    if (file_version != version) {
+        throw std::runtime_error(
+            strprintf("it has version %u and this node reads version %u",
+                      file_version, version));
+    }
+    verifier >> content;
+    uint256 checksum;
+    file >> checksum;
+    if (checksum != verifier.GetHash()) {
+        throw std::runtime_error("its checksum does not match");
+    }
+    return true;
+}
+} // namespace
+
+bool WritePoolUnpaid(const fs::path &path,
+                     const CMessageHeader::MessageMagic &magic,
+                     const PoolUnpaidState &state) {
+    return WritePoolFile(path, magic, POOL_UNPAID_FILE_VERSION, state);
 }
 
 std::optional<PoolUnpaidState>
 ReadPoolUnpaid(const fs::path &path,
                const CMessageHeader::MessageMagic &magic) {
-    AutoFile file{fsbridge::fopen(path, "rb")};
-    if (file.IsNull()) {
-        if (fs::exists(path)) {
-            throw std::runtime_error(
-                strprintf("Cannot open the file of unpaid pool shares %s",
-                          fs::PathToString(path)));
-        }
-        return std::nullopt;
-    }
     try {
-        HashVerifier verifier{file};
-        CMessageHeader::MessageMagic file_magic;
-        verifier >> file_magic;
-        if (file_magic != magic) {
-            throw std::runtime_error("it is for another network");
-        }
-        uint32_t version;
-        verifier >> version;
-        if (version != POOL_UNPAID_FILE_VERSION) {
-            throw std::runtime_error(
-                strprintf("it has version %u and this node reads version %u",
-                          version, POOL_UNPAID_FILE_VERSION));
-        }
         PoolUnpaidState state;
-        verifier >> state;
-        uint256 checksum;
-        file >> checksum;
-        if (checksum != verifier.GetHash()) {
-            throw std::runtime_error("its checksum does not match");
+        if (!ReadPoolFile(path, magic, POOL_UNPAID_FILE_VERSION, state)) {
+            return std::nullopt;
         }
         return state;
     } catch (const std::exception &e) {
@@ -389,6 +412,29 @@ ReadPoolUnpaid(const fs::path &path,
             "the work the pool has not paid for; restore it, or move it "
             "away to start with no unpaid shares.",
             fs::PathToString(path), e.what()));
+    }
+}
+
+bool WritePoolHeldBlock(const fs::path &path,
+                        const CMessageHeader::MessageMagic &magic,
+                        const PoolHeldBlock &held) {
+    return WritePoolFile(path, magic, POOL_HELD_BLOCK_FILE_VERSION, held);
+}
+
+std::optional<PoolHeldBlock>
+ReadPoolHeldBlock(const fs::path &path,
+                  const CMessageHeader::MessageMagic &magic) {
+    try {
+        PoolHeldBlock held;
+        if (!ReadPoolFile(path, magic, POOL_HELD_BLOCK_FILE_VERSION, held)) {
+            return std::nullopt;
+        }
+        return held;
+    } catch (const std::exception &e) {
+        LogError("Ignoring the pool's file of a held block %s: %s. A block "
+                 "it held is lost; the pool starts without it.\n",
+                 fs::PathToString(path), e.what());
+        return std::nullopt;
     }
 }
 

@@ -387,6 +387,23 @@ the share says `block_found` only if that share's block joined the chain in
 the same call. A held block shows as `block_held` in `getpoolinfo` (and
 `/pool/stats`); when it is released, `blocks_found` and the finder's
 `worker_blocks_found` go up. The shares of a held block that is dropped
-stay unpaid and are paid by the pool's later blocks. A held block is not
-kept across a restart. The pool counts a block as found when the active
+stay unpaid and are paid by the pool's later blocks.
+
+A held block outlives the node. Before it waits it is saved to a file of its
+own in `pool_held_blocks` in the network's data directory, with the unpaid
+work it takes and the first second the real-time target allows it. A node
+that starts with the file holds the block again, also while its chain is
+still below the block, and submits it no earlier than that second. It drops
+the block once the chain has another one of its height, or the block itself.
+The file is deleted when the block is dropped, or 100 blocks after it was
+submitted: a node that is killed can come back without the last blocks of
+its chain, and then submits the block again. When the node cannot store the
+block, because its disk is full for example, the pool keeps the block and its
+file and tries again, after 1, 2, 4, 8 and then every 16 seconds, also after a
+restart. It gives a block up only when the block is invalid. A file that cannot be
+read is ignored, with an error in the log, and the pool starts without the
+block. If `pool_held_blocks` itself cannot be read, the pool starts and holds
+blocks in memory only. A node of a version before this one ignores the files.
+
+The pool counts a block as found when the active
 chain has it.
