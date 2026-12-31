@@ -3239,6 +3239,9 @@ BOOST_AUTO_TEST_CASE(frozen_winner_drops_loser_and_descendants_then_moves_in) {
 
     Freeze({winner});
     BOOST_REQUIRE(MempoolReaches([&] { return InMempool(winner); }));
+    // The core hears of it after the mempool changed. The winner's admission is
+    // journaled last, so by then it has heard of every removal too.
+    BOOST_REQUIRE(MempoolReaches([&] { return StreamOf(winner).size() == 3; }));
 
     for (const auto &tx : cone) {
         BOOST_CHECK(!InMempool(tx));
@@ -3262,7 +3265,6 @@ BOOST_AUTO_TEST_CASE(frozen_winner_drops_loser_and_descendants_then_moves_in) {
     BOOST_CHECK_GE(HostCounter("loser_steps"), removed / 64);
 
     // The held incarnation ends, then a new one starts, in that order.
-    BOOST_REQUIRE(MempoolReaches([&] { return StreamOf(winner).size() == 3; }));
     const auto stream{StreamOf(winner)};
     BOOST_CHECK(stream[0].admission);
     BOOST_CHECK(!stream[1].admission);
