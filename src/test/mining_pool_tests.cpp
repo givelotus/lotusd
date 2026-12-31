@@ -1702,6 +1702,66 @@ BOOST_AUTO_TEST_CASE(whoever_fills_the_memory_displaces_its_own_jobs) {
     }
 }
 
+// By address, a hundred rigs of one farm, each under a name of its own, have
+// the most jobs as soon as many addresses with a share each ask for more than
+// fit, and lose those they are on. Each name has done work and counts alone.
+BOOST_AUTO_TEST_CASE(named_rigs_of_one_address_keep_their_jobs) {
+    const Config &config = GetConfig();
+    auto pool = node::GetMiningPool(m_node);
+    const auto new_address = [] {
+        CKey key;
+        key.MakeNewKey(true);
+        return NativeAddress(key);
+    };
+    for (const int hostile : {100, 300}) {
+        pool->Reset();
+        uint64_t cursor = 0;
+        const auto submit = [&](const IssuedJob &it) {
+            return pool
+                ->SubmitShare(config, m_node, it.job.job_id,
+                              it.worker.worker_id, std::nullopt,
+                              ShareNonce(it, it.worker.nonce_prefix, cursor))
+                .accepted;
+        };
+        std::vector<std::string> rigs, others;
+        const std::string farm = new_address();
+        for (int i = 0; i < 100; ++i) {
+            rigs.push_back(strprintf("%s.rig%d", farm, i));
+        }
+        for (int i = 0; i < hostile; ++i) {
+            others.push_back(new_address());
+        }
+        rigs.push_back(new_address());
+        // Enough addresses with unpaid work to fill a coinbase.
+        std::vector<std::string> paid;
+        for (int i = 0; i < 230; ++i) {
+            paid.push_back(new_address());
+        }
+        for (const auto &names : {paid, rigs, others}) {
+            for (const std::string &name : names) {
+                BOOST_REQUIRE(submit(Issue(*pool, config, m_node, name)));
+            }
+        }
+        std::vector<IssuedJob> jobs;
+        // The last name is a farm that has 100 rigs under it.
+        rigs.insert(rigs.end(), 99, rigs.back());
+        for (const std::string &name : rigs) {
+            jobs.push_back(Issue(*pool, config, m_node, name));
+            jobs.back().job.template_txs.reset();
+        }
+        for (int i = 0; i < 5000; ++i) {
+            Issue(*pool, config, m_node, others[i % others.size()]);
+        }
+        const auto one_name = jobs.begin() + 100;
+        BOOST_CHECK_EQUAL(std::count_if(jobs.begin(), one_name, submit), 100);
+        const auto kept = std::count_if(one_name, jobs.end(), submit);
+        BOOST_TEST_MESSAGE(strprintf(
+            "%d hostile names: 100 rigs under one name keep %d jobs", hostile,
+            kept));
+        BOOST_CHECK_GE(kept, 8);
+    }
+}
+
 // A share's hash was remembered in memory only, and the pool's coinbase had
 // nothing of its own: after a restart on the same tip, a job could have the
 // header of one handed out before it, and a share sent before the restart

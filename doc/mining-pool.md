@@ -76,15 +76,27 @@ shares when it is made, so shares never take memory a job does not already
 hold. A job takes about 22 KB when its coinbase is full (some 217 workers
 paid), so 3,000 of them fit; it takes about 6 KB when 40 are paid. A miner
 that long polls for 25 seconds at a time has five or six jobs in two minutes.
-Past 64 MiB the pool forgets the oldest job of the address that has the most.
-So a worker name that asks for thousands of jobs displaces its own, and rigs
-that mine under one name keep the job they are on while they are fewer than
-the jobs that fit. Asking for a job is free: jobs of workers without an
-accepted share have an eighth of the memory for sure, however much a worker
-with a share asks for, but when they take more than that and there is no room,
-they displace only each other. When there is no room for a job at all, the
-request is answered `code: retry` (HTTP 503 with `Retry-After`) and nothing is
-kept.
+Past 64 MiB the pool forgets the oldest job of whoever has the most. Workers
+with an accepted share count by worker name, so a farm that gives each rig a
+name of its own is not one that has many. Workers without one count by the
+address they pay, because a name costs nothing to make up. So a worker name
+that asks for thousands of jobs displaces its own, and rigs that mine under
+one name keep the job they are on while they are fewer than the jobs that fit.
+
+Asking for a job is free, so jobs of workers without an accepted share
+displace only each other when they take more than an eighth of the memory.
+Within that eighth, one name with a share cannot keep them out, however much
+it asks for. The eighth is not guaranteed against many names that each have a
+share: once each of those has no more jobs than the address without a share
+that has the most, that address gives up its oldest. When there is no room for
+a job at all, the request is answered `code: retry` (HTTP 503 with
+`Retry-After`) and nothing is kept.
+
+Names with a share can be had for a few seconds of a GPU each, and they can
+fill the memory together. Then every name keeps about as many jobs as the
+others. Rigs with a name each keep the job they are on; a farm under one name
+keeps 9 jobs, for example, when 300 such names ask for 5,000. A name for each
+rig is safer.
 
 A flood of job requests from one address does not disturb rigs that start
 under a new name. A flood from thousands of addresses, one job each, does: the
