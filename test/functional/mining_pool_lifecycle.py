@@ -8,6 +8,7 @@ import base64
 import http.client
 import json
 import os
+import time
 import urllib.parse
 
 from test_framework.test_framework import BitcoinTestFramework
@@ -137,7 +138,35 @@ class MiningPoolLifecycleTest(BitcoinTestFramework):
             assert_equal(status, expected)
         assert_equal(json.loads(payload)["reason"], "body-too-large")
 
+        self.test_many_requests_from_one_address()
         self.test_no_pool_during_startup()
+
+    def test_many_requests_from_one_address(self):
+        self.log.info("Many GPUs behind one address are all answered")
+        start = time.time()
+        connection = http.client.HTTPConnection(
+            "127.0.0.1", self.public_port, timeout=60
+        )
+
+        def ask(method, path):
+            connection.request(method, path)
+            reply = connection.getresponse()
+            payload = reply.read()
+            assert_equal((path, reply.status, payload[:80]), (path, 200, payload[:80]))
+            return json.loads(payload)
+
+        shares = 0
+        for i in range(400):
+            worker = f"gpu-{i % 40}"
+            job_id = ask("GET", f"/pool/jobs?worker={worker}")["job_id"]
+            share = ask(
+                "POST", f"/pool/submit?worker={worker}&job_id={job_id}&nonce={i}"
+            )
+            shares += share["accepted"]
+            ask("GET", f"/pool/stats?worker={worker}")
+        connection.close()
+        took = time.time() - start
+        self.log.info(f"1200 requests, {shares} accepted shares, {took:.1f} s")
 
     def test_no_pool_during_startup(self):
         self.log.info("The pool does not run before the chain is loaded")

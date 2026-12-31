@@ -182,14 +182,13 @@ anyway. The reply's `message_included` says whether it went in and
 `message_max_bytes` gives the limit. A request without a message is answered
 as before, without those fields.
 
-Each address may make 240 pool requests a minute; past that the pool
-answers HTTP 429 with `code: retry` and a `Retry-After` header. `/pool/jobs`,
-`/pool/submit` and `/pool/stats` are also served on `-publicbind`
-listeners. A reverse proxy in front of the pool should send its requests
-to such a listener with `X-Forwarded-For`, and the node should name it in
-`-trustedproxy`, so that each miner is counted by its own address. (Sent to
-the RPC listener instead, a forwarded address is checked against
-`-rpcallowip`.)
+The pool does not limit how many requests an address makes: many GPUs may
+mine from behind one address. `/pool/jobs`, `/pool/submit` and `/pool/stats`
+are also served on `-publicbind` listeners. A reverse proxy in front of the
+pool should send its requests to such a listener, and the node should name it
+in `-trustedproxy`: a public listener keeps at most 64 connections from any
+other address. (Sent to the RPC listener instead, a forwarded address is
+checked against `-rpcallowip`.)
 
 ## Fee
 

@@ -22,7 +22,6 @@
 #include <httprpc.h>
 #include <httpserver.h>
 #include <logging.h>
-#include <netbase.h>
 #include <key.h>
 #include <key_io.h>
 #include <lotus_v2/header.h>
@@ -399,15 +398,6 @@ BOOST_AUTO_TEST_CASE(native_payout_configuration_failclosed) {
         BOOST_CHECK_THROW(pool->GetMiningJobJSON(config, m_node, invalid_worker), std::runtime_error);
     }
     BOOST_CHECK(OutputPaysAddress(job.find_value("coinbase_outputs")[0], NativeAddress(coinbaseKey)));
-}
-
-BOOST_AUTO_TEST_CASE(pool_rate_limit_address_groups) {
-    const auto key = [](const char *ip) {
-        return PoolRateLimitKey(LookupNumeric(ip));
-    };
-    BOOST_CHECK_EQUAL(key("2001:db8:1:2::1"), key("2001:db8:1:2::2"));
-    BOOST_CHECK_NE(key("2001:db8:1:2::1"), key("2001:db8:1:3::1"));
-    BOOST_CHECK_NE(key("192.0.2.1"), key("192.0.2.2"));
 }
 
 BOOST_AUTO_TEST_CASE(pool_unsigned_fields_and_spacing) {
@@ -5653,29 +5643,6 @@ BOOST_AUTO_TEST_CASE(unpaid_shares_file) {
                    std::string::npos;
         });
     BOOST_CHECK(bytes() == damaged);
-}
-
-BOOST_AUTO_TEST_CASE(pool_http_rate_limiter_buckets_and_capacity) {
-    lotus::v2::node::PoolRateLimiter limiter(
-        /*window_ms=*/2'000, /*max_requests=*/2, /*max_buckets=*/2);
-
-    // Independent peers get independent buckets.
-    BOOST_CHECK_EQUAL(limiter.CheckAndRecord("198.51.100.1", 10'000), 0);
-    BOOST_CHECK_EQUAL(limiter.CheckAndRecord("198.51.100.1", 10'500), 0);
-    BOOST_CHECK_EQUAL(limiter.CheckAndRecord("198.51.100.1", 10'600), 2);
-
-    BOOST_CHECK_EQUAL(limiter.CheckAndRecord("198.51.100.2", 10'600), 0);
-    BOOST_CHECK_EQUAL(limiter.CheckAndRecord("198.51.100.2", 10'700), 0);
-    BOOST_CHECK_EQUAL(limiter.CheckAndRecord("198.51.100.2", 10'800), 2);
-
-    // At capacity with two active peers, a third peer is rejected without
-    // evicting an active peer's budget.
-    BOOST_CHECK_GT(limiter.CheckAndRecord("203.0.113.9", 10'900), 0);
-
-    // Once the first peer's window expires, it recovers and stale buckets
-    // can be evicted for a new peer.
-    BOOST_CHECK_EQUAL(limiter.CheckAndRecord("198.51.100.1", 12'501), 0);
-    BOOST_CHECK_EQUAL(limiter.CheckAndRecord("203.0.113.9", 12'801), 0);
 }
 
 BOOST_AUTO_TEST_SUITE_END()
