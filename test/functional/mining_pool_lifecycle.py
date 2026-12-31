@@ -163,7 +163,10 @@ class MiningPoolLifecycleTest(BitcoinTestFramework):
                 "POST", f"/pool/submit?worker={worker}&job_id={job_id}&nonce={i}"
             )
             shares += share["accepted"]
-            ask("GET", f"/pool/stats?worker={worker}")
+            stats = ask("GET", f"/pool/stats?worker={worker}")
+            assert_equal("last_share_time" in stats, stats["accepted_shares"] > 0)
+            if share["accepted"]:
+                assert int(start) <= stats["last_share_time"] <= time.time()
         connection.close()
         took = time.time() - start
         self.log.info(f"1200 requests, {shares} accepted shares, {took:.1f} s")

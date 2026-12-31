@@ -2774,6 +2774,9 @@ static RPCHelpMan getpoolworker() {
         "getpoolworker",
         "Returns per-worker statistics and newsletter credits from the "
         "built-in mining pool.\n"
+        "last_share_time is when the worker's last accepted share arrived, in "
+        "seconds since the epoch. It is left out when there was none since "
+        "the pool last began to keep the worker.\n"
         "unpaid_weight is the weight of the shares of the worker's address "
         "that the pool has not paid, as a decimal string. Once the pool "
         "has built a job, "

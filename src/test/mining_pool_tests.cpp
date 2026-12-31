@@ -1289,8 +1289,13 @@ BOOST_AUTO_TEST_CASE(idle_workers_are_forgotten_and_keep_their_unpaid_work) {
     CKey key;
     key.MakeNewKey(true);
     const std::string address = NativeAddress(key);
+    const auto last_share = [&](const std::string &id) {
+        return pool->GetWorkerStatsJSON(id).find_value("last_share_time");
+    };
     for (const std::string &id : {address, address + ".rig"}) {
+        BOOST_CHECK(last_share(id).isNull());
         const IssuedJob it = Issue(*pool, config, m_node, id);
+        BOOST_CHECK(last_share(id).isNull());
         uint64_t cursor = 0;
         for (int i = 0; i < 2; ++i) {
             SetMockTime(GetTime() + 5);
@@ -1300,7 +1305,16 @@ BOOST_AUTO_TEST_CASE(idle_workers_are_forgotten_and_keep_their_unpaid_work) {
                                                        it.worker.nonce_prefix,
                                                        cursor))
                               .accepted);
+            BOOST_CHECK_EQUAL(last_share(id).getInt<int64_t>(), GetTime());
         }
+        // Neither a refused share nor time passing changes it.
+        const int64_t arrived = GetTime();
+        SetMockTime(arrived + 5);
+        BOOST_CHECK(!pool->SubmitShare(config, m_node, it.job.job_id, id,
+                                       it.job.header_134.GetBlockTime() + 61,
+                                       0)
+                         .accepted);
+        BOOST_CHECK_EQUAL(last_share(id).getInt<int64_t>(), arrived);
     }
     BOOST_CHECK_EQUAL(Stat(pool->GetPoolInfoJSON(), "active_workers"), 2U);
     BOOST_CHECK_GT(pool->GetPoolInfoJSON().find_value("pool_hashrate").get_real(),
@@ -1315,6 +1329,7 @@ BOOST_AUTO_TEST_CASE(idle_workers_are_forgotten_and_keep_their_unpaid_work) {
     pool->ReleaseHeldBlock(m_node);
     const UniValue stats = pool->GetWorkerStatsJSON(address);
     BOOST_CHECK_EQUAL(Stat(stats, "accepted_shares"), 0U);
+    BOOST_CHECK(stats.find_value("last_share_time").isNull());
     BOOST_CHECK_EQUAL(stats.find_value("unpaid_weight").get_str(), unpaid);
 }
 
