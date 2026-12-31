@@ -15,7 +15,9 @@ For a description of arguments recognized by test scripts, see
 
 import argparse
 import configparser
+import contextlib
 import datetime
+import io
 import json
 import logging
 import os
@@ -27,11 +29,13 @@ import sys
 import tempfile
 import threading
 import time
+import traceback
 import unittest
 import xml.etree.ElementTree as ET
 from collections import deque
 from queue import Empty, Queue
 from typing import Any, Dict, NamedTuple, Set, Tuple
+from unittest import mock
 
 from test_framework import reporting, worker
 from test_framework.functional_prereqs import check_chronik_proto
@@ -668,12 +672,15 @@ def run_tests(
         test_framework_tests.addTest(
             unittest.TestLoader().loadTestsFromName(f"test_framework.{module}")
         )
+    test_framework_tests.addTest(
+        unittest.TestLoader().loadTestsFromTestCase(RunnerTest)
+    )
     result = unittest.TextTestRunner(verbosity=1, failfast=True).run(
         test_framework_tests
     )
     if not result.wasSuccessful():
         logging.debug("Early exiting after failure in TestFramework unit tests")
-        sys.exit(False)
+        sys.exit(1)
 
     flags = [f"--cachedir={cache_dir}"] + args
 
@@ -781,6 +788,7 @@ def execute_test_processes(
     scheduler = SlotScheduler(num_jobs)
     failfast_event = threading.Event()
     test_results = []
+    collector_errors = []
 
     ##
     # Define some helper functions we will need for threading.
@@ -847,18 +855,22 @@ def execute_test_processes(
                 print(reporting.failure_block(result, tests_dir, details))
                 print()
 
-                # Write a symlink to the failed test directory for easy inspection
-                lastfailurepath = os.path.join(build_dir, "lastfailure")
-                if os.path.lexists(lastfailurepath):
-                    os.remove(lastfailurepath)
-                try:
-                    os.symlink(
-                        test_result.testdir, lastfailurepath, target_is_directory=True
-                    )
-                except OSError as e:
-                    if os.name == "nt":
-                        pass
-                    raise e
+                # Write a symlink to the failed test directory for easy
+                # inspection. A test that was never started has none.
+                if test_result.testdir:
+                    lastfailurepath = os.path.join(build_dir, "lastfailure")
+                    if os.path.lexists(lastfailurepath):
+                        os.remove(lastfailurepath)
+                    try:
+                        os.symlink(
+                            test_result.testdir,
+                            lastfailurepath,
+                            target_is_directory=True,
+                        )
+                    except OSError as e:
+                        if os.name == "nt":
+                            pass
+                        raise e
 
                 if failfast:
                     logging.debug("Early exiting after test failure")
@@ -872,19 +884,29 @@ def execute_test_processes(
         """
         handle_update_messages waits for messages to be sent from handle_test_cases via the
         update_queue.  It serializes the results so we can print nice status update messages.
+        An error here is kept for the end of the run: were this thread to stop, the run
+        would wait for it forever.
         """
         running_jobs = {}
 
         while True:
-            message = None
+            received = False
             try:
-                message = update_queue.get(True, poll_timeout)
+                try:
+                    message = update_queue.get(True, poll_timeout)
+                    received = True
+                except Empty:
+                    show_status(running_jobs)
+                    continue
                 if message is None:
                     break
                 handle_message(message, running_jobs)
-                update_queue.task_done()
-            except Empty:
-                show_status(running_jobs)
+            except Exception as e:
+                traceback.print_exc()
+                collector_errors.append(e)
+            finally:
+                if received:
+                    update_queue.task_done()
 
     def handle_test_cases(slot):
         """
@@ -903,11 +925,24 @@ def execute_test_processes(
             test.on_progress = lambda event, test=test: update_queue.put(
                 Progress(test.test_num, test.test_case, event)
             )
+            start_time = time.time()
             try:
                 result = test.run(slot)
-                update_queue.put(result)
+            except Exception:
+                # The test could not be run (no process could be started, for
+                # example): that is its result, and the next test goes on.
+                result = TestResult(
+                    test.test_num,
+                    test.test_case,
+                    "",
+                    "Failed",
+                    time.time() - start_time,
+                    "",
+                    traceback.format_exc(),
+                )
             finally:
                 scheduler.release(job_slots)
+            update_queue.put(result)
 
     ##
     # Setup our threads, and start sending tasks
@@ -957,8 +992,21 @@ def execute_test_processes(
     # Wait for all the results to be compiled
     update_queue.join()
 
+    # Every test asked for has a result. One that was lost, however that
+    # happened, did not pass.
+    reported = {result.num for result in test_results}
+    for i, t in enumerate(test_list):
+        if i not in reported:
+            error = "The test runner has no result of this test"
+            update_queue.put(TestResult(i, t, "", "Failed", 0, "", error))
+    update_queue.join()
+    assert len(test_results) == len(test_list)
+
     # Flush our queue so the collector exits
     update_queue.put(None)
+
+    if collector_errors:
+        raise RuntimeError("Reporting the results failed") from collector_errors[0]
 
     return test_results
 
@@ -1190,6 +1238,65 @@ class TestResult:
     @property
     def was_successful(self):
         return self.status != "Failed"
+
+
+class RunnerTest(unittest.TestCase):
+    """A run in which something went wrong ends, and fails."""
+
+    def run_with(self, num_jobs, error):
+        """30 tests of which the third raises `error`. Returns the failed
+        ones, {name: stderr}."""
+
+        def run(test, slot):
+            if test.test_num == 2:
+                raise error
+            return TestResult(test.test_num, test.test_case, "", "Passed", 0, "", "")
+
+        test_list = [f"test{i}.py" for i in range(30)]
+        with (
+            tempfile.TemporaryDirectory() as tmpdir,
+            mock.patch.object(TestCase, "run", run),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            results = execute_test_processes(
+                num_jobs, test_list, tmpdir, tmpdir, tmpdir, []
+            )
+        self.assertEqual(sorted(r.name for r in results), sorted(test_list))
+        return {r.name: r.stderr for r in results if not r.was_successful}
+
+    def test_a_test_that_cannot_be_run_fails(self):
+        for num_jobs in (1, 4):
+            failed = self.run_with(num_jobs, OSError("cannot fork"))
+            self.assertEqual(list(failed), ["test2.py"])
+            self.assertIn("OSError: cannot fork", failed["test2.py"])
+
+    def test_a_lost_result_fails(self):
+        # SystemExit ends the worker thread without a word: with one job the
+        # tests behind it are never run either.
+        failed = self.run_with(4, SystemExit())
+        self.assertEqual(list(failed), ["test2.py"])
+        self.assertIn("no result", failed["test2.py"])
+        failed = self.run_with(1, SystemExit())
+        self.assertEqual(len(failed), 28)
+
+    def test_an_error_while_reporting_ends_the_run(self):
+        with (
+            mock.patch.object(reporting, "finish_line", side_effect=OSError("disk")),
+            contextlib.redirect_stderr(io.StringIO()),
+            self.assertRaisesRegex(RuntimeError, "Reporting the results failed"),
+        ):
+            self.run_with(4, OSError("cannot fork"))
+
+    def test_failed_unit_tests_fail_the_run(self):
+        with (
+            mock.patch.object(unittest.TextTestRunner, "run") as run,
+            mock.patch(f"{__name__}.TEST_FRAMEWORK_MODULES", []),
+            contextlib.redirect_stdout(io.StringIO()),
+            self.assertRaises(SystemExit) as end,
+        ):
+            run.return_value.wasSuccessful.return_value = False
+            run_tests(["test0.py"], "", "", None, "", 1, "")
+        self.assertEqual(end.exception.code, 1)
 
 
 def discover_tests(tests_dir, src_dir, test_list):
