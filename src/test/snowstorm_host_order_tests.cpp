@@ -3271,6 +3271,8 @@ BOOST_AUTO_TEST_CASE(frozen_winner_drops_loser_and_descendants_then_moves_in) {
     BOOST_CHECK_EQUAL(stream[1].incarnation, stream[0].incarnation);
     BOOST_CHECK(stream[2].admission);
     BOOST_CHECK_GT(stream[2].incarnation, stream[1].incarnation);
+    // The winner moves in after its loser, the last of the cone, has left.
+    BOOST_CHECK_LT(StreamOf(loser).back().position, stream[2].position);
     BOOST_CHECK_EQUAL(HostCounter("winners_moved"), 1);
     BOOST_CHECK_EQUAL(HostCounter("winners_stay_held"), 0);
     BOOST_CHECK_EQUAL(HostCounter("ghost_removals"), 0);
