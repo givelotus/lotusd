@@ -44,9 +44,11 @@ For everyone:
   "never" for "when the computer started", and for a while ignored a peer's
   first Avalanche poll.
 
-Going back to 20.0.3 needs no preparation, and unpaid work is kept. 20.0.3
-ignores `pool_held_blocks`: a block held at that moment is not sent, and the
-work in it stays unpaid until later blocks pay it.
+**Going back to 20.0.3 needs one start with `-reindex`**: it does not open the
+block index of a newer version. On mainnet this takes seconds today. Remove
+`-reindex` afterwards. Unpaid work is kept. 20.0.3 ignores
+`pool_held_blocks`: a block held at that moment is not sent, and the work in
+it stays unpaid until later blocks pay it.
 
 # Lotus 20.0.3: before you upgrade
 
