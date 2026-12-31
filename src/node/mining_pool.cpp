@@ -311,9 +311,8 @@ void MiningPoolManager::Reset() {
     m_next_nonce_prefix = 1;
     m_coinbase_salt = FastRandomContext().rand64();
     m_jobs.clear();
-    m_job_order.clear();
-    m_idle_jobs.clear();
-    m_idle_rank.clear();
+    m_idle_jobs = {};
+    m_proven_jobs = {};
     m_template_txs.clear();
     m_job_bytes = 0;
     m_tip = BlockHash();
@@ -591,13 +590,14 @@ PoolWorker &MiningPoolManager::GetOrCreateWorkerLocked(
     ++m_next_nonce_prefix;
 
     // A worker id costs nothing to make up: past the cap, a new worker
-    // takes the place of a worker without an accepted share
-    // (JobWithoutShareLocked), which keeps one job alone. With none, there
-    // is no room; a worker that has done work is never forgotten for one
-    // that has not (its unpaid shares are never forgotten).
-    if (m_workers.size() >= POOL_MAX_WORKERS) {
+    // takes the place of a worker without an accepted share: jobs of theirs
+    // are forgotten (JobsByPayee::First) until one worker has none. With no
+    // such job, there is no room; a worker that has done work is never
+    // forgotten for one that has not (its unpaid shares are never
+    // forgotten).
+    while (m_workers.size() >= POOL_MAX_WORKERS) {
         const std::optional<uint64_t> job =
-            JobWithoutShareLocked(PayeeOf(worker.payout), /*joined=*/false);
+            m_idle_jobs.First(PayeeOf(worker.payout), /*joined=*/false);
         if (!job) {
             throw MiningJobRetry("The pool has no room for another worker");
         }
@@ -608,41 +608,47 @@ PoolWorker &MiningPoolManager::GetOrCreateWorkerLocked(
     return inserted_it->second;
 }
 
-void MiningPoolManager::SetIdleJobLocked(const PoolWorker &worker,
-                                         uint64_t job_id, bool idle) {
-    const PoolPayee payee = PayeeOf(worker.payout);
-    std::set<uint64_t> &jobs = m_idle_jobs[payee];
+void MiningPoolManager::JobsByPayee::Set(const PoolPayee &payee,
+                                         const PoolJob &job, bool keep) {
+    std::set<uint64_t> &jobs = m_payees[payee];
     if (!jobs.empty()) {
-        m_idle_rank.erase({-jobs.size(), *jobs.begin()});
+        m_rank.erase({-int64_t(jobs.size()), *jobs.begin()});
     }
-    if (idle) {
-        jobs.insert(job_id);
+    if (keep) {
+        jobs.insert(job.job_id);
+        m_bytes += job.bytes;
     } else {
-        jobs.erase(job_id);
+        jobs.erase(job.job_id);
+        m_bytes -= job.bytes;
     }
     if (jobs.empty()) {
-        m_idle_jobs.erase(payee);
+        m_payees.erase(payee);
     } else {
-        m_idle_rank.emplace(std::pair{-jobs.size(), *jobs.begin()}, payee);
+        m_rank.emplace(std::pair{-int64_t(jobs.size()), *jobs.begin()}, payee);
     }
 }
 
 std::optional<uint64_t>
-MiningPoolManager::JobWithoutShareLocked(const PoolPayee &asking,
-                                         bool joined) const {
-    if (m_idle_rank.empty()) {
+MiningPoolManager::JobsByPayee::First(const PoolPayee &asking,
+                                      bool joined) const {
+    if (m_rank.empty()) {
         return std::nullopt;
     }
-    // The asking payee comes before its equals once it has a worker besides
-    // the new one, so that its names take only its own places.
-    const auto [most, first_job] = m_idle_rank.begin()->first;
-    if (const auto own = m_idle_jobs.find(asking); own != m_idle_jobs.end()) {
-        const size_t workers = own->second.size() + (joined ? 0 : 1);
-        if (workers > 1 && workers >= -most) {
+    // The asking payee comes before its equals once it has a job besides
+    // the new one, so that it takes only its own places.
+    if (const auto own = m_payees.find(asking); own != m_payees.end()) {
+        const size_t jobs = own->second.size() + (joined ? 0 : 1);
+        if (jobs > 1 && jobs >= Most()) {
             return *own->second.begin();
         }
     }
-    return first_job;
+    return m_rank.begin()->first.second;
+}
+
+void MiningPoolManager::SetJobLocked(const PoolWorker &worker,
+                                     const PoolJob &job, bool keep) {
+    (worker.accepted_shares ? m_proven_jobs : m_idle_jobs)
+        .Set(PayeeOf(worker.payout), job, keep);
 }
 
 void MiningPoolManager::EraseJobLocked(
@@ -651,10 +657,7 @@ void MiningPoolManager::EraseJobLocked(
     if (const auto worker = m_workers.find(job.worker_key);
         worker != m_workers.end()) {
         PoolWorker &w = worker->second;
-        m_job_order.erase({w.last_share_time_ms, job.job_id});
-        if (w.last_share_time_ms == 0) {
-            SetIdleJobLocked(w, job.job_id, false);
-        }
+        SetJobLocked(w, job, false);
         std::erase(w.jobs, job.job_id);
         if (w.jobs.empty()) {
             m_workers.erase(worker);
@@ -669,31 +672,24 @@ void MiningPoolManager::EraseJobLocked(
     m_jobs.erase(it);
 }
 
-void MiningPoolManager::ForgetLocked(int64_t now_ms, const PoolPayee *asking) {
+void MiningPoolManager::ForgetLocked(int64_t now_ms) {
     // Jobs are kept in the order they were handed out.
     while (!m_jobs.empty() &&
            now_ms - m_jobs.begin()->second.issued_ms > POOL_RECENT_MS) {
         EraseJobLocked(m_jobs.begin());
     }
-    while (m_job_bytes > POOL_MAX_JOB_BYTES && !m_job_order.empty()) {
-        const std::optional<uint64_t> job =
-            asking ? JobWithoutShareLocked(*asking, /*joined=*/true)
-                   : std::nullopt;
-        EraseJobLocked(m_jobs.find(job.value_or(m_job_order.begin()->second)));
-    }
 }
 
-void MiningPoolManager::ReorderJobsLocked(const PoolWorker &worker,
-                                          int64_t before) {
-    if (before == worker.last_share_time_ms) {
-        return;
-    }
-    for (const uint64_t id : worker.jobs) {
-        m_job_order.erase({before, id});
-        m_job_order.emplace(worker.last_share_time_ms, id);
-        if (before == 0) {
-            SetIdleJobLocked(worker, id, false);
-        }
+void MiningPoolManager::MakeRoomLocked(const PoolPayee &asking) {
+    while (m_job_bytes > POOL_MAX_JOB_BYTES && !m_jobs.empty()) {
+        // Of two with as many, the one without a share: it may be the only
+        // job that a worker with a share is on.
+        const JobsByPayee &from =
+            m_idle_jobs.Bytes() <= POOL_IDLE_JOB_BYTES &&
+                    m_proven_jobs.Most() > m_idle_jobs.Most()
+                ? m_proven_jobs
+                : m_idle_jobs;
+        EraseJobLocked(m_jobs.find(*from.First(asking, /*joined=*/true)));
     }
 }
 
@@ -1258,21 +1254,11 @@ UniValue MiningPoolManager::GetMiningJobJSON(const Config &config,
                      POOL_JOB_SHARES * sizeof(job_slot.shares.front());
     m_job_bytes += job_slot.bytes;
     worker.jobs.push_back(job_id);
-    m_job_order.emplace(worker.last_share_time_ms, job_id);
-    if (worker.last_share_time_ms == 0) {
-        SetIdleJobLocked(worker, job_id, true);
-    }
+    SetJobLocked(worker, job_slot, true);
 
-    // Only a worker's newest jobs are kept, so that however many workers
-    // there are, each keeps the jobs it was handed moments ago.
-    const size_t keep = worker.accepted_shares > 0 ? POOL_WORKER_JOBS : 1;
-    while (worker.jobs.size() > keep) {
-        EraseJobLocked(m_jobs.find(worker.jobs.front()));
-    }
-    // Then the pool's memory: when it has no room, the job it forgets
-    // first may be this one, and then there is none to hand out.
-    const PoolPayee asking = PayeeOf(worker.payout);
-    ForgetLocked(now_ms, &asking);
+    // When there is no room, the job forgotten first may be this one, and
+    // then there is none to hand out.
+    MakeRoomLocked(PayeeOf(worker.payout));
     const auto kept = m_jobs.find(job_id);
     if (kept == m_jobs.end()) {
         throw MiningJobRetry("The pool has no room for another job");
@@ -1456,6 +1442,14 @@ ShareSubmissionResult MiningPoolManager::SubmitShare(
                      share_weight);
         m_unpaid_dirty = true;
 
+        if (worker.accepted_shares == 0) {
+            // Its jobs are those of a worker with a share from now on.
+            for (const uint64_t id : worker.jobs) {
+                const PoolJob &its = m_jobs.at(id);
+                m_idle_jobs.Set(PayeeOf(worker.payout), its, false);
+                m_proven_jobs.Set(PayeeOf(worker.payout), its, true);
+            }
+        }
         ++worker.accepted_shares;
         ++m_total_accepted_shares;
         worker.cumulative_work += share_diff;
@@ -1465,11 +1459,9 @@ ShareSubmissionResult MiningPoolManager::SubmitShare(
             worker.newsletter_credits_usd_cents += 25.0 * share_diff;
         }
 
-        const int64_t last_share = worker.last_share_time_ms;
         RecordShareWorkLocked(worker, job.share_target, now_ms);
         UpdateVarDiffLocked(worker, job.share_target, job.network_target,
                             now_ms, consensusParams);
-        ReorderJobsLocked(worker, last_share);
         if (now_ms - m_unpaid_saved_ms >= POOL_UNPAID_SAVE_INTERVAL_MS) {
             SaveUnpaidLocked();
         }

@@ -10,7 +10,11 @@ import json
 import os
 import time
 import urllib.parse
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 
+from mining_pool_unpaid_shares import find_nonce
+from test_framework.messages import CBlockHeader, FromHex
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import (
     assert_equal,
@@ -139,6 +143,8 @@ class MiningPoolLifecycleTest(BitcoinTestFramework):
         assert_equal(json.loads(payload)["reason"], "body-too-large")
 
         self.test_many_requests_from_one_address()
+        for rigs in (16, 100):
+            self.test_rigs_with_one_worker_name(rigs)
         self.test_no_pool_during_startup()
 
     def test_many_requests_from_one_address(self):
@@ -170,6 +176,81 @@ class MiningPoolLifecycleTest(BitcoinTestFramework):
         connection.close()
         took = time.time() - start
         self.log.info(f"1200 requests, {shares} accepted shares, {took:.1f} s")
+
+    def test_rigs_with_one_worker_name(self, rigs):
+        self.log.info(f"{rigs} rigs with one worker name, each on its own job")
+        # No worker has a share when a node has started. The proxy is as in
+        # front of a pool: one address may otherwise have 64 connections.
+        self.restart_node(
+            0,
+            [
+                f"-publicbind=127.0.0.1:{self.public_port}",
+                "-trustedproxy=127.0.0.1",
+            ],
+        )
+        node = self.nodes[0]
+        now = int(time.time())
+        node.setmocktime(now)
+        name = f"farm-{rigs}"
+
+        def ask(rig, method, path):
+            rig.request(method, path)
+            reply = rig.getresponse()
+            assert_equal(reply.status, 200)
+            return json.loads(reply.read())
+
+        def get_job(rig, query=""):
+            return ask(rig, "GET", f"/pool/jobs?worker={name}{query}")
+
+        def submit(rig, job, want_block=False):
+            nonce = find_nonce(job, want_block)
+            query = f"worker={name}&job_id={job['job_id']}&nonce={nonce}"
+            return ask(rig, "POST", f"/pool/submit?{query}")
+
+        def share_reasons(jobs):
+            # No two rigs search the same work: they have the name's nonce
+            # prefix in common, but not the rest of the header.
+            assert_equal(len({job["nonce_prefix"] for job in jobs}), 1)
+            headers = set()
+            for job in jobs:
+                header = FromHex(CBlockHeader(), job["header_hex"])
+                header.nNonce = 0
+                headers.add(header.hash_int)
+            assert_equal(len(headers), rigs)
+            reasons = Counter(
+                share["reason"] for share in threads.map(submit, senders, jobs)
+            )
+            self.log.info(f"  shares: {dict(reasons)}")
+            return reasons
+
+        # A rig waits for a new block's job on one connection and sends its
+        # shares on another.
+        connections = []
+        for _ in range(2 * rigs):
+            connection = http.client.HTTPConnection(
+                "127.0.0.1", self.public_port, timeout=60
+            )
+            connection.connect()
+            connections.append(connection)
+        waiters, senders = connections[:rigs], connections[rigs:]
+        with ThreadPoolExecutor(2 * rigs) as threads:
+            jobs = list(threads.map(get_job, senders))
+            # They all wait for the next block, and are all handed a job at
+            # once when it comes.
+            query = f"&longpoll=1&since_tip={jobs[0]['prev_block_hash']}"
+            waiting = [threads.submit(get_job, rig, query) for rig in waiters]
+            node.setmocktime(now + 119)
+            before = share_reasons(jobs)
+            block = submit(senders[0], get_job(senders[0]), want_block=True)
+            assert block["block_found"], block
+            jobs = [job.result() for job in waiting]
+            assert_equal({job["prev_block_hash"] for job in jobs}, {block["block_hash"]})
+            node.setmocktime(now + 238)
+            after = share_reasons(jobs)
+        for connection in connections:
+            connection.close()
+        assert_equal((before, after), ({"accepted": rigs}, {"accepted": rigs}))
+        node.setmocktime(0)
 
     def test_no_pool_during_startup(self):
         self.log.info("The pool does not run before the chain is loaded")

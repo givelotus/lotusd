@@ -1059,7 +1059,8 @@ BOOST_AUTO_TEST_CASE(jobs_are_kept_by_age_and_by_worker) {
             .reason,
         "job-not-found");
 
-    // ...and among the eight newest of its worker, once it has a share...
+    // ...and so is every other job of its worker: rigs that share a worker's
+    // name each mine on a job of their own.
     const IssuedJob proving = Issue(*pool, config, m_node, "rig_1");
     BOOST_REQUIRE(pool->SubmitShare(config, m_node, proving.job.job_id,
                                     "rig_1", std::nullopt,
@@ -1068,23 +1069,18 @@ BOOST_AUTO_TEST_CASE(jobs_are_kept_by_age_and_by_worker) {
                                                cursor))
                       .accepted);
     std::vector<IssuedJob> mine;
-    for (int i = 0; i < 9; ++i) {
+    for (int i = 0; i < 100; ++i) {
         mine.push_back(Issue(*pool, config, m_node, "rig_1"));
     }
-    BOOST_CHECK_EQUAL(
-        pool->SubmitShare(config, m_node, mine[0].job.job_id, "rig_1",
-                          std::nullopt,
-                          ShareNonce(mine[0], mine[0].worker.nonce_prefix,
-                                     cursor))
-            .reason,
-        "job-not-found");
-    BOOST_CHECK_EQUAL(
-        pool->SubmitShare(config, m_node, mine[1].job.job_id, "rig_1",
-                          std::nullopt,
-                          ShareNonce(mine[1], mine[1].worker.nonce_prefix,
-                                     cursor))
-            .reason,
-        "accepted");
+    SetMockTime(GetTime() + 120);
+    for (const IssuedJob &it : mine) {
+        BOOST_CHECK_EQUAL(
+            pool->SubmitShare(config, m_node, it.job.job_id, "rig_1",
+                              std::nullopt,
+                              ShareNonce(it, it.worker.nonce_prefix, cursor))
+                .reason,
+            "accepted");
+    }
 
     // A job is its worker's alone.
     BOOST_CHECK_EQUAL(
@@ -1094,22 +1090,20 @@ BOOST_AUTO_TEST_CASE(jobs_are_kept_by_age_and_by_worker) {
             .reason,
         "job-not-found");
 
-    // ...and its newest alone before.
-    const IssuedJob first = Issue(*pool, config, m_node, "new_rig");
-    const IssuedJob second = Issue(*pool, config, m_node, "new_rig");
-    BOOST_CHECK_EQUAL(
-        pool->SubmitShare(config, m_node, first.job.job_id, "new_rig",
-                          std::nullopt,
-                          ShareNonce(first, first.worker.nonce_prefix, cursor))
-            .reason,
-        "job-not-found");
-    BOOST_CHECK_EQUAL(
-        pool->SubmitShare(config, m_node, second.job.job_id, "new_rig",
-                          std::nullopt,
-                          ShareNonce(second, second.worker.nonce_prefix,
-                                     cursor))
-            .reason,
-        "accepted");
+    // Before its first share as well: after the pool starts, no worker has
+    // one.
+    std::vector<IssuedJob> rigs;
+    for (int i = 0; i < 16; ++i) {
+        rigs.push_back(Issue(*pool, config, m_node, "new_farm"));
+    }
+    for (const IssuedJob &it : rigs) {
+        BOOST_CHECK_EQUAL(
+            pool->SubmitShare(config, m_node, it.job.job_id, "new_farm",
+                              std::nullopt,
+                              ShareNonce(it, it.worker.nonce_prefix, cursor))
+                .reason,
+            "accepted");
+    }
 }
 
 // A share in flight when the reply to an earlier one tightened the worker's
@@ -1616,6 +1610,96 @@ BOOST_AUTO_TEST_CASE(names_made_up_under_one_address_displace_only_its_own) {
         BOOST_TEST_MESSAGE(strprintf("%s: %u", reason, count));
     }
     BOOST_CHECK_EQUAL(reasons["accepted"], honest.size());
+}
+
+// Jobs fill the pool's memory: those of one name with a share, and those
+// asked for without one, by one name or by one name each of thousands of
+// addresses. Whoever has the most gives up its oldest, and jobs without a
+// share take no more than an eighth.
+BOOST_AUTO_TEST_CASE(whoever_fills_the_memory_displaces_its_own_jobs) {
+    const Config &config = GetConfig();
+    auto pool = node::GetMiningPool(m_node);
+    uint64_t cursor = 0;
+    const auto submit = [&](const IssuedJob &it) {
+        return pool
+            ->SubmitShare(config, m_node, it.job.job_id, it.worker.worker_id,
+                          std::nullopt,
+                          ShareNonce(it, it.worker.nonce_prefix, cursor))
+            .accepted;
+    };
+    const auto new_name = [] {
+        CKey key;
+        key.MakeNewKey(true);
+        return NativeAddress(key) + ".miner";
+    };
+    // Its rigs ask in turn, each for its next job.
+    const auto ask = [&](const std::string &name, int requests) {
+        std::vector<IssuedJob> jobs;
+        for (int i = 0; i < requests; ++i) {
+            jobs.push_back(Issue(*pool, config, m_node, name));
+            jobs.back().job.template_txs.reset();
+        }
+        return jobs;
+    };
+    // How many of the jobs are kept, which are the newest ones.
+    const auto kept = [&](const std::vector<IssuedJob> &jobs) {
+        const auto oldest = std::find_if(jobs.rbegin(), jobs.rend(),
+                                         [&](auto &it) { return !submit(it); });
+        BOOST_CHECK(std::none_of(oldest, jobs.rend(), submit));
+        return size_t(oldest - jobs.rbegin());
+    };
+    for (const bool one_name : {true, false}) {
+        pool->Reset();
+        // Enough addresses with unpaid work to fill a coinbase, each then on
+        // its next job.
+        std::vector<IssuedJob> others;
+        for (int i = 0; i < 230; ++i) {
+            others.push_back(Issue(*pool, config, m_node, new_name()));
+            BOOST_REQUIRE(submit(others.back()));
+        }
+        for (IssuedJob &it : others) {
+            it = Issue(*pool, config, m_node, it.worker.worker_id);
+        }
+        const std::string farm = new_name();
+        BOOST_REQUIRE(submit(Issue(*pool, config, m_node, farm)));
+        std::vector<IssuedJob> farm_jobs = ask(farm, 4000);
+        BOOST_CHECK_EQUAL(farm_jobs.back().job.coinbase_tx->vout.size(),
+                          farm_jobs.front().job.coinbase_tx->vout.size());
+
+        // One name with a share has all the memory there is: miners that
+        // join get their jobs, and their first shares count.
+        const auto single = ask(new_name(), 1), rigs = ask(new_name(), 16);
+        ask(farm, 100);
+        BOOST_CHECK_EQUAL(kept(single), 1);
+        BOOST_CHECK_EQUAL(kept(rigs), 16);
+
+        // Then more jobs are asked for without a share than all that fit.
+        farm_jobs = ask(farm, 4000);
+        const std::string flooder = new_name();
+        const auto flood = [&](int requests) {
+            for (int i = 0; i < requests; ++i) {
+                ask(one_name ? flooder : new_name(), 1);
+            }
+        };
+        flood(4000);
+        const auto late_rigs = ask(new_name(), 16);
+        flood(300);
+        BOOST_CHECK(std::all_of(others.begin(), others.end(), submit));
+        const size_t farm_kept = kept(farm_jobs), late_kept = kept(late_rigs);
+        BOOST_TEST_MESSAGE(strprintf(
+            "coinbase of %u bytes, %u bytes a job; flood from %s: the farm "
+            "keeps %u jobs, 16 new rigs keep %u",
+            ::GetSerializeSize(*farm_jobs.back().job.coinbase_tx),
+            farm_jobs.back().job.bytes, one_name ? "one name" : "addresses",
+            farm_kept, late_kept));
+        // 2,000 rigs keep the job they are on.
+        BOOST_CHECK_GT(farm_kept, 2000U);
+        // Rigs of a new name keep theirs in a flood from one name. Among
+        // thousands of addresses with a job each, they have the most and
+        // keep one, until one of them finds a share or as many others have
+        // asked as jobs fit in the eighth: 379 with these coinbases.
+        BOOST_CHECK_EQUAL(late_kept, one_name ? 16 : 1);
+    }
 }
 
 // A share's hash was remembered in memory only, and the pool's coinbase had
@@ -2651,7 +2735,9 @@ BOOST_AUTO_TEST_CASE(concurrent_block_candidates_claim_submission_once) {
     const auto a = first.get(), b = second.get();
     BOOST_CHECK(a.accepted);
     BOOST_CHECK(b.accepted);
-    BOOST_CHECK_EQUAL(int(a.block_found) + int(b.block_found), 1);
+    // One of them is the block. Its sender is told so, unless the other
+    // share's thread had the block to submit (ReleaseHeld).
+    BOOST_CHECK(!(a.block_found && b.block_found));
     BOOST_CHECK_EQUAL(
         pool->GetPoolInfoJSON().find_value("blocks_found").getInt<int>(), 1);
     BOOST_CHECK_EQUAL(
@@ -2659,8 +2745,10 @@ BOOST_AUTO_TEST_CASE(concurrent_block_candidates_claim_submission_once) {
     {
         LOCK(cs_main);
         BOOST_CHECK_EQUAL(m_node.chainman->ActiveHeight(), 101);
-        BOOST_CHECK_EQUAL(m_node.chainman->ActiveTip()->GetBlockHash(),
-                          a.block_found ? a.block_hash : b.block_hash);
+        const BlockHash tip = m_node.chainman->ActiveTip()->GetBlockHash();
+        BOOST_CHECK(tip == a.share_hash || tip == b.share_hash);
+        BOOST_CHECK(!a.block_found || tip == a.block_hash);
+        BOOST_CHECK(!b.block_found || tip == b.block_hash);
     }
 }
 

@@ -62,17 +62,14 @@ static constexpr int64_t DEFAULT_POOL_TARGET_SPACING_SEC = 5;
  * outlasts a long poll (at most 60 seconds) and a block interval.
  */
 static constexpr int64_t POOL_RECENT_MS = 120'000;
-/**
- * The jobs kept for one worker: its newest, at most this many once it has
- * an accepted share, and its newest alone before.
- */
-static constexpr size_t POOL_WORKER_JOBS = 8;
 /** A share's time may be at most this many seconds after its job's time. */
 static constexpr uint64_t POOL_TIME_ROLL_SEC = 60;
 /** The shares one job takes; it is counted with room for this many. */
 static constexpr size_t POOL_JOB_SHARES = 64;
 /** The memory the pool's jobs may hold, with their shares, in bytes. */
 static constexpr size_t POOL_MAX_JOB_BYTES = size_t{64} << 20;
+/** Of it, what jobs of workers without an accepted share have for sure. */
+static constexpr size_t POOL_IDLE_JOB_BYTES = POOL_MAX_JOB_BYTES / 8;
 /** At most this many workers are remembered at once, by ids this long. */
 static constexpr size_t POOL_MAX_WORKERS = 16384;
 static constexpr size_t POOL_MAX_WORKER_ID_SIZE = 128;
@@ -98,7 +95,7 @@ static constexpr int64_t POOL_HASHRATE_PERIODS = 60;
 
 /**
  * A job the pool has handed out to one worker, kept as POOL_RECENT_MS and
- * POOL_WORKER_JOBS allow.
+ * POOL_MAX_JOB_BYTES allow.
  */
 struct PoolJob {
     uint64_t job_id{0};
@@ -507,19 +504,38 @@ private:
     uint64_t m_coinbase_salt{0};
     //! Kept jobs by id, which is the order they were handed out in.
     std::map<uint64_t, PoolJob> m_jobs;
-    /**
-     * Kept jobs in the order the pool forgets them when it has no room:
-     * by when their worker's last share was accepted, the jobs of workers
-     * with none first, then by id. A job asked for without work never
-     * takes the place of a job of a worker that has done work.
-     */
-    std::set<std::pair<int64_t, uint64_t>> m_job_order;
     std::unordered_map<std::string, PoolWorker> m_workers;
-    //! The kept jobs of the workers without an accepted share, by whom the
-    //! worker pays, and the payees by how many they have, most first, then
-    //! by the first of them handed out: negated count and job, to payee.
-    std::map<PoolPayee, std::set<uint64_t>> m_idle_jobs;
-    std::map<std::pair<size_t, uint64_t>, PoolPayee> m_idle_rank;
+    /** Kept jobs by whom their workers pay. */
+    class JobsByPayee {
+        std::map<PoolPayee, std::set<uint64_t>> m_payees;
+        //! The payees by how many jobs they have, most first, then by the
+        //! first of them handed out: negated count and job, to payee.
+        std::map<std::pair<int64_t, uint64_t>, PoolPayee> m_rank;
+        size_t m_bytes{0};
+
+    public:
+        /** Add the payee's job (`keep`), or take it out. */
+        void Set(const PoolPayee &payee, const PoolJob &job, bool keep);
+        /** The memory of the jobs, without their templates. */
+        size_t Bytes() const { return m_bytes; }
+        /** How many jobs the payee with the most has. */
+        size_t Most() const {
+            return m_rank.empty() ? 0 : -m_rank.begin()->first.first;
+        }
+        /**
+         * The job to forget to make room for one of `asking`, whose job is
+         * here already if `joined`: of the payee with the most, the one
+         * handed out first. A payee that asks for many, under one worker
+         * name or under names it makes up, so has the most and gives up its
+         * own; one job each of many payees leaves no payee to tell from
+         * another, and the first handed out goes. None if there is no job.
+         */
+        std::optional<uint64_t> First(const PoolPayee &asking,
+                                      bool joined) const;
+    };
+    //! The kept jobs of the workers without an accepted share, and of those
+    //! with one.
+    JobsByPayee m_idle_jobs, m_proven_jobs;
     //! The transactions of the templates kept jobs were built from, by the
     //! root that commits to them, and how many kept jobs use each.
     struct TemplateTxs {
@@ -541,32 +557,22 @@ private:
      */
     void EraseJobLocked(std::map<uint64_t, PoolJob>::iterator it);
     /**
-     * Forget what the pool no longer keeps, the one place it is done,
-     * before every job, share and statistic and after each job is made:
-     * jobs handed out more than POOL_RECENT_MS ago, and while their memory
-     * passes POOL_MAX_JOB_BYTES, the first jobs of m_job_order: after a
-     * job is made for a worker of `asking`, the jobs JobWithoutShareLocked
-     * names first.
+     * Forget the jobs handed out more than POOL_RECENT_MS ago: before every
+     * job, share and statistic.
      */
-    void ForgetLocked(int64_t now_ms, const PoolPayee *asking = nullptr);
-    /** Keep m_idle_jobs and m_idle_rank as a job of a worker without an
-     * accepted share is kept (`idle`) or no longer is. */
-    void SetIdleJobLocked(const PoolWorker &worker, uint64_t job_id,
-                          bool idle);
+    void ForgetLocked(int64_t now_ms);
     /**
-     * The job the pool forgets to make room for a new worker of `asking`,
-     * whose job is kept already if `joined`: of the jobs of workers
-     * without an accepted share, the one handed out first among those of
-     * the payee with the most. A payee that makes up worker names so has
-     * the most and gives up its own; one name of each of many payees
-     * leaves no payee to tell from another, and the first handed a job
-     * goes. None if there is no such job.
+     * Forget jobs while their memory passes POOL_MAX_JOB_BYTES, after a job
+     * is made for a worker that pays `asking`: the oldest of the payee that
+     * has the most. Workers without an accepted share displace only each
+     * other once their jobs take more than POOL_IDLE_JOB_BYTES, so that a
+     * job asked for without work takes little from workers that have done
+     * some; up to there they always find room, however much one worker with
+     * a share asks for.
      */
-    std::optional<uint64_t> JobWithoutShareLocked(const PoolPayee &asking,
-                                                  bool joined) const;
-    /** Keep the worker's jobs in m_job_order by its last accepted share,
-     * which was `before`. */
-    void ReorderJobsLocked(const PoolWorker &worker, int64_t before);
+    void MakeRoomLocked(const PoolPayee &asking);
+    /** Count a kept job of the worker by its payee, or no longer. */
+    void SetJobLocked(const PoolWorker &worker, const PoolJob &job, bool keep);
 
     uint64_t m_total_accepted_shares{0};
     uint64_t m_total_rejected_shares{0};
