@@ -271,19 +271,85 @@ struct SizeStack {
             }
             return;
         }
-        const size_t above = len - 1 - idx;
-        if (above <= 64) {
-            std::array<uint32_t, 64> saved;
-            for (size_t k = 0; k < above; ++k) saved[k] = Pop(arena);
-            Pop(arena);
-            for (size_t k = above; k-- > 0;) Push(saved[k], arena);
+        if (tail_len == 0) {
+            // Bring the last block into the tail, which then gives the tree
+            // its new last item.
+            Push(Pop(arena), arena);
+            Erase(idx, arena);
             return;
         }
-        std::vector<uint32_t> saved;
-        saved.reserve(above);
-        for (size_t k = 0; k < above; ++k) saved.push_back(Pop(arena));
-        Pop(arena);
-        for (size_t k = above; k-- > 0;) Push(saved[k], arena);
+        root = EraseAppend(root, root_level, tree_len >> 5, idx, tail[0],
+                           arena);
+        --len;
+        --tail_len;
+        uint32_t m = 0;
+        for (size_t k = 0; k < tail_len; ++k) {
+            tail[k] = tail[k + 1];
+            m = std::max(m, tail[k]);
+            tail_pmax[k] = m;
+        }
+    }
+    static uint32_t First(const SizeNodeHeader *node, int level) {
+        for (; level > 0 && !node->uniform; --level)
+            node = static_cast<const SizeBranchNode *>(node)->children[0];
+        return node->uniform ? node->max_val
+                             : static_cast<const SizeLeafNode *>(node)->vals[0];
+    }
+    // The node of `blocks` full blocks without its item `idx`, the later items
+    // one place down and `last` after them. Works a block at a time and keeps
+    // every node that does not change, so that a ROLL deep in a tall stack
+    // does not cost a pop and a push for each item above it.
+    static const SizeNodeHeader *EraseAppend(const SizeNodeHeader *node,
+                                             int level, size_t blocks,
+                                             size_t idx, uint32_t last,
+                                             SizeArena &arena) {
+        if (node->uniform && node->max_val == last) return node;
+        if (level == 0) {
+            std::array<uint32_t, 32> vals;
+            if (node->uniform)
+                vals.fill(node->max_val);
+            else
+                vals = static_cast<const SizeLeafNode *>(node)->vals;
+            std::copy(vals.begin() + idx + 1, vals.end(), vals.begin() + idx);
+            vals[31] = last;
+            if (!node->uniform &&
+                vals == static_cast<const SizeLeafNode *>(node)->vals)
+                return node;
+            SizeLeafNode *out = arena.AllocLeaf();
+            out->uniform = false;
+            out->vals = vals;
+            out->max_val = *std::max_element(vals.begin(), vals.end());
+            return out;
+        }
+        const size_t child_cap = size_t(1) << (5 * (level - 1));
+        const size_t num_children = (blocks + child_cap - 1) / child_cap;
+        std::array<const SizeNodeHeader *, 32> children{};
+        if (node->uniform)
+            std::fill_n(children.begin(), num_children, node);
+        else
+            children = static_cast<const SizeBranchNode *>(node)->children;
+        const size_t child_items = child_cap * 32;
+        bool changed = false;
+        size_t at = idx % child_items;
+        for (size_t c = idx / child_items; c < num_children; ++c, at = 0) {
+            const uint32_t next = c + 1 < num_children
+                                      ? First(children[c + 1], level - 1)
+                                      : last;
+            const SizeNodeHeader *child = EraseAppend(
+                children[c], level - 1,
+                std::min(child_cap, blocks - c * child_cap), at, next, arena);
+            changed |= child != children[c];
+            children[c] = child;
+        }
+        if (!changed) return node;
+        SizeBranchNode *out = arena.AllocBranch();
+        out->uniform = false;
+        out->children = children;
+        uint32_t m = 0;
+        for (size_t c = 0; c < num_children; ++c)
+            m = std::max(m, children[c]->max_val);
+        out->max_val = m;
+        return out;
     }
 
     static const SizeNodeHeader *MergeNode(const SizeNodeHeader *a,
@@ -293,8 +359,8 @@ struct SizeStack {
         if (a->uniform && a->max_val >= b->max_val) return a;
         if (b->uniform && b->max_val >= a->max_val) return b;
         if (level == 0) {
-            SizeLeafNode *out = arena.AllocLeaf();
-            out->uniform = false;
+            std::array<uint32_t, 32> vals;
+            bool is_a = !a->uniform, is_b = !b->uniform;
             uint32_t m = 0;
             for (size_t k = 0; k < 32; ++k) {
                 const uint32_t va =
@@ -303,17 +369,23 @@ struct SizeStack {
                 const uint32_t vb =
                     b->uniform ? b->max_val
                                : static_cast<const SizeLeafNode *>(b)->vals[k];
-                out->vals[k] = std::max(va, vb);
-                m = std::max(m, out->vals[k]);
+                vals[k] = std::max(va, vb);
+                is_a &= vals[k] == va;
+                is_b &= vals[k] == vb;
+                m = std::max(m, vals[k]);
             }
+            if (is_a) return a;
+            if (is_b) return b;
+            SizeLeafNode *out = arena.AllocLeaf();
+            out->uniform = false;
+            out->vals = vals;
             out->max_val = m;
             return out;
         }
         const size_t child_cap = size_t(1) << (5 * (level - 1));
         const size_t num_children = (blocks + child_cap - 1) / child_cap;
-        SizeBranchNode *out = arena.AllocBranch();
-        out->uniform = false;
-        out->children.fill(nullptr);
+        std::array<const SizeNodeHeader *, 32> children{};
+        bool is_a = !a->uniform, is_b = !b->uniform;
         uint32_t m = 0;
         for (size_t c = 0; c < num_children; ++c) {
             const size_t sub_blocks =
@@ -326,10 +398,16 @@ struct SizeStack {
                 b->uniform
                     ? b
                     : static_cast<const SizeBranchNode *>(b)->children[c];
-            out->children[c] =
-                MergeNode(ca, cb, level - 1, sub_blocks, arena);
-            m = std::max(m, out->children[c]->max_val);
+            children[c] = MergeNode(ca, cb, level - 1, sub_blocks, arena);
+            is_a &= children[c] == ca;
+            is_b &= children[c] == cb;
+            m = std::max(m, children[c]->max_val);
         }
+        if (is_a) return a;
+        if (is_b) return b;
+        SizeBranchNode *out = arena.AllocBranch();
+        out->uniform = false;
+        out->children = children;
         out->max_val = m;
         return out;
     }
