@@ -1,3 +1,53 @@
+# Lotus 20.1.3: before you upgrade
+
+No consensus change: which blocks and transactions are valid is the same as
+in 20.0.3. **If you still run 20.0.2 or older, upgrade before 10,000,000 XPI
+is staked.** From then on nodes from 20.0.3 on can vote, and enforce the
+stakers' and the treasury's share of the coinbase; older nodes wait for
+62,500,000,000 XPI.
+
+For miners and pool operators:
+
+- **A held block survives a crash.** When the pool finds a block too soon
+  after the last one, it holds it, usually for up to about 23 seconds. A node
+  that stopped in that time lost the block. It is now kept in
+  `pool_held_blocks` in the network's data directory, and the pool holds it
+  again after a restart.
+- **All rigs that share a worker name keep their jobs.** The pool kept the 8
+  newest jobs of a name, so larger farms under one name lost shares. A name
+  now keeps all its jobs for their two minutes, within 64 MiB for the whole
+  pool. Still give each rig its own name, for example `<address>.rig1`: its
+  jobs are then safer when the pool is flooded, and you see each rig's
+  figures.
+- **No request limit per address.** The pool refused more than 240 requests a
+  minute from one internet address, about 15 GPUs in one place. That limit is
+  gone.
+- **4,096 requests can wait, not 16.** A rush of miners after a new block was
+  turned away. If your configuration sets `rpcworkqueue`, that value still
+  applies; remove it to get the new default.
+- **`last_share_time` says when a worker's last share arrived.** It is in
+  `getpoolworker` and `/pool/stats?worker=`, and is left out until there is
+  one.
+- **The pool starts once the chain is loaded.** A node under load could stop
+  with an error at startup.
+
+For everyone:
+
+- **Restoring a wallet never deletes one.** A restore onto a name already in
+  use could delete the wallet that was there. A wallet name that goes through
+  a missing folder, such as `missing/../name`, is now refused.
+- **A new browser wallet.** The wallet page in the node can back up, restore
+  and encrypt wallets, and opens them again after the node restarts.
+- **Every address of a peer is tried over WebTransport.** Only the first was,
+  so a peer set as `wt://` with an IPv6 and an IPv4 address could be missed.
+- **A node on a freshly started computer behaves like any other.** It took
+  "never" for "when the computer started", and for a while ignored a peer's
+  first Avalanche poll.
+
+Going back to 20.0.3 needs no preparation, and unpaid work is kept. 20.0.3
+ignores `pool_held_blocks`: a block held at that moment is not sent, and the
+work in it stays unpaid until later blocks pay it.
+
 # Lotus 20.0.3: before you upgrade
 
 No consensus change: which blocks and transactions are valid is the same as
