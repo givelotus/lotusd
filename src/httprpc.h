@@ -12,10 +12,6 @@
 #include <any>
 
 class Config;
-class CNetAddr;
-
-/** Address bucket used for the public pool request budget. */
-std::string PoolRateLimitKey(const CNetAddr &peer);
 
 /** Parse an unsigned pool job identifier, timestamp or nonce. */
 bool ParsePoolUint64(const UniValue &val, uint64_t &out);

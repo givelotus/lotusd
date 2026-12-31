@@ -647,32 +647,6 @@ static void WritePoolCORSHeaders(HTTPRequest *req) {
     req->WriteHeader("Cache-Control", "no-cache");
 }
 
-std::string PoolRateLimitKey(const CNetAddr &peer) {
-    if (peer.IsIPv6()) return CSubNet(peer, 64).ToString();
-    return peer.ToStringAddr();
-}
-
-static bool CheckPoolHTTPRateLimit(
-    const std::shared_ptr<lotus::v2::node::MiningPoolManager> &pool,
-    HTTPRequest *req) {
-    if (!pool) {
-        return true;
-    }
-    std::string peer_key = PoolRateLimitKey(req->GetPeer());
-    if (peer_key.empty()) {
-        peer_key = "unknown";
-    }
-    const int64_t retry_after = pool->CheckHTTPRequestRateLimit(peer_key);
-    if (retry_after > 0) {
-        req->WriteHeader("Content-Type", "application/json");
-        req->WriteHeader("Retry-After", std::to_string(retry_after));
-        req->WriteReply(HTTP_TOO_MANY_REQUESTS,
-                        "{\"error\":\"rate-limited\",\"code\":\"retry\"}\n");
-        return false;
-    }
-    return true;
-}
-
 static std::string UrlDecodeParam(std::string_view input) {
     std::string out;
     out.reserve(input.size());
@@ -818,9 +792,6 @@ static boost::asio::awaitable<bool> HandlePoolJobsHTTPAsync(
                                   "\"code\":\"disabled\"}\n"
                                 : "{\"error\":\"mining-pool-unavailable\","
                                   "\"code\":\"unavailable\"}\n");
-            co_return false;
-        }
-        if (!CheckPoolHTTPRateLimit(pool, req)) {
             co_return false;
         }
 
@@ -999,9 +970,6 @@ static boost::asio::awaitable<bool> HandlePoolSubmitHTTPAsync(
                                   "\"code\":\"unavailable\"}\n");
             co_return false;
         }
-        if (!CheckPoolHTTPRateLimit(pool, req)) {
-            co_return false;
-        }
 
         // A share is a few short fields: a larger body is not one, and is
         // not parsed. Without a body they are the query's (as a browser
@@ -1102,9 +1070,6 @@ static boost::asio::awaitable<bool> HandlePoolStatsHTTPAsync(
                                   "\"code\":\"disabled\"}\n"
                                 : "{\"error\":\"mining-pool-unavailable\","
                                   "\"code\":\"unavailable\"}\n");
-            co_return false;
-        }
-        if (!CheckPoolHTTPRateLimit(pool, req)) {
             co_return false;
         }
 
