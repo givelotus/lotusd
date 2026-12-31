@@ -1392,8 +1392,9 @@ class BitcoinTestFramework(metaclass=BitcoinTestMetaClass):
             def cache_path(*paths):
                 return os.path.join(cache_node_dir, self.chain, *paths)
 
-            # Remove empty wallets dir
+            # Remove empty wallets and held blocks dirs
             os.rmdir(cache_path("wallets"))
+            os.rmdir(cache_path("pool_held_blocks"))
             for entry in os.listdir(cache_path()):
                 # Only keep indexes, chainstate and blocks folders
                 if entry not in ["chainstate", "blocks", "indexes"]:

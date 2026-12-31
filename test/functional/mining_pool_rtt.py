@@ -171,7 +171,8 @@ class MiningPoolRTTTest(BitcoinTestFramework):
         # released by the pool's timer alone, and the node, which
         # enforces the target, connects it.
         self.bump(1)
-        self.wait_until(lambda: node.getbestblockhash() == held.hash_hex)
+        self.wait_until(lambda: node.getpoolinfo()["blocks_found"] == 1)
+        assert_equal(node.getbestblockhash(), held.hash_hex)
         info = node.getpoolinfo()
         assert_equal(info["block_held"], False)
         assert_equal(info["blocks_found"], 1)
@@ -241,6 +242,91 @@ class MiningPoolRTTTest(BitcoinTestFramework):
         # Both happened: blocks were found, and blocks were held first.
         assert_greater_than(blocks, 3)
         assert_greater_than(held_shares, 3)
+
+        self.test_held_block_outlives_the_node()
+
+    def held_file(self, block_hash):
+        return self.nodes[0].chain_path / "pool_held_blocks" / f"{block_hash}.dat"
+
+    def hold_block(self):
+        """Hold a block that is allowed 13 seconds after the tip, and
+        return its hash. The target counts from the times this run of the
+        node received the last 17 blocks, so there are that many new ones.
+        All but the last of them are flushed to disk."""
+        node = self.nodes[0]
+        for _ in range(17):
+            self.bump(120)
+            self.generate(node, 1, sync_fun=self.no_op)
+        node.gettxoutsetinfo()
+        self.bump(120)
+        tip = self.generate(node, 1, sync_fun=self.no_op)[0]
+        self.bump(10)
+        worker, job = self.new_job()
+        assert_equal(job["prev_block_hash"], tip)
+        at_10 = self.rtt_target()
+        held = self.find_share(job, at_10 * 26 // 10, at_10 * 36 // 10)
+        assert_equal(self.submit(worker, job, held)["block_found"], False)
+        assert_equal(node.getpoolinfo()["block_held"], True)
+        assert self.held_file(held.hash_hex).exists()
+        return held.hash_hex
+
+    def check_released(self, held, count):
+        """Not at 12 seconds after the tip, by the pool's timer at 13."""
+        node = self.nodes[0]
+        self.bump(2)
+        time.sleep(3)
+        assert_equal(node.getpoolinfo()["block_held"], True)
+        self.bump(1)
+        self.wait_until(lambda: node.getpoolinfo()["blocks_found"] == 1)
+        assert_equal(node.getbestblockhash(), held)
+        assert_equal(node.getblockcount(), count)
+        info = node.getpoolinfo()
+        assert_equal(info["block_held"], False)
+        return info["payout_round"]
+
+    def test_held_block_outlives_the_node(self):
+        node = self.nodes[0]
+        rounds = node.getpoolinfo()["payout_round"]
+
+        self.log.info("A held block outlives a clean restart")
+        held = self.hold_block()
+        count = node.getblockcount()
+        self.restart_node(0, [*self.extra_args[0], f"-mocktime={self.now}"])
+        assert_equal(node.getblockcount(), count)
+        assert_equal(node.getpoolinfo()["block_held"], True)
+        assert_equal(self.check_released(held, count + 1), rounds + 1)
+
+        self.log.info("And a kill, after which the node has lost its last block")
+        held = self.hold_block()
+        count = node.getblockcount()
+        tip = node.getblock(node.getbestblockhash(), 0)
+        node.kill_process()
+        self.start_node(0, [*self.extra_args[0], f"-mocktime={self.now}"])
+        assert_equal(node.getblockcount(), count - 1)
+        # The pool looks every second. The block waits for its parent.
+        time.sleep(3)
+        assert_equal(node.getpoolinfo()["block_held"], True)
+        assert_equal(node.submitblock(tip), None)
+        assert_equal(node.getblockcount(), count)
+        assert_equal(self.check_released(held, count + 1), rounds + 2)
+
+        self.log.info("It is dropped once another block has its place")
+        held = self.hold_block()
+        self.stop_node(0)
+        saved = self.held_file(held).read_bytes()
+        self.start_node(0, [*self.extra_args[0], f"-mocktime={self.now}"])
+        self.generate(node, 1, sync_fun=self.no_op)
+        self.wait_until(lambda: not node.getpoolinfo()["block_held"])
+        self.wait_until(lambda: not self.held_file(held).exists())
+
+        self.log.info("A damaged file is ignored, and the pool starts")
+        self.stop_node(0)
+        self.held_file(held).write_bytes(saved[: len(saved) // 2])
+        with node.assert_debug_log(["Ignoring the pool's file of a held block"]):
+            self.start_node(0, [*self.extra_args[0], f"-mocktime={self.now}"])
+        assert_equal(node.getpoolinfo()["enabled"], True)
+        assert_equal(node.getpoolinfo()["block_held"], False)
+        self.new_job()
 
 
 if __name__ == "__main__":
