@@ -34,6 +34,9 @@
 #include <type_traits>
 #include <vector>
 
+// Measurement only: makes every file that includes this header compile again.
+extern int g_compile_measurement;
+
 class arith_uint256;
 class CFeeRate;
 class Config;
