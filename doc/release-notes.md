@@ -21,6 +21,10 @@ no token was minted through the first one.
   have held up every node. They are now priced 5 to 8 times faster. No charge
   changes.
 
+Also fixed: when the mempool is full and drops transactions of a batch that was
+just sent with `submitrawtxbatch`, the answer now says "mempool full" for those
+transactions. It said that they were accepted.
+
 Coming from 20.0.3 or older, read the notes of 20.1.3 below as well.
 
 **Going back to 20.1.3 needs one start with `-reindex`**, as below for 20.0.3:
