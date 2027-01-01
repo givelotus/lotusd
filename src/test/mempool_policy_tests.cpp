@@ -31,6 +31,7 @@
 #include <vector>
 
 #ifndef WIN32
+#include <limits.h>
 #include <pthread.h>
 #endif
 
@@ -745,8 +746,9 @@ template <typename Fn> void RunOnSmallStack(Fn fn) {
         return nullptr;
     }};
     int created{EINVAL};
-    for (size_t stack{SMALL_STACK}; created == EINVAL && stack <= MAX_SMALL_STACK;
-         stack *= 2) {
+    // Linux on arm64 takes no stack below 128 KiB.
+    for (size_t stack{std::max<size_t>(SMALL_STACK, PTHREAD_STACK_MIN)};
+         created == EINVAL && stack <= MAX_SMALL_STACK; stack *= 2) {
         BOOST_REQUIRE_EQUAL(pthread_attr_setstacksize(&attr, stack), 0);
         created = pthread_create(&thread, &attr, entry, &fn);
     }
