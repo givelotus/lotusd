@@ -2890,11 +2890,18 @@ BOOST_AUTO_TEST_CASE(a_wide_index_is_priced_the_same_everywhere) {
 #define __has_feature(x) 0
 #endif
 #if !__has_feature(address_sanitizer) && !__has_feature(memory_sanitizer)
-// A macOS thread has 512 KiB of stack, and the threads that check scripts are
-// such threads. The deepest script the VM allows must price and run in half of
-// that, because the node's own calls are on the same stack.
+// The threads that check scripts have 512 KiB of stack on macOS and 2 MiB on
+// Windows. The deepest script the VM allows must price and run in half of that,
+// because the node's own calls are on the same stack. The Windows and Linux
+// releases are built with GCC and -fstack-reuse=none, which takes more stack,
+// and on Linux about 200 KiB of thread-local data come out of it as well.
 BOOST_AUTO_TEST_CASE(the_deepest_nesting_fits_a_small_thread_stack) {
     static constexpr size_t DEPTH = 64;
+#if defined(__clang__)
+    static constexpr size_t STACK = 256 * 1024;
+#else
+    static constexpr size_t STACK = 1024 * 1024;
+#endif
     struct Job {
         std::vector<uint8_t> script;
         lotus::v2::VmChargedResult result;
@@ -2903,7 +2910,7 @@ BOOST_AUTO_TEST_CASE(the_deepest_nesting_fits_a_small_thread_stack) {
         Job job{std::move(script), {}};
         pthread_attr_t attributes;
         BOOST_REQUIRE_EQUAL(pthread_attr_init(&attributes), 0);
-        BOOST_REQUIRE_EQUAL(pthread_attr_setstacksize(&attributes, 256 * 1024),
+        BOOST_REQUIRE_EQUAL(pthread_attr_setstacksize(&attributes, STACK),
                             0);
         pthread_t thread;
         BOOST_REQUIRE_EQUAL(

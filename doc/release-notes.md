@@ -13,9 +13,10 @@ no token was minted through the first one.
 - **Some scripts were charged too little (consensus).** An output or path
   number of 2^64 or more was priced as a small one when the script ran, but
   not when its fee and the block's limit were worked out. Both now agree.
-- **A script could stop a node on macOS.** About 40 nested conditions, which
-  the rules allow, used up the memory macOS gives a thread. All 64 levels the
-  rules allow now fit. Linux was not affected with its usual settings.
+- **A script could stop a node on macOS and Windows.** Deeply nested
+  conditions, which the rules allow up to 64 levels, used up the memory these
+  systems give a thread: about 40 levels on macOS, and fewer than 64 on
+  Windows. All 64 now fit. Linux was not affected with its usual settings.
 - **Some cheap scripts took very long to price.** Blocks full of them could
   have held up every node. They are now priced 5 to 8 times faster. No charge
   changes.
