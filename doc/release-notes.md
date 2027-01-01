@@ -29,7 +29,7 @@ a node does not open the block index of a newer version.
 block database"**, start it once with `-reindex`, let it finish, then start it
 as usual without it. It rebuilds the chain data from the blocks on disk and
 does not change wallets. If it is interrupted, start with `-reindex` again.
-`-reindex-chainstate`, which older versions also suggest here, does not help.
+`-reindex-chainstate`, which older versions also suggest here, may not be enough.
 
 # Lotus 20.1.3: before you upgrade
 

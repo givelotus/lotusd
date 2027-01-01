@@ -157,7 +157,7 @@ static ChainstateLoadResult CompleteChainstateInitialization(
         if (!chainstate->ReplayBlocks()) {
             return {ChainstateLoadStatus::FAILURE,
                     _("Unable to replay blocks. You will need to rebuild the "
-                      "database using -reindex-chainstate.")};
+                      "database using -reindex.")};
         }
 
         // The on-disk coinsdb is now in a good state, create the cache
