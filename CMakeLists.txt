@@ -12,6 +12,10 @@ project(lotus
 	HOMEPAGE_URL "https://github.com/givelotus/lotus"
 )
 
+# Measurement only: compile 24 files at a time.
+set_property(GLOBAL APPEND PROPERTY JOB_POOLS measured=24)
+set(CMAKE_JOB_POOL_COMPILE measured)
+
 add_custom_target(print-version
   COMMENT "Print the current ${PROJECT_NAME} version"
   COMMAND "${CMAKE_COMMAND}" -E echo "${PROJECT_VERSION}"
