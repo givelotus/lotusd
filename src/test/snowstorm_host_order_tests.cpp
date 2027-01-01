@@ -44,6 +44,7 @@
 #include <cstring>
 #include <deque>
 #include <functional>
+#include <future>
 #include <list>
 #include <mutex>
 #include <optional>
@@ -491,7 +492,11 @@ struct OrderSetup : public WithSnowstormPolicy, public TestChain100Setup {
         for (NodeId peer{200}; peer < 228; ++peer) {
             host->OnPeerReady(peer, std::chrono::milliseconds{1}, /*outbound=*/true);
         }
+        // A tip is on or off by the peers the owner has handled when it reaches
+        // the tip, and peers and tips come to it separately.
+        Settle();
         NextTip();
+        BOOST_REQUIRE(Info()["host"]["exclusive_relay"].get_bool());
     }
 
     //! Has the core send `peer` a poll: only the first two bytes matter here.
@@ -4042,6 +4047,32 @@ BOOST_AUTO_TEST_CASE(snowstorm_is_on_or_off_for_each_tip) {
     BOOST_CHECK(!on());
     BOOST_CHECK(!exclusive());
     BOOST_CHECK_EQUAL(closed(), "polled 0 of minimum 9");
+}
+
+// The owner takes what has arrived, and then the tip. Peers that come between the
+// two are heard of after the tip, which is then off. Turning Snowstorm on must not
+// depend on how busy the owner is.
+BOOST_AUTO_TEST_CASE(snowstorm_turns_on_with_a_busy_owner) {
+    StartHost();
+    const auto height{[&] {
+        return WITH_LOCK(cs_main, return m_node.chainman->ActiveHeight());
+    }};
+    const int before{height()};
+    {
+        std::lock_guard lock{state->mutex};
+        state->stall_on = Index<ss::PeerConnected>();
+    }
+    // Holds the owner at this peer, until a block connects or for a second when
+    // none does.
+    host->OnPeerReady(100, std::chrono::milliseconds{1}, /*outbound=*/true);
+    BOOST_REQUIRE(state->WaitFor([&] { return state->stalled; }));
+    const auto release{std::async(std::launch::async, [&] {
+        for (int i{0}; i < 200 && height() == before; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds{5});
+        }
+        state->Open();
+    })};
+    TurnSnowstormOn();
 }
 
 // With the default minimum, K, nine peers are off for every tip, whatever the
