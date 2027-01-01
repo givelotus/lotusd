@@ -25,6 +25,12 @@ Coming from 20.0.3 or older, read the notes of 20.1.3 below as well.
 **Going back to 20.1.3 needs one start with `-reindex`**, as below for 20.0.3:
 a node does not open the block index of a newer version.
 
+**If a node stops with "Error loading block database" or "Error initializing
+block database"**, start it once with `-reindex`, let it finish, then start it
+as usual without it. It rebuilds the chain data from the blocks on disk and
+does not change wallets. If it is interrupted, start with `-reindex` again.
+`-reindex-chainstate`, which older versions also suggest here, does not help.
+
 # Lotus 20.1.3: before you upgrade
 
 No consensus change: which blocks and transactions are valid is the same as

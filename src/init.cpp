@@ -3709,8 +3709,15 @@ bool AppInitMain(Config &config, RPCServer &rpcServer,
                 bool fRet = uiInterface.ThreadSafeQuestion(
                     error + Untranslated(".\n\n") +
                         _("Do you want to rebuild the block database now?"),
-                    error.original + ".\nPlease restart with -reindex or "
-                                     "-reindex-chainstate to recover.",
+                    error.original +
+                        ".\nThe chain data is damaged, was left unfinished by "
+                        "an interrupted -reindex, or was written by another "
+                        "version.\nTo recover, start once with -reindex and "
+                        "let it finish, then start as usual without it. It "
+                        "rebuilds the chain data from the blocks on disk (a "
+                        "pruned node downloads them again). Wallets are not "
+                        "changed. If it is interrupted, start with -reindex "
+                        "again.",
                     "",
                     CClientUIInterface::MSG_ERROR |
                         CClientUIInterface::BTN_ABORT);
