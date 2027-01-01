@@ -464,6 +464,90 @@ BOOST_AUTO_TEST_CASE(an_oracle_contract_refuses_a_stale_price) {
     BOOST_CHECK_EQUAL(Refusal({settle}), "bad-txns-read-missing");
 }
 
+// A read coin is not spent, so it takes no part in mint accounting: the mint
+// script receives outputs minus spent inputs, whatever the transaction reads.
+BOOST_AUTO_TEST_CASE(a_read_coin_does_not_change_the_mint_delta) {
+    // The mint script: the delta on top of the stack must equal `atoms`.
+    const auto mints_exactly = [](uint64_t atoms) {
+        std::vector<uint8_t> script{0x10};
+        for (size_t i = 0; i < 16; ++i) {
+            script.push_back(i < 8 ? uint8_t(atoms >> (8 * i)) : 0);
+        }
+        script.insert(script.end(), {0x92, 0x4e}); // EQUALVERIFY ONE
+        return script;
+    };
+    constexpr uint64_t ALLOWED = 1000;
+    const std::vector<uint8_t> policy = mints_exactly(ALLOWED);
+    const Hash32 token = BranchLeaf(std::span<const uint8_t>(policy));
+    // Spends a native coin and mints `atoms` of the token.
+    const auto mint = [&](const CTransactionRef &funding, uint64_t atoms,
+                          const std::vector<COutPoint> &reads) {
+        CMutableTransaction tx;
+        tx.nVersion = 7;
+        CTxIn spend(COutPoint(funding->GetId(), 0));
+        spend.nFlags = 1;
+        spend.nPathIndex = 0;
+        BranchWitness key;
+        key.script = Program();
+        spend.vWitnesses = {key};
+        CTxIn minting(COutPoint(
+            TxId(uint256(std::vector<uint8_t>(token.begin(), token.end()))),
+            0));
+        minting.nFlags = 3;
+        minting.nSequence = CTxIn::SEQUENCE_FINAL;
+        BranchWitness witness;
+        witness.script = policy;
+        minting.vWitnesses = {witness};
+        tx.vin = {spend, minting};
+        Output minted = OutputTo(int64_t(atoms) * SATOSHI, Program());
+        minted.flags = 1;
+        minted.token_id = token;
+        tx.vout = {CTxOut::FromV2Output(minted),
+                   CTxOut::FromV2Output(OutputTo(COIN, Program()))};
+        tx.vread = reads;
+        const ResolvedCoins resolved{funding->vout[0].ToV2Output(),
+                                     std::nullopt};
+        PreparedSigningContext prepared;
+        std::string error;
+        BOOST_REQUIRE_MESSAGE(
+            PrepareSigningContext(tx.ToV2Transaction(), DefaultTxProfile,
+                                  GetActiveV2ChainId(), resolved, prepared,
+                                  error),
+            error);
+        std::array<uint8_t, 32> secret{}, aux{};
+        std::copy(coinbaseKey.begin(), coinbaseKey.end(), secret.begin());
+        lotus::v2::Hash message{};
+        BOOST_REQUIRE_MESSAGE(SigningMessage(prepared, 0, 0, 0, std::nullopt,
+                                             message, error),
+                              error);
+        std::vector<uint8_t> signature;
+        BOOST_REQUIRE_MESSAGE(
+            SignBip340Message(secret, message, 0, aux, signature, error),
+            error);
+        tx.vin[0].vWitnesses[0].arguments = {std::move(signature)};
+        return tx;
+    };
+
+    // The policy without reads: exactly the allowed amount.
+    const auto first = mint(m_coinbase_txns[0], ALLOWED, {});
+    BOOST_CHECK(!Refusal({mint(m_coinbase_txns[0], ALLOWED + 1, {})}).empty());
+    BOOST_REQUIRE_EQUAL(Refusal({first}), "");
+    BOOST_REQUIRE(Tip(Mine({first})));
+    const COutPoint holding(first.GetId(), 0);
+
+    // Reading a coin of the token does not hide newly minted units.
+    const auto inflated =
+        mint(m_coinbase_txns[1], 2 * ALLOWED, {holding});
+    BOOST_CHECK(!Refusal({inflated}).empty());
+    BOOST_CHECK(!Admit(inflated).empty());
+    BOOST_CHECK(!Tip(Mine({inflated})));
+
+    // Nor does it refuse a mint the policy allows.
+    const auto honest = mint(m_coinbase_txns[2], ALLOWED, {holding});
+    BOOST_CHECK_EQUAL(Refusal({honest}), "");
+    BOOST_CHECK_EQUAL(Admit(honest), "");
+}
+
 BOOST_AUTO_TEST_CASE(a_reorg_rechecks_waiting_readers) {
     const auto parent = Tx({{m_coinbase_txns[0], 0}}, {{10 * COIN}});
     const CBlock with_parent = Mine({parent});

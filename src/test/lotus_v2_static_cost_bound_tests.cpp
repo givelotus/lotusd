@@ -242,6 +242,61 @@ BOOST_AUTO_TEST_CASE(stateverify_is_charged_for_its_root) {
     BOOST_CHECK_EQUAL(uint64_t(argument.charge), 3U);
 }
 
+// A ROLL moves one item up and every item above it down one place. The charge
+// has to follow each item to its new place, also in stacks tall enough to be
+// kept as a tree. A script that rolls and then hashes the items it finds at
+// some depths is charged for those hashes what a script without the rolls is
+// charged on a stack that is already in that order.
+BOOST_AUTO_TEST_CASE(a_roll_moves_the_size_of_every_item_above_it) {
+    const VmProfile tall{10000, 10000, 8192, 16384, 16384, 1U << 26, 64, 1U << 22};
+    const auto cost = ApprovedVmCostProfile(VmCostUnits(1) << 100);
+    const auto push_depth = [](Bytes &script, uint32_t depth) {
+        script.push_back(0x10);
+        for (size_t i = 0; i < 16; ++i) {
+            script.push_back(i < 4 ? uint8_t(depth >> (8 * i)) : 0);
+        }
+    };
+    const auto charge = [&](const Bytes &script, const std::vector<VmBytes> &stack) {
+        const auto run = EvaluateVmCharged(script, stack, tall, cost);
+        BOOST_REQUIRE(run.charged);
+        return uint64_t(run.accounting_cost);
+    };
+    for (const size_t height : {40U, 1000U, 1100U, 3000U}) {
+        for (const bool some_blocks_even : {false, true}) {
+            std::vector<VmBytes> before;
+            for (size_t i = 0; i < height; ++i) {
+                const bool even = some_blocks_even && i / 32 % 2 == 0;
+                before.emplace_back(VmBytes(even ? 16 : 1 + i * i % 2039, 1));
+            }
+            std::vector<VmBytes> after = before;
+            Bytes rolls;
+            for (const size_t depth :
+                 {height - 1, height / 2, size_t{31}, size_t{32}, size_t{33},
+                  height - 33, height - 1, height * 2 / 3}) {
+                push_depth(rolls, depth);
+                rolls.push_back(0x7e);
+                const auto item = after.end() - 1 - depth;
+                std::rotate(item, item + 1, after.end());
+            }
+            size_t wrong = 0;
+            for (size_t first = 0; first < height; first += 300) {
+                // <depth> PICK KECCAK256 DROP
+                Bytes probes;
+                for (size_t d = first; d < std::min(first + 300, height); ++d) {
+                    push_depth(probes, d);
+                    probes.insert(probes.end(), {0x7d, 0xb7, 0x79});
+                }
+                Bytes script = rolls;
+                script.insert(script.end(), probes.begin(), probes.end());
+                wrong += charge(script, before) - charge(rolls, before) !=
+                         charge(probes, after);
+            }
+            BOOST_CHECK_MESSAGE(wrong == 0, "height " << height << ": " << wrong
+                                                     << " wrong charges");
+        }
+    }
+}
+
 BOOST_AUTO_TEST_CASE(witness_over_the_byte_cap_pays_its_bytes) {
     const auto cost = ApprovedVmCostProfile(kInvocationCap);
     Transaction tx;

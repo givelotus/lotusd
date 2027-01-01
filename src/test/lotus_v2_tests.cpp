@@ -55,6 +55,10 @@
 #include <thread>
 #include <vector>
 
+#ifndef WIN32
+#include <pthread.h>
+#endif
+
 namespace {
 
 enum class Blake3Mode {
@@ -2804,6 +2808,154 @@ BOOST_AUTO_TEST_CASE(block_transaction_frames_are_exact) {
               uint32_t(block.vtx.size() + 1));
     BOOST_CHECK(!decodes(miscounted, rejected));
 }
+
+// The charge a node enforces when it runs a script and the charge its fee and
+// block limits use are worked out apart. They must agree, also for an output or
+// path number that does not fit 64 bits.
+BOOST_AUTO_TEST_CASE(a_wide_index_is_priced_the_same_everywhere) {
+    using namespace lotus::v2;
+    const auto cost = ApprovedVmCostProfile(1'000'000);
+    const auto charge = [&](uint8_t op, __uint128_t index) {
+        // ZERO IF [output 0] <index> OUTPUTRECORD|OUTPUTPATH (DUP CAT)*5
+        // SHA3_256 DROP ENDIF ONE: priced, never run.
+        std::vector<uint8_t> script{0x00, 0x61};
+        if (op == 0xe6) script.push_back(0x00);
+        script.push_back(0x10);
+        for (size_t i = 0; i < 16; ++i) script.push_back(uint8_t(index >> (8 * i)));
+        script.push_back(op);
+        for (size_t i = 0; i < 5; ++i) script.insert(script.end(), {0x7a, 0x88});
+        script.insert(script.end(), {0xb7, 0x79, 0x64, 0x4e});
+
+        Output coin;
+        coin.value = 1000;
+        coin.branches = {BranchLeaf(std::span<const uint8_t>(script))};
+        coin.paths = {{0}};
+        // The first output and its first path are small, the second large.
+        Output small = coin;
+        small.value = 1;
+        Output large = coin;
+        large.value = 2;
+        for (uint8_t i = 1; i < 4; ++i) {
+            Hash32 branch{};
+            branch.fill(0xf0 + i);
+            large.branches.push_back(branch);
+        }
+        large.paths = {{0}, {0, 1, 2, 3}};
+        Transaction tx;
+        Input input;
+        input.prev_txid.fill(7);
+        input.sequence = 0xffffffff;
+        input.flags = 1;
+        input.path_index = 0;
+        BranchWitness witness;
+        witness.script = script;
+        input.witnesses = {witness};
+        tx.inputs = {input};
+        tx.outputs = {small, large};
+
+        std::string error;
+        VmCostUnits estimate = 0;
+        BOOST_REQUIRE_MESSAGE(
+            TransactionStaticInvocationCost(tx, DefaultTxProfile,
+                                            NodeV2VmProfile(), cost, estimate,
+                                            error),
+            error);
+        PreparedVmTransaction prepared;
+        BOOST_REQUIRE_MESSAGE(prepared.Prepare(tx, DefaultTxProfile, ChainId{},
+                                               ResolvedCoins{coin}, cost,
+                                               error),
+                              error);
+        const auto context = prepared.Invocation(0, 0);
+        const auto run = EvaluateVmCharged(script, {}, NodeV2VmProfile(),
+                                           prepared.Cost(), 1, 2, &context);
+        BOOST_REQUIRE(run.invocation.status == VmStatus::Success);
+        BOOST_CHECK_EQUAL(uint64_t(run.accounting_cost), uint64_t(estimate));
+        return uint64_t(run.accounting_cost);
+    };
+    const __uint128_t wide = __uint128_t(1) << 64;
+    for (const uint8_t op : {0xe6, 0xe7}) {
+        // The sizes tell the two indexes apart, and an index that names
+        // nothing is priced as the largest.
+        BOOST_CHECK_LT(charge(op, 0), charge(op, 1));
+        for (const __uint128_t index :
+             {__uint128_t(2), __uint128_t(1) << 16, __uint128_t(1) << 32, wide,
+              wide + 1, wide << 32}) {
+            BOOST_CHECK_EQUAL(charge(op, index), charge(op, 1));
+        }
+    }
+}
+
+#if !defined(WIN32) && !defined(__SANITIZE_ADDRESS__)
+#if !defined(__has_feature)
+#define __has_feature(x) 0
+#endif
+#if !__has_feature(address_sanitizer) && !__has_feature(memory_sanitizer)
+// The threads that check scripts have 512 KiB of stack on macOS and 2 MiB on
+// Windows. The deepest script the VM allows must price and run in half of that,
+// because the node's own calls are on the same stack. The Windows and Linux
+// releases are built with GCC and -fstack-reuse=none, which takes more stack,
+// and on Linux about 200 KiB of thread-local data come out of it as well.
+BOOST_AUTO_TEST_CASE(the_deepest_nesting_fits_a_small_thread_stack) {
+    static constexpr size_t DEPTH = 64;
+#if defined(__clang__)
+    static constexpr size_t STACK = 256 * 1024;
+#else
+    static constexpr size_t STACK = 1024 * 1024;
+#endif
+    struct Job {
+        std::vector<uint8_t> script;
+        lotus::v2::VmChargedResult result;
+    };
+    const auto run = [](std::vector<uint8_t> script) {
+        Job job{std::move(script), {}};
+        pthread_attr_t attributes;
+        BOOST_REQUIRE_EQUAL(pthread_attr_init(&attributes), 0);
+        BOOST_REQUIRE_EQUAL(pthread_attr_setstacksize(&attributes, STACK),
+                            0);
+        pthread_t thread;
+        BOOST_REQUIRE_EQUAL(
+            pthread_create(
+                &thread, &attributes,
+                [](void *opaque) -> void * {
+                    Job &j = *static_cast<Job *>(opaque);
+                    j.result = lotus::v2::EvaluateVmCharged(
+                        j.script, {}, NodeV2VmProfile(),
+                        lotus::v2::ApprovedVmCostProfile(1'000'000));
+                    return nullptr;
+                },
+                &job),
+            0);
+        BOOST_REQUIRE_EQUAL(pthread_join(thread, nullptr), 0);
+        pthread_attr_destroy(&attributes);
+        return job.result.invocation.status;
+    };
+    // `loops` loops of one iteration around IF ... ELSE ... ENDIF branches,
+    // `depth` levels in all, the last level leaving ONE.
+    const auto nested = [](size_t loops, size_t depth) {
+        std::vector<uint8_t> script;
+        for (size_t i = 0; i < loops; ++i) {
+            script.insert(script.end(), {0x4e, 0x69, 0x79}); // 1 ENUMERATE DROP
+        }
+        for (size_t i = loops; i < depth; ++i) {
+            script.insert(script.end(), {0x4e, 0x61}); // ONE IF
+        }
+        script.push_back(0x60);
+        for (size_t i = loops; i < depth; ++i) {
+            script.insert(script.end(), {0x63, 0x60, 0x64}); // ELSE NOP ENDIF
+        }
+        script.insert(script.end(), loops, 0x6a);
+        script.push_back(0x4e);
+        return script;
+    };
+    for (const size_t loops : {0, 1, 2}) {
+        BOOST_CHECK(run(nested(loops, DEPTH)) == lotus::v2::VmStatus::Success);
+        // One level more is over the VM's limit, not a crash.
+        BOOST_CHECK(run(nested(loops, DEPTH + 1)) ==
+                    lotus::v2::VmStatus::Invalid);
+    }
+}
+#endif
+#endif
 
 BOOST_AUTO_TEST_SUITE_END()
 

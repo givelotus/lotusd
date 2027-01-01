@@ -114,8 +114,13 @@ class BlockchainTest(BitcoinTestFramework):
                 ": The block database contains a block which appears to be from the"
                 " future. This may be due to your computer's date and time being set"
                 " incorrectly. Only rebuild the block database if you are sure that"
-                f" your computer's date and time are correct.{os.linesep}Please restart"
-                " with -reindex or -reindex-chainstate to recover."
+                f" your computer's date and time are correct.{os.linesep}If the chain"
+                " data is damaged, was left unfinished by an interrupted -reindex,"
+                " or was written by another version, start once with -reindex and"
+                " let it finish, then start as usual without it. It rebuilds the"
+                " chain data from the blocks on disk (a pruned node downloads them"
+                " again). Wallets are not changed. If it is interrupted, start with"
+                " -reindex again."
             ),
         )
         self.log.info("A block tip of MAX_FUTURE_BLOCK_TIME in the future is fine")
